@@ -1,247 +1,434 @@
 package staging
 
 import (
-	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/custody"
-	"go.datum.net/fleet/internal/osinstall"
-	"go.datum.net/fleet/internal/sealed"
 )
 
-// failure is what a customer reads of why an installation ended, and what
-// the customer can do. The operation's own message can name internal objects
-// and quote errors, so it stays on the operation, for staff.
-type failure struct{ cause, next string }
+// customerRule is what a customer may do after an install cause: whether the
+// same request again is safe, and the kind of request to make next. The
+// cause's words and side come from custody, which owns them.
+type customerRule struct {
+	safety string
+	next   string
+	// advice follows the cause's words in retry.reason when the request is
+	// not Safe.
+	advice string
+}
 
 const (
-	tryAgain      = "Create a new Installation to try again. If that fails too, ask the provider to check the server."
-	askProvider   = "Ask the provider to check the server, then create a new Installation."
-	chooseImage   = "Create a new Installation with another image, or ask the provider to check this one."
-	checkData     = "Check the SSH public keys you gave, then create a new Installation. If that fails too, ask the provider."
-	nothingRan    = "Nothing was installed."
-	notWritten    = "This installation did not write the install disk."
-	mayHaveErased = "Fleet cannot rule out that the server's disks were changed."
-)
+	retrySafe     = "Safe"
+	retryAfterFix = "AfterFix"
+	retryUnsafe   = "Unsafe"
 
-// disks is what status.disk says beside each sentence about the disks, so the
-// two never disagree.
-var disks = map[string]string{
-	nothingRan:    fleetv1.DiskUnchanged,
-	notWritten:    fleetv1.DiskUnchanged,
-	mayHaveErased: fleetv1.DiskMayHaveChanged,
-}
+	adviceImage       = "Choose another image."
+	adviceSupport     = "Contact support."
+	adviceNewMachine  = "Create a new machine to install."
+	diskChangedAdvice = "The disk may have changed. Reinstall to replace what's on it."
+	reasonReplaced    = "Replaced"
+	replacedMessage   = "A later installation replaced this one."
+	reasonInstalling  = "Installing"
+	installingMessage = "The server is installing the image."
+	reasonAdmitted    = "OperationAdmitted"
+	admittedMessage   = "The install was accepted."
+	reasonFirstBoot   = "FirstBootVerified"
+)
 
 var (
-	failedUnknown    = failure{"The installation did not complete.", tryAgain}
-	failedPrepared   = failure{"The inputs Fleet prepared for this installation did not pass a check.", askProvider}
-	failedNetwork    = failure{"Fleet could not give this Machine's server the network setup an installation needs.", askProvider}
-	failedTarget     = failure{"This Machine's server, or the site it is in, cannot run this installation now.", askProvider}
-	failedConnection = failure{"Fleet could not make the trusted connection it needs to this Machine's server or site.", askProvider}
-	failedController = failure{"Fleet could not reach the management controller of this Machine's server.", tryAgain}
-	failedDelivery   = failure{"Fleet has no working way to send this installation to this Machine's server.", askProvider}
-	failedData       = failure{"Fleet could not find or use the first-boot data for this installation, such as its SSH keys.", checkData}
-	failedDataCheck  = failure{"Fleet could not read or confirm the first-boot data for this installation, such as its SSH keys.", "Ask the provider to check it, then create a new Installation."}
-	failedDownload   = failure{"This Machine's server could not download the image.", "Create a new Installation to try again. If that fails too, choose another image or ask the provider."}
+	chooseImage    = customerRule{retryAfterFix, fleetv1.InstallNextChooseImage, adviceImage}
+	contactSupport = customerRule{retryAfterFix, fleetv1.InstallNextContactSupport, adviceSupport}
+	tryAgain       = customerRule{retrySafe, fleetv1.InstallNextTryAgain, ""}
 )
 
-// failures has a sentence for every reason a DeviceInstallation may carry.
-var failures = map[string]failure{
-	custody.ReasonStepFailed:       {"Fleet could not finish the installation.", tryAgain},
-	custody.ReasonDeadlineExceeded: {"The installation did not finish in the time allowed.", tryAgain},
-	custody.ReasonInvalidEvidence:  {"Fleet could not confirm the result of the installation.", tryAgain},
-	custody.ReasonUndeclared:       failedUnknown,
-
-	custody.ReasonWithdrawn:     {"Fleet withdrew this installation before it was sent to the server.", tryAgain},
-	custody.ReasonStale:         {"The time for this installation ran out, and Fleet has no record that a site started it.", tryAgain},
-	custody.ReasonExpired:       {"The installation did not start in time.", tryAgain},
-	custody.ReasonSuperseded:    {"Newer work on this Machine's server replaced this installation. It may be a newer Installation of yours.", "Check the Machine's other Installations before you create a new Installation."},
-	custody.ReasonStopped:       {"The installation was stopped.", "Ask the provider why, then create a new Installation."},
-	custody.ReasonWorkerRunning: {"Earlier work on this Machine's server did not stop in time.", tryAgain},
-
-	custody.ReasonDeviceUnplaced:      {"No site was ready to run the installation on this Machine's server.", tryAgain},
-	custody.ReasonOperationInProgress: {"Other work was running on this Machine's server.", tryAgain},
-	custody.ReasonHolderMismatch:      {"Fleet could not confirm that this Machine holds its server.", "Check that the Machine is bound, then create a new Installation, or ask the provider."},
-	custody.ReasonAdoptedDevice:       {"This Machine's server is protected because it may run an existing workload.", askProvider},
-	custody.ReasonExternalWorkload:    {"This Machine's server is protected because it runs an existing workload.", askProvider},
-	custody.ReasonDeviceNotActive:     {"This Machine's server is not in service.", askProvider},
-
-	custody.ReasonDeviceIdentityMismatch: {"Fleet could not confirm that this Machine's server is the one it expects.", askProvider},
-	custody.ReasonTargetDisks:            {"Fleet could not confirm that the disks of this Machine's server are the expected ones and ready for an installation.", askProvider},
-	custody.ReasonImageIncompatible:      {"The image and this Machine's server do not start in the same firmware mode.", chooseImage},
-	custody.ReasonDownloadUnpinned:       {"A download of the image is not pinned to a checksum.", chooseImage},
-
-	custody.ReasonTargetUnsupported: failedTarget,
-	custody.ReasonUnsupportedKind:   failedTarget,
-
-	custody.ReasonCredentialMissing: failedConnection,
-	custody.ReasonPinNotApproved:    failedConnection,
-	custody.ReasonPublicKeyMismatch: failedConnection,
-	custody.ReasonSharedPublicKey:   failedConnection,
-	custody.ReasonNotEnrolled:       failedConnection,
-
-	custody.ReasonBMCUnavailable:      failedController,
-	custody.ReasonBMCSystemUnanswered: failedController,
-
-	custody.ReasonInputMismatch:        failedPrepared,
-	custody.ReasonInputsUnreadable:     failedPrepared,
-	custody.ReasonServiceInstallInputs: failedPrepared,
-	custody.ReasonDeliveryInputs:       failedPrepared,
-	custody.ReasonCreatorNotPermitted:  failedPrepared,
-	custody.ReasonNameMismatch:         failedPrepared,
-	custody.ReasonSnapshotInvalid:      failedPrepared,
-
-	custody.ReasonBootInterfaceUnknown:   failedNetwork,
-	custody.ReasonBootAddress:            failedNetwork,
-	custody.ReasonBootAddressMismatch:    failedNetwork,
-	custody.ReasonBootAddressUnsupported: failedNetwork,
-	custody.ReasonBootNetworkRequired:    failedNetwork,
-	custody.ReasonBootNetworkUnsupported: failedNetwork,
-	custody.ReasonReportAddressRequired:  failedNetwork,
-
-	custody.ReasonDeliveryNotOffered:  failedDelivery,
-	custody.ReasonDeliveryUnqualified: failedDelivery,
-	custody.ReasonDeliveryMismatch:    failedDelivery,
-	custody.ReasonMediaTLSUnverified:  failedDelivery,
-	custody.ReasonMediaWindowRefused:  failedDelivery,
-
-	custody.ReasonBootstrapUnsupported:   {"Fleet cannot deliver first-boot data, such as SSH keys, to this Machine's server.", askProvider},
-	custody.ReasonBootstrapUnavailable:   failedDataCheck,
-	custody.ReasonBootstrapUnverified:    failedDataCheck,
-	sealed.ReasonBootstrapNotFound:       failedData,
-	sealed.ReasonBootstrapInvalid:        failedData,
-	sealed.ReasonBootstrapDigestMismatch: failedData,
+// customerRules has every install cause. A cause outside it reads as Unknown.
+var customerRules = map[ops.CauseReason]customerRule{
+	ops.CauseImageUnavailable:        chooseImage,
+	ops.CauseImageIncompatible:       chooseImage,
+	ops.CauseImageTooLarge:           chooseImage,
+	ops.CauseNotEnoughMemory:         chooseImage,
+	ops.CauseImageDefective:          chooseImage,
+	ops.CauseKeysInvalid:             {retryAfterFix, fleetv1.InstallNextFixKeys, "Fix the SSH keys, then install again."},
+	ops.CauseKeysNotSupported:        {retryAfterFix, fleetv1.InstallNextInstallWithoutKeys, "Install without SSH keys."},
+	ops.CauseKeysNotApplied:          tryAgain,
+	ops.CauseMachineGone:             {retryUnsafe, fleetv1.InstallNextNewMachine, adviceNewMachine},
+	ops.CauseServerTakenBack:         {retryUnsafe, fleetv1.InstallNextNewMachine, adviceNewMachine},
+	ops.CauseOvertakenByInstall:      {retryAfterFix, fleetv1.InstallNextReinstall, "Reinstall to replace what the machine runs now."},
+	ops.CauseNameTaken:               {retryAfterFix, fleetv1.InstallNextTryAgain, "Install again under a new name."},
+	ops.CauseWorkloadNotAcknowledged: {retryAfterFix, fleetv1.InstallNextReplaceWorkload, "Install again and say to replace the workload."},
+	ops.CauseServerNotSetUp:          contactSupport,
+	ops.CauseBootNetworkNotReady:     contactSupport,
+	ops.CauseBMCNotTrusted:           contactSupport,
+	ops.CauseWrongServer:             contactSupport,
+	ops.CauseDiskNotReady:            contactSupport,
+	ops.CauseFirmwareNotReady:        contactSupport,
+	ops.CauseServerBusy:              tryAgain,
+	ops.CauseSiteUnavailable:         tryAgain,
+	ops.CauseNotStartedInTime:        tryAgain,
+	ops.CauseServerUnreachable:       tryAgain,
+	ops.CauseDownloadFailed:          tryAgain,
+	ops.CauseInstallerNotStarted:     tryAgain,
+	ops.CauseConnectionLost:          tryAgain,
+	ops.CauseServerPoweredOff:        tryAgain,
+	ops.CauseDiskWriteFailed:         {retryUnsafe, fleetv1.InstallNextReinstall, ""},
+	ops.CauseFirstBootNotConfirmed:   tryAgain,
+	ops.CauseTimedOut:                tryAgain,
+	ops.CauseInterrupted:             tryAgain,
+	ops.CauseStopped:                 tryAgain,
+	ops.CauseUnknown:                 tryAgain,
 }
 
-// complete has the reasons whose one message custody wrote for the customer
-// in full. Custody raises them only at admission.
-var complete = map[string]string{
-	custody.ReasonPredecessorMismatch: custody.PredecessorMismatchMessage,
-	custody.ReasonPredecessorUnknown:  custody.PredecessorUnknownMessage,
-}
-
-// uncleanServers has the refusals of a server that may hold another's data,
-// by the fixed message custody writes for each.
-var uncleanServers = map[string]failure{
-	custody.UncleanServer: {"No wipe shows that this server is clean of earlier data, so it must be wiped first.", askProvider},
-	custody.UncleanDrive:  {"A drive of this server was used elsewhere after its wipe, so the server must be wiped again first.", askProvider},
-}
-
-// installerFailures has the installer codes whose cause a customer can act on.
-// Any other code reads as StepFailed.
-var installerFailures = map[string]failure{
-	"image-digest-mismatch": {"The downloaded image did not match its checksum.", chooseImage},
-	"image-layout":          {"The image does not have a disk layout Fleet can install.", chooseImage},
-	"image-too-large":       {"The image is too large to install on this Machine's server.", chooseImage},
-	"insufficient-memory":   {"This Machine's server could not set aside the memory that this installation needs.", "Create a new Installation with a smaller image, or create a Machine with more memory. If neither helps, ask the provider."},
-
-	"image-size-unknown":            failedDownload,
-	"image-dns-no-resolver":         failedDownload,
-	"image-dns-failed":              failedDownload,
-	"image-connect-failed":          failedDownload,
-	"image-tls-failed":              failedDownload,
-	"image-redirect-refused":        failedDownload,
-	"image-request-failed":          failedDownload,
-	"image-http-status":             failedDownload,
-	"image-source-changed":          failedDownload,
-	"image-body-cut-first-quarter":  failedDownload,
-	"image-body-cut-second-quarter": failedDownload,
-	"image-body-cut-third-quarter":  failedDownload,
-	"image-body-cut-fourth-quarter": failedDownload,
-}
-
-// failureMessage is what a customer reads of an installation that ended
-// without success: what happened, what is known of the disks, and what to do.
-// A reason or code this manager does not know, as from a newer site, gets a
-// general sentence.
-func failureMessage(status ops.OperationStatus) string {
-	if message, ok := complete[status.Reason]; ok {
-		return message
+// customerSide is the side a customer reads: NeedsYou for a cause on the
+// customer's side, ProviderSide for every other, and none where the
+// operation names none.
+func customerSide(side ops.CauseSide) string {
+	switch side {
+	case "":
+		return ""
+	case ops.SideCustomer:
+		return fleetv1.InstallSideNeedsYou
 	}
-	found, ok := failures[status.Reason]
+	return fleetv1.InstallSideProviderSide
+}
+
+// endedOutcome fills the cause, the retry answer and the next request of an
+// install that did not succeed. A cause marked Safe reads Unsafe with
+// Reinstall when the disk may have been written, because only a request that
+// replaces what is on it helps.
+func endedOutcome(result, stoppedAt string, cause ops.CauseReason, side ops.CauseSide, disk ops.DiskEffect, proof ops.DiskProof) *fleetv1.InstallationOutcome {
+	rule, ok := customerRules[cause]
 	if !ok {
-		found = failedUnknown
+		cause, rule = ops.CauseUnknown, customerRules[ops.CauseUnknown]
 	}
-	switch status.Reason {
-	case custody.ReasonTargetDisks:
-		if unclean, ok := uncleanServers[status.Message]; ok {
-			found = unclean
-		}
-	case custody.ReasonStepFailed:
-		if rest, ok := strings.CutPrefix(status.Message, custody.InstallerFailedPrefix); ok {
-			code, _, _ := strings.Cut(rest, ";")
-			if failed, ok := installerFailures[code]; ok {
-				found = failed
-			}
+	if side == "" && cause != ops.CauseStopped {
+		if found, ok := custody.CauseRuleFor(cause); ok {
+			side = found.Side
 		}
 	}
-	return found.cause + " " + diskSentence(status) + " " + found.next
-}
-
-// neverRan reports whether an operation that ended is proven to have changed
-// nothing. Stale rests on the site's begun record, which an older site may
-// lack although it ran something.
-func neverRan(status ops.OperationStatus) bool {
-	return !custody.MayHaveRun(status) && status.Reason != custody.ReasonStale
-}
-
-// diskSentence is what is known of the disks after an installation that ended
-// without success. Only proof that nothing was written says so.
-func diskSentence(status ops.OperationStatus) string {
-	if neverRan(status) {
-		return nothingRan
+	words := custody.CustomerWords(cause)
+	outcome := &fleetv1.InstallationOutcome{
+		Result:     result,
+		StoppedAt:  stoppedAt,
+		Cause:      &fleetv1.InstallationCause{Reason: string(cause), Side: customerSide(side), Message: words},
+		DiskEffect: string(disk),
+		DiskProof:  string(proof),
+		Retry:      fleetv1.InstallationRetry{Safety: rule.safety},
+		Next:       rule.next,
 	}
-	if status.Reason == custody.ReasonStepFailed {
-		if rest, ok := strings.CutPrefix(status.Message, custody.InstallerFailedPrefix); ok {
-			if code, _, _ := strings.Cut(rest, ";"); !osinstall.MayHaveWritten(code) {
-				return notWritten
-			}
+	written := disk == ops.DiskMayHaveChanged || disk == ops.DiskWritten
+	switch {
+	case written && (rule.safety == retrySafe || rule.next == fleetv1.InstallNextReinstall && rule.advice == ""):
+		outcome.Retry = fleetv1.InstallationRetry{Safety: retryUnsafe, Reason: diskChangedAdvice}
+		outcome.Next = fleetv1.InstallNextReinstall
+	case rule.safety != retrySafe && rule.advice != "":
+		outcome.Retry.Reason = words + " " + rule.advice
+	case rule.safety != retrySafe:
+		outcome.Retry.Reason = diskChangedAdvice
+	}
+	return outcome
+}
+
+// installedOutcome is the outcome of an install that succeeded.
+func installedOutcome(proof ops.DiskProof) *fleetv1.InstallationOutcome {
+	if proof == "" {
+		proof = ops.ProofInstallerWritten
+	}
+	return &fleetv1.InstallationOutcome{Result: fleetv1.InstallResultInstalled, StoppedAt: fleetv1.InstallStepFirstBoot, DiskEffect: string(ops.DiskWritten),
+		DiskProof: string(proof), Retry: fleetv1.InstallationRetry{Safety: retrySafe}, Next: fleetv1.InstallNextNone}
+}
+
+// unconfirmedOutcome is the outcome of an install whose operation existed and
+// left no outcome to read: its record is gone, or it ended before outcomes
+// were recorded.
+func unconfirmedOutcome(stoppedAt string) *fleetv1.InstallationOutcome {
+	return endedOutcome(fleetv1.InstallResultNotConfirmed, stoppedAt, ops.CauseUnknown, "", ops.DiskMayHaveChanged, ops.ProofNone)
+}
+
+// operationOutcome maps the install operation's outcome to the
+// Installation's. The operation's custody coordinator decided it from the
+// evidence it accepted; nothing here proves more than it did.
+func operationOutcome(operation *ops.DeviceInstallation) *fleetv1.InstallationOutcome {
+	found := operation.Status.Outcome
+	stoppedAt := customerStoppedAt(operation)
+	if found == nil {
+		if operation.Status.Phase == ops.PhaseSucceeded {
+			return installedOutcome("")
 		}
+		return unconfirmedOutcome(stoppedAt)
 	}
-	return mayHaveErased
+	if found.Result == ops.ResultSucceeded {
+		return installedOutcome(found.DiskProof)
+	}
+	cause, side := ops.CauseUnknown, ops.CauseSide("")
+	if found.Cause != nil {
+		cause, side = found.Cause.Reason, found.Cause.Side
+	}
+	result := fleetv1.InstallResultNotConfirmed
+	switch found.Result {
+	case ops.ResultFailed:
+		result = fleetv1.InstallResultFailed
+	case ops.ResultRefused:
+		result = fleetv1.InstallResultNotAccepted
+	case ops.ResultInterrupted:
+		result = fleetv1.InstallResultInterrupted
+	case ops.ResultStopped:
+		// The requester of a customer's install is the customer.
+		result = fleetv1.InstallResultInterrupted
+		if side == ops.SideCustomer {
+			result = fleetv1.InstallResultCancelled
+		}
+	case ops.ResultCancelled:
+		result = fleetv1.InstallResultCancelled
+	}
+	disk, proof := found.DiskEffect, found.DiskProof
+	if disk == "" {
+		disk, proof = ops.DiskMayHaveChanged, ops.ProofNone
+	}
+	if result == fleetv1.InstallResultNotAccepted || result == fleetv1.InstallResultCancelled {
+		stoppedAt = ""
+	}
+	return endedOutcome(result, stoppedAt, cause, side, disk, proof)
 }
 
-// diskAfter is status.disk for an installation that ended without success. It
-// says what failureMessage says.
-func diskAfter(status ops.OperationStatus) string {
-	if _, ok := complete[status.Reason]; ok {
-		// Each of these sentences says that the installation did not run.
-		return fleetv1.DiskUnchanged
-	}
-	return disks[diskSentence(status)]
-}
-
-// Refusals whose message never says that the disk is unchanged once an operation
-// existed.
+// Installation refusal reasons that keep their cause after the Installation
+// had an operation. Any other refusal of one that had an operation reads
+// cause Unknown, because what that operation did is not known.
 const (
 	reasonMachineConflict      = "MachineConflict"
 	reasonMachineReplaced      = "MachineReplaced"
 	reasonMachineNotFound      = "MachineNotFound"
 	reasonInstallationConflict = "InstallationConflict"
 	reasonServerTakenBack      = "ServerTakenBack"
+	reasonMachineDeleting      = "MachineDeleting"
 )
 
-// reasonMachineDeleting refuses an Installation whose Machine is being deleted.
-const reasonMachineDeleting = "MachineDeleting"
-
-// recordLost is the message for an Installation that Fleet refuses after its
-// operation existed and is gone.
-const recordLost = "Fleet has no record left of what this installation did. " + mayHaveErased + " " + askProvider
-
-// diskAfterRefusal is the message and status.disk of an Installation the
-// manager refuses. A refusal comes before any operation exists, so it changed
-// nothing, with two exceptions. An Installation with a resolved image had an
-// operation, and what that did is not known; a message that says nothing ran
-// is replaced. One refused InstallationConflict found an operation under its
-// name that it did not make.
-func diskAfterRefusal(installation *fleetv1.Installation, reason, message string) (string, string) {
+// refusalOutcome is the outcome of an Installation the controller ends
+// itself, before any operation of its own exists. NotAccepted always means
+// that nothing was sent. An Installation with a resolved image had an
+// operation, which is gone, and one refused InstallationConflict found an
+// operation under its name it did not make: neither can show that.
+func refusalOutcome(installation *fleetv1.Installation, reason string) *fleetv1.InstallationOutcome {
+	cause := custody.CauseForReason(custody.OutcomeInstall, reason)
 	had := installation.Status.ResolvedImage != nil
 	if !had && reason != reasonInstallationConflict {
-		return message, fleetv1.DiskUnchanged
+		return endedOutcome(fleetv1.InstallResultNotAccepted, "", cause, "", ops.DiskNothingSent, ops.ProofNotAdmitted)
 	}
-	if had && reason != reasonMachineConflict && reason != reasonMachineReplaced && reason != reasonMachineNotFound && reason != reasonInstallationConflict && reason != reasonServerTakenBack {
-		message = recordLost
+	switch reason {
+	case reasonMachineConflict, reasonMachineReplaced, reasonMachineNotFound, reasonInstallationConflict, reasonServerTakenBack:
+	default:
+		cause = ops.CauseUnknown
 	}
-	return message, fleetv1.DiskMayHaveChanged
+	return endedOutcome(fleetv1.InstallResultNotConfirmed, "", cause, "", ops.DiskMayHaveChanged, ops.ProofNone)
+}
+
+// customerSteps maps each staff step of an install to its customer step.
+// Resuming and Undoing stay in the customer step the run was in.
+var customerSteps = map[string]int{
+	ops.StepPoweringOff:       1,
+	ops.StepArmingBoot:        1,
+	ops.StepPoweringOn:        1,
+	ops.StepAwaitingInstaller: 2,
+	ops.StepInstallerRunning:  2,
+	ops.StepWritingImage:      3,
+	ops.StepWritingBootData:   3,
+	ops.StepRestartingToDisk:  4,
+	ops.StepAwaitingFirstBoot: 4,
+	ops.StepCheckingEvidence:  4,
+}
+
+// stepIndexes is the customer step of each entry of the operation's kept
+// step record.
+func stepIndexes(steps []ops.OperationStep) []int {
+	indexes := make([]int, len(steps))
+	at := -1
+	for index, step := range steps {
+		if mapped, ok := customerSteps[step.Step]; ok {
+			at = mapped
+		} else if at < 0 {
+			// Resuming, Undoing or a step this manager does not know,
+			// before any copied step.
+			at = 1
+		}
+		indexes[index] = at
+	}
+	return indexes
+}
+
+// admitted reports whether custody admitted the operation.
+func admitted(status ops.OperationStatus) bool {
+	switch status.Phase {
+	case ops.PhaseAdmitted, ops.PhaseDispatched, ops.PhaseVerifying:
+		return true
+	}
+	return status.AdmittedAt != nil || status.Admission != nil
+}
+
+// stoppedEntry is the entry of the kept step record the ended operation
+// stopped in: the last of the step its outcome names, or else the last entry
+// that is neither a takeover nor the undoing of a failure. It is -1 when
+// there is none.
+func stoppedEntry(operation *ops.DeviceInstallation) int {
+	steps := operation.Status.Steps
+	if outcome := operation.Status.Outcome; outcome != nil && outcome.StoppedAt != "" {
+		for index := len(steps) - 1; index >= 0; index-- {
+			if steps[index].Step == outcome.StoppedAt {
+				return index
+			}
+		}
+	}
+	for index := len(steps) - 1; index >= 0; index-- {
+		if step := steps[index].Step; step != ops.StepUndoing && step != ops.StepResuming {
+			return index
+		}
+	}
+	return -1
+}
+
+// customerStoppedAt is the customer step an ended install stopped in. A
+// success stopped at its first boot, and one admitted that ended before any
+// step stopped waiting for the site. One never admitted stopped nowhere.
+func customerStoppedAt(operation *ops.DeviceInstallation) string {
+	if operation.Status.Phase == ops.PhaseSucceeded {
+		return fleetv1.InstallStepFirstBoot
+	}
+	if !admitted(operation.Status) {
+		return ""
+	}
+	if entry := stoppedEntry(operation); entry >= 0 {
+		return fleetv1.InstallSteps[stepIndexes(operation.Status.Steps)[entry]]
+	}
+	return fleetv1.InstallStepWaitingForSite
+}
+
+// endedStepState is the state of the customer step an ended install stopped
+// in, from the entry it stopped in, or from the result when it took no step.
+func endedStepState(operation *ops.DeviceInstallation, entry int) string {
+	if operation.Status.Phase == ops.PhaseSucceeded {
+		return fleetv1.InstallStepDone
+	}
+	state := ops.StepUnknown
+	if entry >= 0 {
+		state = operation.Status.Steps[entry].State
+	} else if outcome := operation.Status.Outcome; outcome != nil {
+		switch outcome.Result {
+		case ops.ResultFailed, ops.ResultRefused:
+			state = ops.StepFailed
+		case ops.ResultCancelled, ops.ResultStopped:
+			state = ops.StepCancelled
+		}
+	}
+	switch state {
+	case ops.StepDone, ops.StepFailed, ops.StepCancelled, ops.StepSkipped:
+		return string(state)
+	}
+	return fleetv1.InstallStepUnknown
+}
+
+// wholeSecond is a time as a customer reads it.
+func wholeSecond(at *metav1.Time) *metav1.Time {
+	if at == nil {
+		return nil
+	}
+	copied := metav1.NewTime(at.UTC().Truncate(time.Second))
+	return &copied
+}
+
+// installProgress copies the install operation's kept steps to the five
+// customer steps. It is a function of the operation's status alone, so two
+// reconciles write the same block. A never-admitted operation has none, so a
+// refused install never shows as started.
+func installProgress(operation *ops.DeviceInstallation) *fleetv1.InstallationProgress {
+	status := operation.Status
+	if !admitted(status) {
+		return nil
+	}
+	ended := status.Phase.Ended()
+	records := status.Steps
+	indexes := stepIndexes(records)
+	steps := make([]fleetv1.InstallationStep, len(fleetv1.InstallSteps))
+	entered := make([]bool, len(steps))
+	for index, name := range fleetv1.InstallSteps {
+		steps[index] = fleetv1.InstallationStep{Name: name, State: fleetv1.InstallStepPending}
+	}
+	steps[0].StartedAt, entered[0] = wholeSecond(status.AdmittedAt), true
+	for index, record := range records {
+		at := indexes[index]
+		if !entered[at] {
+			start := record.StartedAt
+			steps[at].StartedAt, entered[at] = wholeSecond(&start), true
+		}
+	}
+	at, entry := 0, -1
+	if len(records) > 0 {
+		at = indexes[len(records)-1]
+	}
+	if ended {
+		if entry = stoppedEntry(operation); entry >= 0 {
+			at = indexes[entry]
+		} else if status.Phase == ops.PhaseSucceeded {
+			at = len(steps) - 1
+		}
+	}
+	for index := range steps {
+		switch {
+		case index < at && entered[index]:
+			steps[index].State = fleetv1.InstallStepDone
+		case index < at && ended && status.Phase == ops.PhaseSucceeded && len(records) == 0:
+			// A site that keeps no step record passed every step.
+			steps[index].State = fleetv1.InstallStepDone
+		case index < at:
+			steps[index].State = fleetv1.InstallStepSkipped
+		case index == at && ended:
+			steps[index].State = endedStepState(operation, entry)
+		case index == at && len(records) > 0 && records[len(records)-1].Step == ops.StepUndoing:
+			steps[index].State = fleetv1.InstallStepStopping
+		case index == at:
+			steps[index].State = fleetv1.InstallStepRunning
+		}
+	}
+	// A step ends where the next one it led to begins, and the last at the
+	// end of the install.
+	for index := 0; index <= at; index++ {
+		if !entered[index] {
+			continue
+		}
+		for next := index + 1; next <= at; next++ {
+			if entered[next] && steps[next].StartedAt != nil {
+				steps[index].EndedAt = steps[next].StartedAt
+				break
+			}
+		}
+		if index == at && ended {
+			steps[index].EndedAt = wholeSecond(status.FinishedAt)
+		}
+	}
+	progress := &fleetv1.InstallationProgress{Steps: steps}
+	if ended {
+		return progress
+	}
+	progress.Deadline = wholeSecond(status.Deadline)
+	if live := status.Progress; live != nil {
+		progress.LastReportAt, progress.StepDeadline, progress.ReportExpected = wholeSecond(live.LastReportAt), wholeSecond(live.StepDeadline), live.ReportExpected
+	}
+	return progress
+}
+
+// waitingReason is why an install that has not started waits, from the
+// shared set. While the operation waits, it is the operation's own; one
+// admitted that has taken no step waits for the site.
+func waitingReason(operation *ops.DeviceInstallation) ops.WaitingReason {
+	if waiting := operation.Status.Waiting; waiting != nil && ops.WaitingMessages[waiting.Reason] != "" {
+		return waiting.Reason
+	}
+	switch {
+	case admitted(operation.Status):
+		return ops.WaitingForSite
+	case operation.Status.Reason == custody.ReasonOperationInProgress:
+		return ops.WaitingServerBusy
+	}
+	return ops.WaitingDelayed
 }

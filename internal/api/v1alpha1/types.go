@@ -658,10 +658,83 @@ type MachineStatus struct {
 	// release path of the Machine status reconciler is its only writer.
 	Release                *MachineReleaseStatus `json:"release,omitempty"`
 	CurrentInstallationRef *LocalReference       `json:"currentInstallationRef,omitempty"`
-	Network                *NetworkStatus        `json:"network,omitempty"`
-	Power                  *PowerStatus          `json:"power,omitempty"`
-	Conditions             []metav1.Condition    `json:"conditions,omitempty"`
+	// OperatingSystem is the one OS status every reader uses. The OS
+	// projector is its only writer. It is absent while the Machine holds no
+	// server.
+	OperatingSystem *OperatingSystemStatus `json:"operatingSystem,omitempty"`
+	Network         *NetworkStatus         `json:"network,omitempty"`
+	Power           *PowerStatus           `json:"power,omitempty"`
+	Conditions      []metav1.Condition     `json:"conditions,omitempty"`
 }
+
+// OS states of a Machine, as status.operatingSystem.state says.
+const (
+	// OSNotInstalled: nothing Fleet installed is on the disk.
+	OSNotInstalled = "NotInstalled"
+	// OSExistingSystem: the server was adopted with a workload Fleet did
+	// not install.
+	OSExistingSystem = "ExistingSystem"
+	// OSWaiting: an install waits to be admitted.
+	OSWaiting = "Waiting"
+	// OSInstalling and OSReinstalling: an admitted install runs. It
+	// reinstalls when it replaces an installation or a workload.
+	OSInstalling   = "Installing"
+	OSReinstalling = "Reinstalling"
+	// OSInstalled: the last install that succeeded is on the disk.
+	OSInstalled = "Installed"
+	// OSUnknown: an attempt after the last success may have changed the
+	// disk. Only an install that succeeds makes the OS known again.
+	OSUnknown = "Unknown"
+	// OSErasing: the Machine is being deleted and its server is released.
+	OSErasing = "Erasing"
+)
+
+// OperatingSystemStatus is what is on the Machine's disk, and the install
+// that waits or runs. It holds no IDs, digests, sites or provider names, and
+// every time in it is a whole second.
+type OperatingSystemStatus struct {
+	State string `json:"state"`
+	// Current is the last OS an install proved on the disk. It is set in
+	// Installed, and in Waiting, Installing and Reinstalling while that OS
+	// is still on the disk. Its installationRef copies
+	// currentInstallationRef.
+	Current *OperatingSystemInstall `json:"current,omitempty"`
+	// Attempt is the install that waits or runs: only in Waiting,
+	// Installing and Reinstalling.
+	Attempt *OperatingSystemInstall `json:"attempt,omitempty"`
+	// LastFailure is the newest attempt after Current, or since the
+	// Machine got its server, that ended without success and was not
+	// cancelled. It is a marker, never a state.
+	LastFailure *OperatingSystemFailure `json:"lastFailure,omitempty"`
+}
+
+// OperatingSystemImage is an image as the image catalog labelled it when the
+// install was admitted. DisplayName and BuildDate are empty for an image
+// released without them.
+type OperatingSystemImage struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	BuildDate   string `json:"buildDate,omitempty"`
+}
+
+// OperatingSystemInstall is one Installation and its image.
+type OperatingSystemInstall struct {
+	InstallationRef LocalReference        `json:"installationRef"`
+	Image           *OperatingSystemImage `json:"image,omitempty"`
+	// InstalledAt is when the current install succeeded. Only Current has
+	// it.
+	InstalledAt *metav1.Time `json:"installedAt,omitempty"`
+}
+
+// OperatingSystemFailure is an attempt that ended without success. Outcome
+// copies the Installation's status.outcome.result.
+type OperatingSystemFailure struct {
+	InstallationRef LocalReference        `json:"installationRef"`
+	Image           *OperatingSystemImage `json:"image,omitempty"`
+	Outcome         string                `json:"outcome"`
+	EndedAt         *metav1.Time          `json:"endedAt,omitempty"`
+}
+
 type Machine struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -720,16 +793,128 @@ func (s *InstallationSpec) NamesBootstrapSecret() bool {
 	return s.BootstrapConfigRef != nil && s.BootstrapConfigRef.Name != SSHKeysBootstrapName
 }
 
-// What an Installation did to the server's install disk, as status.disk says.
+// How an Installation ended, as status.outcome.result says.
 const (
-	// DiskUnchanged: Fleet has proof that this Installation did not write the
-	// install disk.
-	DiskUnchanged = "Unchanged"
-	// DiskMayHaveChanged: Fleet cannot rule out that it did.
-	DiskMayHaveChanged = "MayHaveChanged"
-	// DiskInstalled: the installed OS started from the disk.
-	DiskInstalled = "Installed"
+	InstallResultInstalled    = "Installed"
+	InstallResultFailed       = "Failed"
+	InstallResultNotAccepted  = "NotAccepted"
+	InstallResultNotConfirmed = "NotConfirmed"
+	InstallResultInterrupted  = "Interrupted"
+	InstallResultCancelled    = "Cancelled"
 )
+
+// The five customer steps of an install, in order. Each holds one or more of
+// the install operation's staff steps.
+const (
+	InstallStepWaitingForSite    = "WaitingForSite"
+	InstallStepPreparingServer   = "PreparingServer"
+	InstallStepStartingInstaller = "StartingInstaller"
+	InstallStepWritingDisk       = "WritingDisk"
+	InstallStepFirstBoot         = "FirstBoot"
+)
+
+// InstallSteps is the customer steps in order.
+var InstallSteps = []string{InstallStepWaitingForSite, InstallStepPreparingServer, InstallStepStartingInstaller, InstallStepWritingDisk, InstallStepFirstBoot}
+
+// States of a customer step.
+const (
+	InstallStepPending   = "Pending"
+	InstallStepRunning   = "Running"
+	InstallStepStopping  = "Stopping"
+	InstallStepDone      = "Done"
+	InstallStepSkipped   = "Skipped"
+	InstallStepFailed    = "Failed"
+	InstallStepCancelled = "Cancelled"
+	InstallStepUnknown   = "Unknown"
+)
+
+// Sides of an install cause a customer reads.
+const (
+	InstallSideNeedsYou     = "NeedsYou"
+	InstallSideProviderSide = "ProviderSide"
+)
+
+// Requests a customer can make after an install ended, as status.outcome.next
+// says. Clients fill in the Machine's state when they build one.
+const (
+	InstallNextTryAgain           = "TryAgain"
+	InstallNextReinstall          = "Reinstall"
+	InstallNextChooseImage        = "ChooseImage"
+	InstallNextFixKeys            = "FixKeys"
+	InstallNextInstallWithoutKeys = "InstallWithoutKeys"
+	InstallNextReplaceWorkload    = "ReplaceWorkload"
+	InstallNextNewMachine         = "NewMachine"
+	InstallNextContactSupport     = "ContactSupport"
+	InstallNextNone               = "None"
+)
+
+// InstallationOutcome is how an Installation ended, in customer words. The
+// Installation controller writes it once, in the write that holds the result
+// and the login, and nothing changes it after.
+type InstallationOutcome struct {
+	// Result is one of the InstallResult values.
+	Result string `json:"result"`
+	// StoppedAt is the customer step the install stopped in. It is unset on
+	// NotAccepted and Cancelled. It chooses words, and never proves the
+	// disk effect.
+	StoppedAt string `json:"stoppedAt,omitempty"`
+	// Cause is unset on Installed.
+	Cause *InstallationCause `json:"cause,omitempty"`
+	// DiskEffect is NothingSent, Unchanged, MayHaveChanged or Written, and
+	// DiskProof the evidence it rests on, copied from the operation.
+	DiskEffect string `json:"diskEffect"`
+	DiskProof  string `json:"diskProof,omitempty"`
+	// Retry says whether offering the same request again is safe, fixed
+	// when the Installation ended.
+	Retry InstallationRetry `json:"retry"`
+	// Next is the kind of request to make next.
+	Next string `json:"next"`
+}
+
+// InstallationCause is why an install did not succeed. Side is NeedsYou or
+// ProviderSide, and unset when the side needs no explaining. Message is the
+// cause's customer words, which name no site, server, BMC or controller.
+type InstallationCause struct {
+	Reason  string `json:"reason"`
+	Side    string `json:"side,omitempty"`
+	Message string `json:"message"`
+}
+
+// InstallationRetry is Safe to offer Try again, and AfterFix or Unsafe
+// otherwise, with Reason saying why in customer words.
+type InstallationRetry struct {
+	Safety string `json:"safety"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// InstallationProgress is the install operation's steps as the five customer
+// steps. It names no staff step, fence, site or server. It appears at
+// admission and stays until the Installation is deleted.
+type InstallationProgress struct {
+	// Steps always holds the five customer steps in order.
+	Steps []InstallationStep `json:"steps"`
+	// LastReportAt is when the server last reported. It is unset until it
+	// reports, and after the install ends.
+	LastReportAt *metav1.Time `json:"lastReportAt,omitempty"`
+	// ReportExpected says the server is expected to report in the current
+	// step, so a reader may mark it stalled.
+	ReportExpected bool `json:"reportExpected,omitempty"`
+	// StepDeadline is when the current step must end by, where it has its
+	// own limit, and Deadline when the whole install must end by. Both are
+	// unset after the install ends.
+	StepDeadline *metav1.Time `json:"stepDeadline,omitempty"`
+	Deadline     *metav1.Time `json:"deadline,omitempty"`
+}
+
+// InstallationStep is one customer step. StartedAt is the start of the first
+// staff step in it, and EndedAt the start of the next customer step or the
+// end of the install.
+type InstallationStep struct {
+	Name      string       `json:"name"`
+	State     string       `json:"state"`
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	EndedAt   *metav1.Time `json:"endedAt,omitempty"`
+}
 
 // InstallationLogin is how to log in to an installed OS with SSH.
 type InstallationLogin struct {
@@ -765,11 +950,19 @@ type InstallationStatus struct {
 	// keys has it. It is written together with the result, and removed when
 	// the Machine gives up its server.
 	Login *InstallationLogin `json:"login,omitempty"`
-	// Disk is what this Installation did to the install disk: Unchanged,
-	// MayHaveChanged or Installed. It is written together with the result.
-	Disk        string             `json:"disk,omitempty"`
-	CompletedAt *metav1.Time       `json:"completedAt,omitempty"`
-	Conditions  []metav1.Condition `json:"conditions,omitempty"`
+	// CompletedAt is set on every final result, a refusal included.
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+	// Outcome is how the Installation ended. It is written with the result
+	// and never changes after.
+	Outcome *InstallationOutcome `json:"outcome,omitempty"`
+	// Progress is the install's customer steps, from admission on.
+	Progress *InstallationProgress `json:"progress,omitempty"`
+	// ReplacedBy names the later install that succeeded and replaced this
+	// one, and ReplacedAt is when it completed. They are set only with the
+	// phase Replaced.
+	ReplacedBy *LocalReference    `json:"replacedBy,omitempty"`
+	ReplacedAt *metav1.Time       `json:"replacedAt,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
 type ResolvedImage struct {

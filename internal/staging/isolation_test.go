@@ -143,7 +143,7 @@ func TestAnotherProjectCannotInstallOnAServerThisProjectHolds(t *testing.T) {
 	twin := s.twin(intruder.public, held)
 	unbound := intruder.ask(twin, imageName, "")
 	intruder.reconcile(unbound)
-	assertInstallation(t, intruder.current(unbound), InstallationPending, "MachineNotBound", "MachineNotBound", metav1.ConditionUnknown)
+	assertInstallation(t, intruder.current(unbound), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 	for _, waiting := range []*fleetv1.Installation{absent, unbound} {
 		if got := intruder.current(waiting); got.Status.ResolvedImage != nil {
 			t.Fatalf("%s resolved an image for another project's server: %+v", waiting.Name, got.Status.ResolvedImage)

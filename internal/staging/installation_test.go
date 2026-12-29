@@ -154,12 +154,29 @@ func assertInstallation(t *testing.T, installation *fleetv1.Installation, phase,
 	if installation.Status.Phase != phase {
 		t.Fatalf("phase = %q, want %q: %+v", installation.Status.Phase, phase, installation.Status.Conditions)
 	}
+	if phase == InstallationFailed {
+		// A failed one says its customer cause, in the cause's own words.
+		accepted, ready = customerCause(accepted), customerCause(ready)
+		if got := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); got != nil && got.Message != custody.CustomerWords(ops.CauseReason(ready)) {
+			t.Fatalf("Ready message = %q, want the words for %s", got.Message, ready)
+		}
+	}
 	if got := apiMeta.FindStatusCondition(installation.Status.Conditions, "Accepted"); got == nil || got.Status != acceptedStatus || got.Reason != accepted {
 		t.Fatalf("Accepted = %#v, want %s %q", got, acceptedStatus, accepted)
 	}
 	if got := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); got == nil || got.Reason != ready {
 		t.Fatalf("Ready = %#v, want reason %q", got, ready)
 	}
+}
+
+// customerCause is the customer cause an Installation refused or ended for
+// reason shows: reason itself when it is a cause, else the cause custody
+// places it in.
+func customerCause(reason string) string {
+	if _, ok := custody.CauseRuleFor(ops.CauseReason(reason)); ok {
+		return reason
+	}
+	return string(custody.CauseForReason(custody.OutcomeInstall, reason))
 }
 
 func TestInstallationWaitsForAMachineThatHoldsNoServer(t *testing.T) {
@@ -170,7 +187,7 @@ func TestInstallationWaitsForAMachineThatHoldsNoServer(t *testing.T) {
 	machine := i.claimIn(i.public, "unbound", profileName)
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
-	assertInstallation(t, i.current(installation), InstallationPending, "MachineNotBound", "MachineNotBound", metav1.ConditionUnknown)
+	assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("a waiting Installation created %d operations", len(created))
 	}
@@ -206,7 +223,7 @@ func TestInstallationCreatesOneOperationAndReportsItsResult(t *testing.T) {
 		return i.current(installation).Status.Phase == InstallationReady
 	})
 	ready := i.current(installation)
-	assertInstallation(t, ready, InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
+	assertInstallation(t, ready, InstallationReady, "OperationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
 	if ready.Status.CompletedAt == nil || ready.Status.ResolvedImage == nil || ready.Status.ResolvedImage.Name != imageName {
 		t.Fatalf("ready status = %+v", ready.Status)
 	}
@@ -339,15 +356,15 @@ func TestInstallationReportsAnEndedOperationsReason(t *testing.T) {
 	operation := i.operations()[0]
 	finished := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
 	const internal = "the first-boot report names disk EXAMPLE-DISK-1: " + `Get "https://192.0.2.77:8443": connection refused`
-	operation.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: "InvalidEvidence", Message: internal, FinishedAt: &finished, AdmittedAt: &finished}
+	operation.Status = endedStatus(ops.PhaseFailed, custody.ReasonInvalidEvidence, true)
+	operation.Status.Message, operation.Status.FinishedAt = internal, &finished
 	if err := s.admin.Status().Update(s.ctx, &operation); err != nil {
 		t.Fatal(err)
 	}
 	i.reconcile(installation)
 	failed := i.current(installation)
-	assertInstallation(t, failed, InstallationFailed, "InstallationAdmitted", "InvalidEvidence", metav1.ConditionTrue)
-	const want = "Fleet could not confirm the result of the installation. Fleet cannot rule out that the server's disks were changed. Create a new Installation to try again. If that fails too, ask the provider to check the server."
-	if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); ready.Status != metav1.ConditionFalse || ready.Message != want || failed.Status.CompletedAt == nil {
+	assertInstallation(t, failed, InstallationFailed, "InvalidEvidence", "InvalidEvidence", metav1.ConditionTrue)
+	if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); ready.Status != metav1.ConditionFalse || strings.Contains(ready.Message, "192.0.2.77") || !failed.Status.CompletedAt.Equal(&finished) || diskOf(failed) != diskMayHaveChanged {
 		t.Fatalf("failed status = %+v", failed.Status)
 	}
 	if kept := i.operations()[0].Status.Message; kept != internal {
@@ -401,11 +418,10 @@ func TestBadSSHKeysAreRefusedBeforeAMachineIsBound(t *testing.T) {
 	for name, test := range map[string]struct {
 		named *fleetv1.LocalReference
 		keys  []string
-		said  string
 	}{
-		"bad-key":    {fixed, []string{"not-a-key"}, "Entry 1 of spec.sshAuthorizedKeys"},
-		"keys-alone": {nil, []string{pasted}, "needs spec.bootstrapConfigRef.name to be ssh-authorized-keys"},
-		"name-alone": {fixed, nil, "spec.sshAuthorizedKeys has no keys"},
+		"bad-key":    {fixed, []string{"not-a-key"}},
+		"keys-alone": {nil, []string{pasted}},
+		"name-alone": {fixed, nil},
 	} {
 		installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name}, Spec: fleetv1.InstallationSpec{
 			MachineRef: fleetv1.MachineReference{Name: "absent"}, ImageRef: fleetv1.LocalReference{Name: imageName}, ExpectedPredecessor: fleetv1.InstallationPredecessor{Type: "None"},
@@ -416,10 +432,7 @@ func TestBadSSHKeysAreRefusedBeforeAMachineIsBound(t *testing.T) {
 		i.reconcile(installation)
 		failed := i.current(installation)
 		assertInstallation(t, failed, InstallationFailed, sshkeys.ReasonInvalid, sshkeys.ReasonInvalid, metav1.ConditionFalse)
-		if ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); !strings.Contains(ready.Message, test.said) {
-			t.Fatalf("%s: %q", name, ready.Message)
-		}
-		if failed.Status.Disk != fleetv1.DiskUnchanged || failed.Status.Login != nil {
+		if !untouched(failed) || failed.Status.Login != nil {
 			t.Fatalf("%s: status = %+v", name, failed.Status)
 		}
 	}
@@ -437,9 +450,17 @@ func TestInstallationInFinalPhaseIsNotHandledAgain(t *testing.T) {
 		if err := i.public.Status().Update(i.ctx, installation); err != nil {
 			t.Fatal(err)
 		}
-		before := i.current(installation)
+		// One that ended before outcomes were recorded gets one, once.
 		i.reconcile(installation)
-		if after := i.current(installation); after.ResourceVersion != before.ResourceVersion || after.Status.Phase != phase {
+		before := i.current(installation)
+		// Its operation is gone: a Ready one installed, and a failed one may
+		// have changed the disk.
+		want := map[string]string{InstallationReady: fleetv1.InstallResultInstalled, InstallationFailed: fleetv1.InstallResultNotConfirmed}[phase]
+		if before.Status.Phase != phase || before.Status.Outcome == nil || before.Status.Outcome.Result != want {
+			t.Fatalf("%s Installation = %+v", phase, before.Status)
+		}
+		i.reconcile(installation)
+		if after := i.current(installation); after.ResourceVersion != before.ResourceVersion {
 			t.Fatalf("%s Installation was rewritten: %+v", phase, after.Status)
 		}
 	}
@@ -484,7 +505,7 @@ func TestInstallationWaitsForAnImageThatIsNotThereYet(t *testing.T) {
 	installation := i.ask(machine, imageName, "")
 
 	i.reconcile(installation)
-	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonImageNotFound, catalog.ReasonImageNotFound, metav1.ConditionUnknown)
+	assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("an Installation waiting for its image created %d operations", len(created))
 	}
@@ -543,7 +564,7 @@ func TestInstallationDoesNotStartFromAnImageBeingDeleted(t *testing.T) {
 				}
 			}
 		}, InstallationFailed, catalog.ReasonImageNotEntitled, metav1.ConditionFalse},
-		{"copy", func() { deleting(i.public, image("default", "copy")) }, InstallationPending, catalog.ReasonImageNotFound, metav1.ConditionUnknown},
+		{"copy", func() { deleting(i.public, image("default", "copy")) }, InstallationPending, "Delayed", metav1.ConditionUnknown},
 	} {
 		i.publishImage(tt.name, fleetv1.ImageAvailable)
 		tt.delete()
@@ -572,7 +593,7 @@ func TestInstallationWaitsForAPublicationBeingWritten(t *testing.T) {
 	installation := i.ask(machine, imageName, "")
 
 	i.reconcile(installation)
-	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotEntitled, metav1.ConditionUnknown)
+	assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 
 	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", imageName); err != nil {
 		t.Fatal(err)
@@ -600,7 +621,7 @@ func TestInstallationWaitsWhileTheImageCheckCannotComplete(t *testing.T) {
 	if inProgress := (manager.InProgressError{}); !errors.As(out.RetryError, &inProgress) {
 		t.Fatalf("retry = %v, want the check retried", out.RetryError)
 	}
-	assertInstallation(t, i.current(installation), InstallationPending, catalog.ReasonAuthorizationUnavailable, catalog.ReasonAuthorizationUnavailable, metav1.ConditionUnknown)
+	assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 
 	answer = nil
 	i.reconcile(installation)

@@ -61,11 +61,11 @@ controller or real provider effects yet. The implemented subset and gaps are rec
 [`docs/development/README.md`](../../development/README.md).
 
 Each Machine reports its power with the time it was read, and keeps its
-power setting. Proposed, not implemented: each Machine reports one OS status
-and its drives. Each ended Installation says how it ended,
-whose side the problem is on, what it did to the disk, and whether trying again
-is safe. The cloud portal, the staff portal and `datumctl metal` read these
-answers and keep no rules of their own.
+power setting. Each Machine reports one OS status. Each ended Installation
+says how it ended, whose side the problem is on, what it did to the disk, and
+whether trying again is safe. Still proposed: the Machine's drive bays and
+health, and the cloud portal, the staff portal and `datumctl metal` reading
+these answers and keeping no rules of their own.
 
 ## Motivation
 
@@ -631,7 +631,7 @@ status:
   # Fleet resolves and pins the exact local incarnation privately.
   currentInstallationRef:
     name: example-os-1
-  # Proposed. The OS projector is the only writer. Readers take the OS from
+  # The OS projector is the only writer. Readers take the OS from
   # here and never rebuild it from Installations.
   operatingSystem:
     # NotInstalled | ExistingSystem | Waiting | Installing | Reinstalling |
@@ -818,10 +818,11 @@ contract](#galactic-vpc-api-integration) defines how Fleet uses those results.
 
 ##### OS status
 
-Proposed. `status.operatingSystem` is the one OS status every reader uses. The
-cloud portal's Machine page and list, `datumctl metal` and the staff portal
-read it, and none of them derives the OS from Installations. The block holds no
-IDs, digests, sites or provider names, and every time in it is a whole second.
+Implemented. `status.operatingSystem` is the one OS status every reader uses.
+Proposed: the cloud portal's Machine page and list, `datumctl metal` and the
+staff portal read it, and none of them derives the OS from Installations. The
+block holds no IDs, digests, sites or provider names, and every time in it is a
+whole second.
 
 - `current` is the last OS an install proved on the disk. It is set in
   `Installed`, and in `Waiting`, `Installing` and `Reinstalling` while the old
@@ -1160,7 +1161,7 @@ status:
   completionMode: VerifiedImage
   assurance: QualifiedImage
   completedAt: "2026-10-27T12:00:00Z"
-  # Proposed. How the install ended, in customer words. Written once, in the
+  # How the install ended, in customer words. Written once, in the
   # write that holds the result and the login; see how an Installation ended.
   outcome:
     result: Installed
@@ -1230,7 +1231,7 @@ Fleet no continuing authority over a standalone OS.
 After a failure or cancellation, Fleet admits another successor only after
 fencing the operation. When the evidence proves the disk unchanged, the prior
 state is intact: the Machine keeps its current Installation and OS, and a
-successor names the same predecessor. Proposed: when an attempt may have
+successor names the same predecessor. When an attempt may have
 changed the disk, the Machine's [OS status](#os-status) reads `Unknown`, and
 `currentInstallationRef` keeps naming the last success. The next install names
 that predecessor and replaces whatever is on the disk; only its success makes
@@ -1246,10 +1247,10 @@ records preserve identities and revision history through deletion and name reuse
 
 ##### How an Installation ended
 
-Proposed. Today unrelated install failures share one reason and message, the
-disk reads unchanged only when the install was never sent, was withdrawn, or the
-installer failed before writing, and the command line and cloud portal each keep
-their own list of reasons and advice. This design gives an ended Installation one
+Implemented, except that the command line and cloud portal still keep their
+own lists of reasons and advice. Before, unrelated install failures shared one
+reason and message, and the disk read unchanged only when the install was never
+sent, was withdrawn, or the installer failed before writing. This design gives an ended Installation one
 `outcome` block in customer words and removes `status.disk`, with its `Installed`
 value. The cloud portal and `datumctl metal` show the outcome as written and
 delete their own lists. The [device operations
@@ -1426,8 +1427,8 @@ this design records no customer-facing Event of its own.
 
 ##### Replaced installations
 
-Proposed. Today nothing marks a replaced install, so a Machine shows two Ready
-installs after a reinstall. Once a later install succeeds, the Installation
+Implemented. Before, nothing marked a replaced install, so a Machine showed two
+Ready installs after a reinstall. Once a later install succeeds, the Installation
 controller moves the one it replaced to the final phase `Replaced`:
 
 ```yaml
@@ -1530,7 +1531,7 @@ Each resource defines its conditions:
   and platform handoff, not guest health. Managed consumers require QualifiedImage
   even when a delegated Installation is Ready. Verified
   failure or cancellation yields `Ready=False`; an uncertain outcome yields
-  `Unknown`. Proposed: an ended Installation's `Ready` and `Accepted` carry its
+  `Unknown`. An ended Installation's `Ready` and `Accepted` carry its
   [cause](#how-an-installation-ended) as reason and message, and a
   [`Replaced`](#replaced-installations) one reports `Ready=False` with reason
   `Replaced`.
@@ -1539,7 +1540,7 @@ Status omits unresolved results: a Machine has no requested-hardware snapshot
 before profile resolution, no placement or allocated-hardware snapshot before
 allocation, no accepted profile before admission, and no current Installation
 before verified success. The Machine omits `currentInstallationRef` before its
-first successful installation. Proposed: while an attempt makes the OS unknown,
+first successful installation. While an attempt makes the OS unknown,
 `currentInstallationRef` keeps naming the last success and
 `status.operatingSystem.state` reads `Unknown`. The OS status is absent while
 the Machine holds no server, and the drive summary is absent without a pinned
@@ -1557,7 +1558,7 @@ assignment. An empty interface list yields `NetworkReady=True` with
 
 Allocation and completed installation results remain durable while runtime
 health, power, and Machine readiness change. Later work cannot rewrite a completed
-Installation's result. Proposed: a later install that succeeds moves it to
+Installation's result. A later install that succeeds moves it to
 `Replaced`. Its result fields stay; only the phase and `Ready` say the OS is no
 longer on the disk.
 
@@ -2192,7 +2193,7 @@ deletion.
 #### How can a consumer tell whether the feature works for its instance?
 
 Read Machine and Installation status using the [status contract](#status-contract).
-Proposed: `status.operatingSystem` says what the disk holds, `status.power`
+`status.operatingSystem` says what the disk holds, `status.power`
 carries its reading time, `status.storage.healthReadAt` shows when drives were
 last read, and an ended Installation's `status.outcome` says what happened and
 what to do next.
@@ -2370,6 +2371,11 @@ correctness violations.
   read for held servers, the lasting power setting with retries and
   `pendingSince`, the power Events, the boot override, and the refusal of a
   restart while power is set to Off. `PowerChangedSince` is removed.
+- 2026-12-29: Implemented the Machine OS status, the Installation outcome,
+  `completedAt` on every final result, the customer install steps, waiting
+  reasons on `Ready`, and the `Replaced` phase. `Installation.status.disk` is
+  removed. The portals and the command line keeping no rules of their own
+  remain proposed.
 
 ## Drawbacks
 

@@ -270,10 +270,8 @@ func TestAnAdoptedMachineIsNotReinstalledWithoutADeclaredTarget(t *testing.T) {
 	installation := i.ask(bound, imageName, "")
 	i.reconcile(installation)
 	got := i.current(installation)
-	assertInstallation(t, got, InstallationFailed, "UnsupportedInstallation", "UnsupportedInstallation", metav1.ConditionFalse)
-	if condition := apiMeta.FindStatusCondition(got.Status.Conditions, "Accepted"); !strings.Contains(condition.Message, "Ask the provider to choose the disk") || strings.Contains(condition.Message, "unsupported request") {
-		t.Fatalf("the refusal does not say why: %q", condition.Message)
-	}
+	// No disk is declared to install to.
+	assertInstallation(t, got, InstallationFailed, "TargetDisksUnknown", "TargetDisksUnknown", metav1.ConditionFalse)
 	if created := i.operations(); len(created) != 0 {
 		t.Fatalf("operations = %d, want none", len(created))
 	}

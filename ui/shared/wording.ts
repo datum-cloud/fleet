@@ -523,15 +523,12 @@ export const INSTALL_WORDS = {
 
 /** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
 export const INSTALL_WAIT_WORDS: Record<string, string> = {
-  MachineNotBound: 'For a server to be assigned',
-  InstallationInProgress: 'For another install to end',
   PredecessorInstalling: 'For another install to end',
   ServerBusy: 'For earlier work on the server to end',
-  AwaitingAdmission: 'For the server to be free',
+  ServerCheck: 'For a check of the server',
   AddressUnavailable: 'For a network address',
   SiteUnavailable: "For the server's site to answer",
-  AuthorizationUnavailable: 'For an access check',
-  InstallationDelayed: 'Delayed, still trying',
+  Delayed: 'Delayed, still trying',
 };
 export const INSTALL_WAIT_DEFAULT = 'To start';
 

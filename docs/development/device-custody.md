@@ -883,7 +883,7 @@ spec:
 
 | Server | `expectedPredecessor.type` | Result |
 | --- | --- | --- |
-| Adopted, no installation has succeeded on it | `None` | Refused `WorkloadNotAcknowledged`, with `status.disk: Unchanged` |
+| Adopted, no installation has succeeded on it | `None` | Refused `WorkloadNotAcknowledged`, with `status.outcome.diskEffect: NothingSent` |
 | The same, also after an install that failed and may have written the disk | `ExistingWorkload` | Installs, if every other gate passes |
 | Any, with a current installation | `None` or `ExistingWorkload` | Refused `PredecessorMismatch`. The request must name that installation |
 | Not adopted, nothing current | `ExistingWorkload` | The same as `None` |
@@ -1768,8 +1768,10 @@ status that has one.
   site sends none of the new fields, so its results never prove a disk
   unchanged.
 - **The machine lifecycle.** `custody.CustomerWords` gives an install cause's
-  customer sentence. The Installation does not read the outcome yet, and the
-  installer failure prefix stays in the message until it does.
+  customer sentence, and the Installation maps the outcome to its own; see
+  [how an Installation ends](README.md#how-an-installation-ends). The installer
+  failure prefix stays in the operation's staff message, where the disk wipe
+  planner reads it.
 
 [results]: ../enhancements/device-operations/README.md#operation-results
 

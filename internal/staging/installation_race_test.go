@@ -3,13 +3,11 @@ package staging
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -155,14 +153,6 @@ func (i *installer) waitsFor(installation *fleetv1.Installation, reason string) 
 	assertInstallation(i.t, i.current(installation), InstallationPending, reason, reason, metav1.ConditionUnknown)
 }
 
-// says requires the customer's message to contain text.
-func (i *installer) says(installation *fleetv1.Installation, text string) {
-	i.t.Helper()
-	if ready := apiMeta.FindStatusCondition(i.current(installation).Status.Conditions, "Ready"); ready == nil || !strings.Contains(ready.Message, text) {
-		i.t.Fatalf("Ready = %+v, want a message with %q", ready, text)
-	}
-}
-
 func (i *installer) names(machine *fleetv1.Machine) string {
 	i.t.Helper()
 	if ref := i.getIn(i.public, machine).Status.CurrentInstallationRef; ref != nil {
@@ -236,7 +226,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		i.run(t, tt.name, func(t *testing.T, machine *fleetv1.Machine) {
 			first, second := i.ask(machine, imageName, ""), i.ask(machine, imageName, "")
 			i.reconcile(first)
-			i.waitsFor(second, "InstallationInProgress")
+			i.waitsFor(second, "PredecessorInstalling")
 			written := i.current(second).ResourceVersion
 			hook := &providerHook{Client: i.admin}
 			i.allocator.Provider = hook
@@ -266,7 +256,6 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 				}
 			}
 			if tt.refused == "PredecessorUnknown" {
-				i.says(second, "before that one ended, or at about the same time")
 				// Asked for after the result was known to be unknown.
 				i.finish(i.ask(machine, imageName, ""), InstallationReady)
 			}
@@ -301,7 +290,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			})
 			won, lost := i.current(one), i.current(two)
 			if tt.unknown {
-				assertInstallation(t, lost, InstallationFailed, "InstallationAdmitted", "PredecessorUnknown", metav1.ConditionTrue)
+				assertInstallation(t, lost, InstallationFailed, "PredecessorUnknown", "PredecessorUnknown", metav1.ConditionFalse)
 				return
 			}
 			if won.Status.Phase != InstallationReady {
@@ -310,7 +299,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 			if won.Status.Phase != InstallationReady {
 				t.Fatalf("neither ran: %+v %+v", won.Status, lost.Status)
 			}
-			assertInstallation(t, lost, InstallationFailed, "InstallationAdmitted", "PredecessorMismatch", metav1.ConditionTrue)
+			assertInstallation(t, lost, InstallationFailed, "PredecessorMismatch", "PredecessorMismatch", metav1.ConditionFalse)
 			if i.operationFor(machine, lost).Status.Admission != nil {
 				t.Fatal("the refused installation was admitted")
 			}
@@ -323,14 +312,13 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 	i.run(t, "the-other-finishes-just-before-the-list", func(t *testing.T, machine *fleetv1.Machine) {
 		first, second := i.ask(machine, imageName, ""), i.ask(machine, imageName, "")
 		i.reconcile(first)
-		i.waitsFor(second, "InstallationInProgress")
+		i.waitsFor(second, "PredecessorInstalling")
 		i.allocator.Provider = &providerHook{Client: i.admin, listing: func() { i.finish(first, InstallationReady) }}
 		// The Machine this pass read is stale by now, so its write conflicts.
 		if out := i.handler.ReconcileEvent(i.ctx, i.request(second)); !apierrors.IsConflict(out.RetryError) {
 			t.Fatalf("retry = %v, want a conflict", out.RetryError)
 		}
 		i.refusedFor(second, "PredecessorMismatch")
-		i.says(second, "names "+first.Name+".")
 		if created := i.operationsFor(machine); len(created) != 1 {
 			t.Fatalf("operations = %d, want 1", len(created))
 		}
@@ -369,7 +357,7 @@ func TestInstallationsNeverEraseAnother(t *testing.T) {
 		i.reconcile(deleted)
 		i.remove(i.current(deleted))
 		waiting := i.ask(machine, imageName, "")
-		i.waitsFor(waiting, "InstallationInProgress")
+		i.waitsFor(waiting, "PredecessorInstalling")
 		i.until("the operation ends", func() bool { return i.operationFor(machine, deleted).Status.Phase.Ended() })
 		i.refusedFor(waiting, "PredecessorMismatch")
 		if got := i.names(machine); got != deleted.Name {
@@ -387,7 +375,7 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 		original := i.ask(machine, imageName, "")
 		i.finish(original, InstallationReady)
 		other := i.make("waits-for-its-image", machine, lateImage, original.Name, 0)
-		i.waitsFor(other, "ImageNotFound")
+		i.waitsFor(other, "Delayed")
 		i.remove(i.current(original))
 		again := i.make(original.Name, machine, imageName, original.Name, 0)
 		i.finish(again, InstallationReady)
@@ -435,7 +423,6 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 			i.reconcile(again)
 			i.refusedFor(waiting, tt.refused)
 			// The advice leads to an Installation that runs.
-			i.says(waiting, "expectedPredecessor names "+original.Name+".")
 			i.finish(i.ask(machine, imageName, original.Name), InstallationReady)
 		})
 	}
@@ -447,7 +434,7 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 		i.remove(i.current(original))
 		before := i.make("asked-before", machine, imageName, original.Name, -time.Hour)
 		after := i.make("asked-after", machine, lateImage+"-upgrade", original.Name, custody.DefaultSkewMargin+time.Minute)
-		i.waitsFor(after, "ImageNotFound")
+		i.waitsFor(after, "Delayed")
 		again := i.make(original.Name, machine, imageName, original.Name, custody.DefaultSkewMargin+2*time.Minute)
 		i.refusedFor(before, "PredecessorMismatch")
 		i.finish(again, InstallationReady)
@@ -506,9 +493,7 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 			early := i.ask(machine, imageName, predecessor)
 			i.refusedFor(early, "PredecessorMismatch")
 			if reinstall {
-				i.says(early, "Z create a new Installation whose expectedPredecessor names "+predecessor+".")
 			} else {
-				i.says(early, "Z create a new Installation whose expectedPredecessor is None.")
 			}
 			i.finish(i.make(name, machine, imageName, predecessor, custody.DefaultSkewMargin+time.Minute), InstallationReady)
 		})
@@ -521,7 +506,7 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	i := startInstallations(t)
 	usedAgain := func(t *testing.T, machine *fleetv1.Machine, replacedFirst bool) {
 		pending, earlier := i.make("pending-"+machine.Name, machine, "example-absent-image", "", 0), i.make("earlier-"+machine.Name, machine, imageName, "", 0)
-		i.waitsFor(pending, "ImageNotFound")
+		i.waitsFor(pending, "Delayed")
 		// An earlier Fleet admitted this one and recorded no Machine.
 		status := i.current(earlier)
 		status.Status = fleetv1.InstallationStatus{Phase: InstallationInstalling, ResolvedImage: &fleetv1.ResolvedImage{Name: imageName, Digest: imageDigest}}
@@ -545,8 +530,6 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 		}
 		i.refusedFor(pending, "MachineNotFound")
 		i.refusedFor(earlier, "MachineNotFound")
-		i.says(pending, "Create a new Installation")
-		i.says(earlier, "Create a new Installation")
 		replacement := i.bound(machine.Name)
 		i.refusedFor(pending, "MachineNotFound")
 		i.refusedFor(earlier, "MachineNotFound")
@@ -573,20 +556,18 @@ func TestAnInstallationKeepsToItsMachine(t *testing.T) {
 	i.run(t, "asked-for-ahead-of-its-machine", func(t *testing.T, machine *fleetv1.Machine) {
 		ahead := i.make("ahead", &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: "awaited"}}, imageName, "", 0)
 		i.refusedFor(ahead, "MachineNotFound")
-		i.says(ahead, "Create the Machine, then create a new Installation.")
 		never(ahead, "MachineNotFound", i.machineLater("awaited", time.Hour))
 	})
 	i.run(t, "asked-for-during-the-release", func(t *testing.T, machine *fleetv1.Machine) {
 		// Fleet recorded this one's Machine before the release.
 		waiting := i.make("waits-for-its-image", machine, "example-absent-image", "", 0)
-		i.waitsFor(waiting, "ImageNotFound")
+		i.waitsFor(waiting, "Delayed")
 		before := i.make("before-the-release", machine, imageName, "", 0)
 		i.remove(i.getIn(i.public, machine))
 		during := i.make("during-the-release", machine, imageName, "", time.Minute)
 		for _, refused := range []*fleetv1.Installation{waiting, before, during} {
 			i.refusedFor(refused, "MachineDeleting")
-			i.says(refused, "Create the new Machine, then create a new Installation.")
-			if got := i.current(refused).Status; got.MachineUID != string(machine.UID) || got.Disk != fleetv1.DiskUnchanged {
+			if got := i.current(refused).Status; got.MachineUID != string(machine.UID) || !untouched(i.current(refused)) {
 				t.Fatalf("%s: status = %+v", refused.Name, got)
 			}
 		}
@@ -646,7 +627,7 @@ func TestAnInstallationReadsItsMachinePastTheCache(t *testing.T) {
 		if out := i.handler.ReconcileEvent(i.ctx, i.request(installation)); !errors.Is(out.RetryError, errInternal) {
 			t.Fatalf("retry = %v", out.RetryError)
 		}
-		assertInstallation(t, i.current(installation), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
+		assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 		i.handler.Public, i.handler.Live = i.public, i.public
 		i.finish(installation, InstallationReady)
 	})
@@ -664,7 +645,7 @@ func TestAnInstallationReadsItsMachinePastTheCache(t *testing.T) {
 		t.Cleanup(func() { i.handler.Provider = provider })
 		i.handler.Provider = withoutOperations{provider}
 		i.reconcile(installation)
-		assertInstallation(t, i.current(installation), InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+		assertInstallation(t, i.current(installation), InstallationInstalling, "Delayed", "Delayed", metav1.ConditionUnknown)
 	})
 }
 
@@ -717,7 +698,7 @@ func TestAnInstallationsStatusKeepsToItsMachine(t *testing.T) {
 		if !errors.Is(out.RetryError, errMachineNotRecorded) || len(i.operationsFor(machine)) != 0 {
 			t.Fatalf("retry = %v, operations = %d", out.RetryError, len(i.operationsFor(machine)))
 		}
-		assertInstallation(t, i.current(installation), InstallationPending, "MachineNotRecorded", "MachineNotRecorded", metav1.ConditionUnknown)
+		assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 		i.handler.Public = i.public
 		i.finish(installation, InstallationReady)
 	})

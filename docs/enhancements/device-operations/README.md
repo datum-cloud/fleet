@@ -785,8 +785,9 @@ undeclared cause or evidence without the proof it needs.
 - **Not yet done.** Only the HTTPS install worker names its causes and
   attaches the installer status and window fate; wipe and burn-in workers
   send reasons, which the cause tables place. Disk wipe and commissioning
-  still carry `powerAfter`. The installer failure prefix stays in the
-  message until the Installation reads the outcome.
+  still carry `powerAfter`. The Installation reads the outcome; the installer
+  failure prefix stays in the operation's staff message for the disk wipe
+  planner.
 
 ### Unknown outcomes
 

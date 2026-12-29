@@ -66,7 +66,9 @@ customer's `MachineManagementSession`.
 [Operation outcomes](device-custody.md#operation-outcomes) are implemented:
 the coordinator records how each install, wipe, disk wipe, burn-in and BMC
 reset ended, and every kind's final power reading, on custody and on the
-operation's status. The Installation does not read them yet.
+operation's status. The Installation maps an install's outcome to its own, and
+the Machine's OS status reads them; see
+[how an Installation ends](#how-an-installation-ends).
 
 The [server status summary](server-status.md) is **implemented and verified
 against envtest**: a read-only `ServerStatus` per physical server, written by
@@ -837,7 +839,7 @@ fails for that reason first.
 - One whose `DeviceInstallation` is gone cannot be told apart from one that ran.
   Its message says that no record is left and that the disks may have been changed.
 - An Installation on a Machine that has not had a server yet keeps waiting
-  (`MachineNotBound`).
+  (`Delayed`).
 
 Two Installations created at the same moment can both get a
 `DeviceInstallation`. Each records the last one that had run, and custody,
@@ -849,33 +851,61 @@ it finished may replace it.
 
 The Installation CRD must be updated before the manager: Fleet creates no
 operation until the API stores these fields, and the Installation waits
-(`MachineNotRecorded`).
+(`Delayed`).
 
-When Fleet cannot start an installation yet and tries again, the Installation is
-`Pending` with a reason: `SiteUnavailable`, `AddressUnavailable`, `ServerBusy`,
-or `InstallationDelayed` for anything else. The message never carries the
-underlying error, which can name an internal address; the manager logs it. Once
-the `DeviceInstallation` exists, the Installation reports it and keeps its
-resolved image, even if the Machine is deleted. While the operation waits for
-admission, the Installation says that it waits for the server, or a fixed
-sentence written for the customer; the operation's status says why. A refusal as
-`UnsupportedInstallation` says whether another image would help, or the provider
-must act first, and the manager logs the error.
+While an installation waits, its `Ready` condition takes a reason from the
+[shared waiting set](../enhancements/operation-progress/README.md#waiting-reasons)
+with that reason's fixed sentence. Before the `DeviceInstallation` exists, the
+manager decides it: `PredecessorInstalling` while another Installation of the
+Machine has not ended, `SiteUnavailable`, `AddressUnavailable` or `ServerBusy`
+when it tries again for those, and `Delayed` for anything else, a Machine not
+yet bound included. Once the operation exists, the reason is the custody
+coordinator's `status.waiting`, `ServerBusy` for other work without one, and
+`WaitingForSite` after admission until the site's first step. The message never
+carries the underlying error, which can name an internal address; the manager
+logs it. Once the operation exists, the Installation reports it and keeps its
+resolved image, even if the Machine is deleted.
 
-When an installation fails, the Installation has a fixed sentence for the
-operation's reason, never the operation's own message. It says what happened,
-what is known of the server's disks, and what the customer can do. "Nothing was
-installed" appears only when custody never admitted the operation or withdrew it
-before delivery. `Stale` does not count, because an older site can lack the
-record that it began. An installer code that comes before the first write says
-that this installation did not write the install disk, and a few codes, such as a
-checksum mismatch, have their own sentence. A reason or code that the manager
-does not know gets a general sentence. A test fails when a reason has none.
-`status.disk` says the same of the install disk in one word: `Unchanged`,
-`MayHaveChanged` or `Installed`. See
-[what the Installation reports](machine-images.md#what-the-installation-reports). An
-Installation that failed under an earlier manager keeps its old text. Staff
+#### How an Installation ends
+
+*Implemented and verified against envtest.* An ended Installation has one
+`status.outcome` in customer words, mapped from the install operation's
+[outcome](device-custody.md#operation-outcomes): the result (`Installed`,
+`Failed`, `NotAccepted`, `NotConfirmed`, `Interrupted` or `Cancelled`), the
+customer step it stopped in, the cause with `custody.CustomerWords` and a side
+of `NeedsYou` or `ProviderSide`, the disk effect and proof as the coordinator
+decided them, the retry answer and the next request. A cause the rules mark
+`Safe` reads `Unsafe` with `Reinstall` when the disk may have been written. The
+answer is fixed when the Installation ends. `Accepted` and `Ready` take the
+cause's reason and words, so no operation reason or message reaches the
+customer. A refusal of the manager's own reads `NotAccepted` with
+`NothingSent` and sets `completedAt`; one of an Installation that had an
+operation, which is gone, reads `NotConfirmed` with `MayHaveChanged`. The
+removed `status.disk` and the parsing of the installer's failure message are
+gone. An Installation that ended under an earlier manager gets its outcome once,
+from its operation where it exists, without reading the old disk field. Staff
 [read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
+
+From admission, `status.progress` copies the operation's kept steps to five
+customer steps by the
+[one mapping](../enhancements/operation-progress/README.md#what-customers-see),
+with the last report time, `reportExpected` and the deadlines while it runs.
+
+Once a later install succeeds, the Installation it replaced, which custody's
+current install no longer names, moves to the final phase `Replaced` with
+`replacedBy` and `replacedAt`, and loses its login. It is marked on a pass after
+the new one reports `Ready`, never at the start of the new install, and is never
+a valid predecessor.
+
+The Machine's `status.operatingSystem` has one writer, the OS projector in the
+manager. It reads the Machine, its Installations, the allocation and its
+installation operations, and writes the state (`NotInstalled`,
+`ExistingSystem`, `Waiting`, `Installing`, `Reinstalling`, `Installed`,
+`Unknown` or `Erasing`) with `current`, `attempt` and `lastFailure`, each with
+the image's label and build date. Attempts are ordered by custody's fence, and a
+refusal by its `completedAt`. An attempt after the current install that may have
+changed the disk makes the OS `Unknown` until an install succeeds. When custody's
+current install and `currentInstallationRef` differ, it writes nothing.
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody

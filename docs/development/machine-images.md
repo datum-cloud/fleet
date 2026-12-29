@@ -199,8 +199,9 @@ spec:
 
 ### What the Installation reports
 
-`status.login` and `status.disk` are written in the same update as the result.
-After that Fleet only removes from the login, and changes nothing else.
+`status.login` and `status.outcome` are written in the same update as the result.
+After that Fleet only removes from the login, and marks the Installation
+`Replaced` once a later install succeeds.
 
 - **`login`** has `user` and `address`. Only an Installation that succeeded and
   had keys has it. The user is recorded on the DeviceInstallation when it is
@@ -228,10 +229,11 @@ After that Fleet only removes from the login, and changes nothing else.
   again when the time runs out, without another event. An answer that comes
   later adds no address: Fleet cannot tell that login from one whose address it
   removed.
-- **`disk`** is what this Installation did to the install disk: `Unchanged`,
-  `MayHaveChanged` or `Installed`. Every final result has it, with or without
-  keys. It comes from the same decision as the sentence about the disks in the
-  message. Whatever Fleet cannot prove is `MayHaveChanged`.
+- **`outcome`** is how the Installation ended, with what it did to the install
+  disk in `diskEffect`: `NothingSent`, `Unchanged`, `MayHaveChanged` or
+  `Written`. Every final result has it, with or without keys. See
+  [how an Installation ends](README.md#how-an-installation-ends). Whatever Fleet
+  cannot prove is `MayHaveChanged`.
 
 **When the login is removed.** The server's next customer may get the same
 address, so the login must not outlive the Machine's hold on the server:
@@ -260,7 +262,7 @@ source, is planned and is needed before customers outside the provider use this.
 
 ### Rollout order
 
-1. The CRDs: `status.login`, `status.disk` and the image's `loginUser`, and
+1. The CRDs: `status.login`, `status.outcome` and the image's `loginUser`, and
    [`publicUserData`](device-custody.md#public-user-data) on the
    DeviceInstallation. An API server without them drops them with no error, and a
    login missing from a final status is lost. One whose `status.login` still

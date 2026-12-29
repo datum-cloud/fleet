@@ -214,11 +214,12 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 			})
 			ended := i.current(installation)
 			ready := apiMeta.FindStatusCondition(ended.Status.Conditions, "Ready")
-			if ready == nil || ready.Reason != custody.ReasonTargetDisks || !strings.Contains(ready.Message, test.reason) {
-				t.Fatalf("Ready = %+v, want %s saying %q", ready, custody.ReasonTargetDisks, test.reason)
+			// The customer reads the cause; only the operation says why, for staff.
+			if ready == nil || ready.Reason != string(ops.CauseDiskNotReady) || ready.Message != custody.CustomerWords(ops.CauseDiskNotReady) || !untouched(ended) {
+				t.Fatalf("Ready = %+v, disk %q", ready, diskOf(ended))
 			}
-			if message := operation().Status.Message; !strings.Contains(message, test.reason) || !strings.Contains(ready.Message, "Nothing was installed.") {
-				t.Errorf("the operation says %q and the Installation %q", message, ready.Message)
+			if message := operation().Status.Message; !strings.Contains(message, test.reason) {
+				t.Errorf("the operation says %q", message)
 			}
 			secret(&ops.DeviceInstallation{Status: ops.OperationStatus{Reason: operation().Status.Reason, Message: operation().Status.Message}})
 			secret(ended)

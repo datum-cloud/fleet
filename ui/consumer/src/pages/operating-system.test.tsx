@@ -185,7 +185,7 @@ describe('the Operating system slot', () => {
     server.installs = [install('a', 5, STATUS.queued(ago(4)))];
     const os = await card();
     expect(os).toHaveAttribute('data-state', 'waiting');
-    expect(os).toHaveTextContent('For the server to be free');
+    expect(os).toHaveTextContent('For earlier work on the server to end');
     expect(buttons(os)).toEqual([]);
   });
 
@@ -393,7 +393,7 @@ describe('the Operating system slot', () => {
 
   it('shows the second of two at once as a note, never as failed', async () => {
     server.machine = running('a');
-    server.installs = [A, install('b', 200, STATUS.refused('PredecessorMismatch', ago(180)))];
+    server.installs = [A, install('b', 200, STATUS.refused('OvertakenByInstall', ago(180)))];
     const os = await card();
     expect(os).toHaveTextContent('Debian 12');
     expect(screen.getByTestId('fleet-plugin-os-second')).toHaveTextContent("It didn't run");
@@ -452,7 +452,7 @@ describe('the Operating system slot', () => {
   // Its record is gone, so it may have run.
   it('does not say that nothing was installed when an install on a server taken back may have run', async () => {
     server.machine = withReasons('RecoveredByStaff');
-    server.installs = [A, install('b', 30, { ...STATUS.refused('ServerTakenBack', ago(29)), disk: 'MayHaveChanged' }, replaces('a'))];
+    server.installs = [A, install('b', 30, { ...STATUS.refused('ServerTakenBack', ago(29)), outcome: { result: 'NotConfirmed', diskEffect: 'MayHaveChanged', retry: { safety: 'Unsafe' }, next: 'NewMachine' } }, replaces('a'))];
     const os = await card();
     expect(os).toHaveTextContent(`${INSTALL_WORDS.takenBackUnrecorded} To install, use another machine.${INSTALL_WORDS.diskChanged}`);
     expect(os).not.toHaveTextContent(/nothing was installed|previous system|ssh /i);
@@ -477,7 +477,7 @@ describe('the Operating system slot', () => {
   });
 
   it('says the disk may have been changed when only a refused second is left, and offers Install', async () => {
-    server.installs = [install('b', 60, STATUS.refused('PredecessorUnknown', ago(50)))];
+    server.installs = [install('b', 60, { ...STATUS.refused('OvertakenByInstall', ago(50)), lastRunUID: 'uid-deleted' })];
     const os = await card();
     expect(os).toHaveTextContent('The disk may have been changed.');
     expect(os).not.toHaveTextContent('Not installed');
@@ -490,10 +490,10 @@ describe('the Operating system slot', () => {
 
   it('says what an install waits for while the machine has no server', async () => {
     server.machine = withReasons('AwaitingDelivery');
-    server.installs = [install('a', 5, { ...STATUS.waiting('MachineNotBound', ago(5)), machineUID: undefined })];
+    server.installs = [install('a', 5, { ...STATUS.waiting('Delayed', ago(5)), machineUID: undefined })];
     const os = await card();
     expect(os).toHaveTextContent('Waiting');
-    expect(os).toHaveTextContent('For a server to be assigned');
+    expect(os).toHaveTextContent('Delayed, still trying');
     expect(buttons(os)).toEqual(['Cancel']);
   });
 
@@ -553,7 +553,7 @@ describe('the Operating system slot', () => {
       install('b', 5, STATUS.waiting('SomeNewReason', ago(5))),
       install('b', 5, STATUS.installing(ago(5))),
       install('b', 5, STATUS.failed('SomeNewReason', ago(4))),
-      install('b', 5, STATUS.refused('PredecessorMismatch', ago(4))),
+      install('b', 5, STATUS.refused('OvertakenByInstall', ago(4))),
     ]) {
       server.installs = [A, last];
       await card();
@@ -613,7 +613,7 @@ describe('while no installs are offered', () => {
   });
 
   it('offers nothing after a disk may have changed', async () => {
-    server.installs = [install('b', 30, STATUS.refused('PredecessorUnknown', ago(29)))];
+    server.installs = [install('b', 30, { ...STATUS.refused('OvertakenByInstall', ago(29)), lastRunUID: 'uid-deleted' })];
     const os = await card();
     expect(os).toHaveTextContent(INSTALL_WORDS.diskChanged);
     expect(buttons(os)).toEqual([]);

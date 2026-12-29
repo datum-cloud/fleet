@@ -47,8 +47,8 @@ datum-cloud/fleet#931 and datum-cloud/fleet#932, the operation also:
   portals share;
 - reports, for a wipe, each drive's erase as well as its step.
 
-Still proposed: a customer's Installation shows five steps, from Waiting for
-the site to First boot, with each step's state and duration, and the portals
+A customer's Installation shows five steps, from Waiting for the site to
+First boot, with each step's state and duration. Still proposed: the portals
 read the new fields.
 
 Progress is shown, never trusted. Only the checked result decides how an
@@ -346,7 +346,7 @@ lost; it proves nothing.
 
 ## What customers see
 
-Proposed. The Installation controller copies the install operation's steps to
+Implemented. The Installation controller copies the install operation's steps to
 the Installation as five customer steps. The block appears at admission and
 stays until the customer deletes the Installation.
 
@@ -462,7 +462,7 @@ status:
   that ends the operation. The `Waiting` condition keeps the custody
   coordinator's own reason for staff, such as `DeviceUnplaced`, and its
   message.
-- Proposed: the Installation controller copies the reason to the Installation's
+- The Installation controller copies the reason to the Installation's
   `Ready` condition with its fixed message, and sets reasons from the same
   set before the operation exists. `AwaitingAdmission`, `InstallationAdmitted`
   and `InstallationDelayed` are removed.
@@ -530,7 +530,7 @@ The report uses the handoff, the path an operation's result already takes. No
 new connection, endpoint or polling loop is added.
 
 The sequence shows a step travelling from the server to the customer's
-Installation, and the result ending it. The Installation copy is proposed.
+Installation, and the result ending it.
 
 ![The site writes step reports on the handoff, the custody coordinator merges them into the operation, and the Installation controller copies five customer steps](diagrams/install-step-report.svg)
 
@@ -561,7 +561,7 @@ Installation, and the result ending it. The Installation copy is proposed.
    write just before the one that ends the operation, and the ending write
    closes the open entry. An ended status is final, so a later list is
    dropped.
-6. Proposed: the Installation controller copies the install operation's status
+6. The Installation controller copies the install operation's status
    to the Installation.
 
 | Field | Writer | Source |
@@ -569,7 +569,7 @@ Installation, and the result ending it. The Installation copy is proposed.
 | Handoff step report and step list | Site process | The worker's steps and the server's reports |
 | Operation `progress`, `steps`, `omittedSteps`, `waiting` | Custody coordinator | The handoff, and the courier's delivery outcome |
 | Operation `outcome.stoppedAt` | Custody coordinator | [Device operations](../device-operations/README.md) |
-| Proposed Installation `progress`, `outcome.stoppedAt`, waiting `Ready` reason | Installation controller | The install operation's status, and its own waits before the operation exists |
+| Installation `progress`, `outcome.stoppedAt`, waiting `Ready` reason | Installation controller | The install operation's status, and its own waits before the operation exists |
 
 The custody coordinator stays the only writer of operation status, and the
 site the only writer of handoff status. Custody is not written. Every other
@@ -687,7 +687,7 @@ These remain in datum-cloud/fleet#877 or #931:
 
 ## Implementation decisions
 
-The customer Installation block is proposed. Decided on 2026-12-28:
+Decided on 2026-12-28:
 
 - **First boot reports:** The installed OS reports once, after firmware and
   the OS boot; power-on self test alone can take minutes on a large server.
@@ -815,3 +815,6 @@ reorder and repeat handoff reads, and lose reads between steps.
   waiting reasons on the operation, the reports-expected fields, each drive's
   erase progress and the installer's repeated `started`. The customer block
   stays proposed.
+- 2026-12-29: Implemented the customer block: the five customer steps on the
+  Installation, `outcome.stoppedAt`, and the waiting reasons on its `Ready`
+  condition. The portals reading them remains proposed.
