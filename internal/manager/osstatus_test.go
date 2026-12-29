@@ -391,3 +391,30 @@ func TestAnInstallationsResultWakesItsMachine(t *testing.T) {
 		}
 	}
 }
+
+// TestTheMachineControllerWatchesInstallationResults: the Machine controller
+// registers the route, with a predicate that admits a result and drops a step
+// report.
+func TestTheMachineControllerWatchesInstallationResults(t *testing.T) {
+	old := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "install-1", UID: "install-uid"}}
+	ended := old.DeepCopyObject().(*fleetv1.Installation)
+	ended.Status.Phase = "Ready"
+	reported := old.DeepCopyObject().(*fleetv1.Installation)
+	reported.Status.Progress = &fleetv1.InstallationProgress{}
+	found := 0
+	for _, watched := range machineRoutes() {
+		if watched.kind != RouteInstallationMachine {
+			continue
+		}
+		found++
+		if _, ok := watched.object.(*fleetv1.Installation); !ok {
+			t.Fatalf("the route watches %T", watched.object)
+		}
+		if !watched.when.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: ended}) || watched.when.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: reported}) {
+			t.Fatal("the route's predicate does not follow the result")
+		}
+	}
+	if found != 1 {
+		t.Fatalf("the Machine controller registers the Installation result route %d times", found)
+	}
+}
