@@ -1074,8 +1074,9 @@ model only once they are checked on that model.
 **The boot disk.** At most one drive has `boot: true`. The reconciler resolves
 the allocation's one install target. A target by serial resolves to the manifest
 drive with that serial; the allocator checked at allocation that exactly one
-covered drive has it. A plain name resolves to the manifest drive of that name.
-No target, or no single match, marks no drive. Size and order never choose it.
+covered drive has it. A plain name agrees with the site's enrolled disk by name
+only, so it marks no drive until that path is checked by serial, as decided
+below. No target, or no single match, marks no drive. Size and order never choose it.
 Other drives carry no label, because Fleet cannot see what the OS does with
 them.
 
