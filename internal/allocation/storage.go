@@ -39,26 +39,21 @@ func Storage(spec fleetv1.MachineAllocationSpec) *fleetv1.MachineStorage {
 }
 
 // bootDrive is the index of the manifest drive the allocation's one install
-// target names, or -1. A target by serial resolves to the drive with that
-// serial; a plain name, which the allocator checked against the manifest, to
-// the drive of that name. No target, more than one, or no single match marks
-// none; size and order never choose it.
+// target names by serial, or -1. A plain target name agrees with the site's
+// enrolled disk by name only, so it marks none until that path is checked by
+// serial too. No target, more than one, or no single match marks none; size
+// and order never choose it.
 func bootDrive(spec fleetv1.MachineAllocationSpec) int {
-	if len(spec.TargetDisks) != 1 {
+	if len(spec.TargetDisks) != 1 || !strings.HasPrefix(spec.TargetDisks[0], httpsboot.TargetDiskPrefix) {
 		return -1
 	}
-	target := spec.TargetDisks[0]
-	matches := func(drive ops.ManifestDrive) bool { return drive.Name == target }
-	if strings.HasPrefix(target, httpsboot.TargetDiskPrefix) {
-		serial, err := httpsboot.ParseTargetDisk(target)
-		if err != nil {
-			return -1
-		}
-		matches = func(drive ops.ManifestDrive) bool { return drive.SerialNumber == serial }
+	serial, err := httpsboot.ParseTargetDisk(spec.TargetDisks[0])
+	if err != nil {
+		return -1
 	}
 	found := -1
 	for index, drive := range spec.Drives {
-		if !matches(drive) {
+		if drive.SerialNumber != serial {
 			continue
 		}
 		if found >= 0 {

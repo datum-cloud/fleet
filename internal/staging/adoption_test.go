@@ -69,7 +69,7 @@ func TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted(t *testing.T) {
 	}
 	// An adopted allocation pins the manifest but no install target here, so
 	// its drives are listed and none is the boot drive.
-	if storage := got.Status.Storage; storage == nil || !reflect.DeepEqual(storage, allocation.Storage(record.Spec)) || len(storage.Drives) != len(record.Spec.Drives) || slices.ContainsFunc(storage.Drives, func(d fleetv1.MachineDrive) bool { return d.Boot }) != (len(record.Spec.TargetDisks) == 1) {
+	if storage := got.Status.Storage; storage == nil || !reflect.DeepEqual(storage, allocation.Storage(record.Spec)) || len(record.Spec.TargetDisks) != 0 || len(storage.Drives) != len(record.Spec.Drives) || slices.ContainsFunc(storage.Drives, func(d fleetv1.MachineDrive) bool { return d.Boot }) {
 		t.Fatalf("adopted storage = %+v, targets %v", got.Status.Storage, record.Spec.TargetDisks)
 	}
 	s.requireNoNewOperations(device.Name, before)

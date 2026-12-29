@@ -29,7 +29,8 @@ func TestStorageListsTheManifestAndMarksTheTargetBySerial(t *testing.T) {
 		boot    string
 	}{
 		{"serial target", []string{httpsboot.TargetDisk("SYNTH0000000002")}, drives, "disk-1"},
-		{"plain manifest name", []string{"disk-2"}, drives, "disk-2"},
+		// A plain name agrees with the site's enrolled disk by name only.
+		{"plain manifest name", []string{"disk-2"}, drives, ""},
 		{"no target", nil, drives, ""},
 		{"two targets", []string{"disk-0", "disk-1"}, drives, ""},
 		{"serial of no drive", []string{httpsboot.TargetDisk("SYNTH0000000009")}, drives, ""},
