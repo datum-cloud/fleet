@@ -36,6 +36,9 @@ type Reconciler struct {
 	Custody client.Reader
 	// Interval, RetryBase and MinContact are Config's durations.
 	Interval, RetryBase, MinContact time.Duration
+	// PowerInterval, when positive and Custody is watched, is the period of
+	// the power-only read of a server whose custody names an allocation.
+	PowerInterval time.Duration
 	Now                             func() time.Time
 
 	mu      sync.Mutex
@@ -43,6 +46,9 @@ type Reconciler struct {
 	// contacts is the last attempt per endpoint, across Devices.
 	contacts            map[string]time.Time
 	custodies           map[types.NamespacedName]*ops.DeviceCustody
+	// allocated is, by Device, the Device UID a custody that names an
+	// allocation records.
+	allocated           map[types.NamespacedName]string
 	custodyWatchRefused bool
 	custodyGetFailed    bool
 }
@@ -61,6 +67,12 @@ type target struct {
 	unwritten *attempt
 	attempted time.Time
 	unread    bool
+	// powerAttempted is the last power-only read, and powerRefused is set
+	// when the BMC refused its credential: power reads then wait for the
+	// next full pass to judge the credential.
+	powerAttempted time.Time
+	powerRefused   bool
+	powerUnwritten *inventory.ObservedPower
 }
 
 func (r *Reconciler) now() time.Time {
@@ -144,6 +156,9 @@ func (r *Reconciler) record(key types.NamespacedName, endpoint, version string, 
 		r.targets[key] = t
 	}
 	t.unwritten, t.attempted, t.unread = nil, a.at.Time, a.inv == nil
+	if a.sent {
+		t.powerRefused = false
+	}
 	if requested {
 		t.failures = 0
 	}
@@ -241,6 +256,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if observed != nil {
 		apply(status, *observed, device.Generation)
 	}
+	if !contactNow {
+		read, powerWait := r.powerRead(ctx, &device, cred, credErr, now)
+		if read != nil {
+			status.Discovery.Power = read
+		}
+		if powerWait > 0 && (wait <= 0 || powerWait < wait) {
+			wait = powerWait
+		}
+	}
 	var all inventory.DeviceList
 	if err := r.Devices.List(ctx, &all); err != nil {
 		return reconcile.Result{}, err
@@ -252,10 +276,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		device.Status = *status
 		if err := r.Devices.Status().Patch(ctx, &device, patch); err != nil {
 			r.retain(req.NamespacedName, observed)
+			r.retainPower(req.NamespacedName, status.Discovery)
 			return reconcile.Result{}, err
 		}
 	}
 	r.retain(req.NamespacedName, nil)
+	r.retainPower(req.NamespacedName, nil)
 	if recheck > 0 && recheck < wait {
 		wait = recheck
 	}

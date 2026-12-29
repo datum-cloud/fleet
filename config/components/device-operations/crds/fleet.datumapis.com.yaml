@@ -1486,6 +1486,9 @@ spec:
                 type: string
                 minLength: 1
                 maxLength: 63
+              readingAt:
+                type: string
+                format: date-time
             required:
             - creator
             - deviceRef
@@ -1502,6 +1505,8 @@ spec:
               message: only a provider restart carries a restartRequest
             - rule: self.action != "GracefulRestart" || has(self.restartRequest)
               message: only a customer restart is graceful
+            - rule: '!has(self.readingAt) || (has(self.authority.allocationRef) && !has(self.restartRequest) && (self.action == "On" || self.action == "ForceOff"))'
+              message: only a provider operation that applies powerState carries readingAt
             - rule: '!has(self.authority.allocationRef) || size(self.authority.allocationRef.name) <= 200'
               message: a provider operation's allocation name is at most 200 characters, so its name and retry names fit
           status:

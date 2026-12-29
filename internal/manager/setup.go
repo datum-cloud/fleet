@@ -50,9 +50,6 @@ type SetupOptions struct {
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
-	// PowerExpiry, when set, wakes the consumers' Machines when a Device's
-	// power reading becomes too old, which no object change announces.
-	PowerExpiry *PowerExpiry
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -192,11 +189,6 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			&providerv1.MachineOffering{}, &providerv1.MachineOfferingAssignment{},
 		} {
 			if err := events.Watch(watchProvider(options, object)); err != nil {
-				return err
-			}
-		}
-		if options.PowerExpiry != nil {
-			if err := events.Watch(source.TypedChannel(options.PowerExpiry.events, typedProviderEventMap(options.ProviderProject))); err != nil {
 				return err
 			}
 		}

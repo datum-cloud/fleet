@@ -12,7 +12,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
-	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	providerv1 "go.datum.net/fleet/internal/api/provider/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -107,9 +106,7 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 	recorded := newRecordingHandlers()
 	discovery := multiclustertest.NewProvider()
 	providerCluster := provider.NewCluster()
-	expiry := NewPowerExpiry()
 	startFleet(t, discovery, root, SetupOptions{
-		PowerExpiry:      expiry,
 		HandlersFor:      recorded.factory,
 		ProviderProject:  providerIdentity,
 		ProviderCluster:  providerCluster,
@@ -140,12 +137,6 @@ func TestProviderEventsWakeEveryEngagedConsumerButTheProvider(t *testing.T) {
 			eventually(t, kind+" event wakes "+name, func() bool { return recorded.providerEvents(multicluster.ClusterName(name)) > before[name] })
 			before[name] = recorded.providerEvents(multicluster.ClusterName(name))
 		}
-	}
-	stale := inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01", UID: "device-uid"}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{SystemUUID: "system-uuid"}},
-		Status: inventory.DeviceStatus{Discovery: &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{Systems: []inventory.ObservedSystem{{UUID: "system-uuid", PowerState: "On"}}}}}}
-	expiry.Expire([]inventory.Device{stale}, []ops.DeviceCustody{{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "metal-01"}}})
-	for _, name := range []string{"consumer-a", "consumer-b"} {
-		eventually(t, "a stale power reading wakes "+name, func() bool { return recorded.providerEvents(multicluster.ClusterName(name)) > before[name] })
 	}
 	consistently(t, "the provider project is never woken by provider events", func() bool {
 		return recorded.providerEvents("provider") == 0

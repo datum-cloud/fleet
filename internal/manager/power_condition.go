@@ -22,113 +22,128 @@ func (a powerAnswer) condition() *metav1.Condition {
 	return &metav1.Condition{Type: fleetv1.ConditionPowerRequestFulfilled, Status: a.status, Reason: a.reason, Message: a.message}
 }
 
-const askAgain = " Fleet does not repeat the request. To ask again, change powerState, or set a new restartRequest."
+const askAgain = " Datum does not repeat a restart. To ask again, set a new restartRequest."
 
 var (
 	powerFulfilled = powerAnswer{metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled,
 		"The latest power request is complete."}
 	powerInProgress = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerInProgress,
-		"Fleet is carrying out the power request."}
+		"Datum is carrying out the power request."}
 	powerWaitingForOtherWork = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerWaitingForOtherWork,
 		"The power request waits for other work on the server to finish."}
 	powerWaitingForReading = powerAnswer{metav1.ConditionUnknown, fleetv1.ReasonPowerWaitingForReading,
-		"Fleet does not know the server's current power state. The power request waits until Fleet reads the server again."}
+		"Datum has no current reading of the server's power. The power request waits until Datum reads the server again."}
 	powerServerNotResponding = powerAnswer{metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding,
-		"The server's management controller is not responding, so Fleet does not know the server's current power state. The power request waits until it responds."}
+		"The server's management controller is not responding, so Datum has no current reading of the server's power. The power request waits until it responds."}
 	powerWaitingForProvider = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerWaitingForProvider,
-		"The power request waits for the provider to resolve a problem with the server."}
+		"The power request waits for the provider to resolve a problem with the server. Datum tries again."}
 	powerNotSupported = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerNotSupported,
-		"Fleet cannot make this power change on the server."}
+		"Datum cannot make this power change on the server."}
 	powerRefused = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRefused,
-		"The power request was refused because of a problem with how the server is set up. Contact the provider."}
-	powerFailed = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
-		"The power request ended and the server is not in the requested state." + askAgain}
-	powerExpired = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
-		"The power request ended before Fleet could start it." + askAgain}
-	powerUnreachable = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
-		"The power request ended because the server's management controller did not respond." + askAgain}
-	powerServerOff = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
+		"The power request was refused because of a problem with how the server is set up. Datum tries again."}
+
+	// A restart ends once; these say how.
+	restartRefused = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRefused,
+		"The restart was refused because of a problem with how the server is set up. Contact the provider." + askAgain}
+	restartFailed = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
+		"The restart ended and the server did not restart." + askAgain}
+	restartExpired = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
+		"The restart ended before Datum could start it." + askAgain}
+	restartUnreachable = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
+		"The restart ended because the server's management controller did not respond." + askAgain}
+	restartServerOff = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
 		"The restart was not carried out because the server is off." + askAgain}
-	powerResultUnknown = powerAnswer{metav1.ConditionUnknown, fleetv1.ReasonPowerResultUnknown,
-		"The power request ended and Fleet could not confirm its result, so the server's power may have changed." + askAgain}
-	powerChangedSince = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerChangedSince,
-		"The power request was carried out, and the server's power changed afterwards." + askAgain}
+	restartResultUnknown = powerAnswer{metav1.ConditionUnknown, fleetv1.ReasonPowerResultUnknown,
+		"The restart ended and Datum could not confirm its result, so the server may have restarted." + askAgain}
+
+	// The last attempt to apply powerState ended without the setting shown.
+	retryNotSeen = map[ops.PowerAction]powerAnswer{
+		ops.PowerOn:       {metav1.ConditionFalse, fleetv1.ReasonPowerRetrying, "The server did not turn on in time. Datum tries again."},
+		ops.PowerForceOff: {metav1.ConditionFalse, fleetv1.ReasonPowerRetrying, "The server did not turn off in time. Datum tries again."},
+	}
+	retryExpired = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRetrying,
+		"The last attempt ended before Datum could start it. Datum tries again."}
+	retryUnreachable = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRetrying,
+		"The server's management controller did not respond. Datum tries again."}
 )
 
-// endedPower is what a customer is told when a power operation ends with each
+// endedPower is what a customer is told when a restart ends with each
 // internal reason. Every reason a power operation may carry has an entry.
 var endedPower = map[string]powerAnswer{
 	custody.ReasonUnsupportedKind:     powerNotSupported,
 	custody.ReasonResetTypeNotOffered: powerNotSupported,
 
-	custody.ReasonInputMismatch:          powerRefused,
-	custody.ReasonCredentialMissing:      powerRefused,
-	custody.ReasonPinNotApproved:         powerRefused,
-	custody.ReasonPublicKeyMismatch:      powerRefused,
-	custody.ReasonNotEnrolled:            powerRefused,
-	custody.ReasonCreatorNotPermitted:    powerRefused,
-	custody.ReasonHolderMismatch:         powerRefused,
-	custody.ReasonDeviceIdentityMismatch: powerRefused,
-	custody.ReasonSharedPublicKey:        powerRefused,
-	custody.ReasonNameMismatch:           powerRefused,
-	custody.ReasonSnapshotInvalid:        powerRefused,
-	custody.ReasonAdoptedDevice:          powerRefused,
-	custody.ReasonExternalWorkload:       powerRefused,
-	custody.ReasonSystemUUIDNotRecorded:  powerRefused,
+	custody.ReasonInputMismatch:          restartRefused,
+	custody.ReasonCredentialMissing:      restartRefused,
+	custody.ReasonPinNotApproved:         restartRefused,
+	custody.ReasonPublicKeyMismatch:      restartRefused,
+	custody.ReasonNotEnrolled:            restartRefused,
+	custody.ReasonCreatorNotPermitted:    restartRefused,
+	custody.ReasonHolderMismatch:         restartRefused,
+	custody.ReasonDeviceIdentityMismatch: restartRefused,
+	custody.ReasonSharedPublicKey:        restartRefused,
+	custody.ReasonNameMismatch:           restartRefused,
+	custody.ReasonSnapshotInvalid:        restartRefused,
+	custody.ReasonAdoptedDevice:          restartRefused,
+	custody.ReasonExternalWorkload:       restartRefused,
+	custody.ReasonSystemUUIDNotRecorded:  restartRefused,
 
-	custody.ReasonOperationInProgress: powerExpired,
-	custody.ReasonDiscoveryNotCurrent: powerExpired,
-	custody.ReasonDeviceUnplaced:      powerExpired,
-	custody.ReasonWorkerRunning:       powerExpired,
-	custody.ReasonStale:               powerExpired,
-	custody.ReasonExpired:             powerExpired,
-	custody.ReasonSuperseded:          powerExpired,
-	custody.ReasonWithdrawn:           powerExpired,
-	custody.ReasonStopped:             powerExpired,
+	custody.ReasonOperationInProgress: restartExpired,
+	custody.ReasonDiscoveryNotCurrent: restartExpired,
+	custody.ReasonDeviceUnplaced:      restartExpired,
+	custody.ReasonWorkerRunning:       restartExpired,
+	custody.ReasonStale:               restartExpired,
+	custody.ReasonExpired:             restartExpired,
+	custody.ReasonSuperseded:          restartExpired,
+	custody.ReasonWithdrawn:           restartExpired,
+	custody.ReasonStopped:             restartExpired,
 
-	custody.ReasonBMCUnavailable:      powerUnreachable,
-	custody.ReasonBMCSystemUnanswered: powerUnreachable,
+	custody.ReasonBMCUnavailable:      restartUnreachable,
+	custody.ReasonBMCSystemUnanswered: restartUnreachable,
 
-	custody.ReasonNotPoweredOn:         powerServerOff,
-	custody.ReasonPowerStateNotSettled: powerFailed,
+	custody.ReasonNotPoweredOn:         restartServerOff,
+	custody.ReasonPowerStateNotSettled: restartFailed,
 
 	// The site raises an identity mismatch after the command too.
-	custody.ReasonSystemUUIDMismatch: powerResultUnknown,
-	custody.ReasonStepFailed:         powerResultUnknown,
-	custody.ReasonDeadlineExceeded:   powerResultUnknown,
-	custody.ReasonInvalidEvidence:    powerResultUnknown,
-	custody.ReasonUndeclared:         powerResultUnknown,
+	custody.ReasonSystemUUIDMismatch: restartResultUnknown,
+	custody.ReasonStepFailed:         restartResultUnknown,
+	custody.ReasonDeadlineExceeded:   restartResultUnknown,
+	custody.ReasonInvalidEvidence:    restartResultUnknown,
+	custody.ReasonUndeclared:         restartResultUnknown,
 }
 
 // powerCondition says where the Machine's power request stands, from the
-// allocation's power operations and the power just projected, or returns nil
-// when the Machine asks for nothing.
-func powerCondition(machine *fleetv1.Machine, held *fleetv1.MachineAllocation, request *allocation.PowerRequest, device *inventory.Device) *metav1.Condition {
+// allocation's power operations, the power just projected and whether that
+// reading is current, or returns nil when the Machine asks for nothing.
+func powerCondition(machine *fleetv1.Machine, held *fleetv1.MachineAllocation, request *allocation.PowerRequest, device *inventory.Device, current bool) *metav1.Condition {
 	if pending := request.Pending(); pending != nil {
 		return runningPower(pending.Status, device).condition()
 	}
-	observed := ops.ObservedPowerState("")
-	if machine.Status.Power != nil {
-		observed = ops.ObservedPowerState(machine.Status.Power.State)
-	}
-	met := string(observed) == machine.Spec.PowerState
-	newest := request.Newest()
-	latest := newest != nil && newest.Spec.MachineGeneration == machine.Generation
+	met := current && machine.Status.Power != nil && machine.Status.Power.State == machine.Spec.PowerState
 	// A restart's result stands until the Machine asks for something else:
-	// another token, or a powerState the server does not show.
-	if token := machine.Spec.RestartRequest; newest != nil && token != "" && token != held.Spec.InitialRestartRequest && newest.Spec.RestartRequest == token &&
-		(latest || !request.Asked || met) {
-		return restartResult(newest.Status).condition()
+	// another token, or a setting a current reading does not show, once
+	// Datum has tried to apply it since the restart.
+	if token := machine.Spec.RestartRequest; token != "" && token != held.Spec.InitialRestartRequest {
+		if restart := request.Restart(token); restart != nil && (!request.Asked || met ||
+			restart.Spec.MachineGeneration == machine.Generation && (request.Last == nil || request.Last.CreationTimestamp.Before(&restart.CreationTimestamp))) {
+			return restartResult(restart.Status).condition()
+		}
 	}
 	switch {
 	case !request.Asked:
 		return nil
+	case !current:
+		return unreadPower(device).condition()
 	case met:
 		return powerFulfilled.condition()
-	case !latest:
-		return unreadPower(device).condition()
+	case request.Busy:
+		return powerWaitingForOtherWork.condition()
+	case request.Exhausted:
+		return powerNotSupported.condition()
+	case request.Last != nil && request.Last.Status.Phase != ops.PhaseSucceeded:
+		return settingRetry(request.Last).condition()
 	}
-	return powerResult(newest.Status, observed.Settled()).condition()
+	return powerInProgress.condition()
 }
 
 // runningPower is the answer for an operation custody has not ended.
@@ -144,7 +159,7 @@ func runningPower(status ops.OperationStatus, device *inventory.Device) powerAns
 	return powerWaitingForProvider
 }
 
-// unreadPower is the answer while the server's power is not known.
+// unreadPower is the answer while the server's power has no current reading.
 func unreadPower(device *inventory.Device) powerAnswer {
 	if device != nil {
 		switch custody.BMCFault(device) {
@@ -162,21 +177,28 @@ func restartResult(status ops.OperationStatus) powerAnswer {
 	if answer, ok := endedPower[status.Reason]; ok {
 		return answer
 	}
-	return powerResultUnknown
+	return restartResultUnknown
 }
 
-// powerResult is the answer for an ended powerState request the server does
-// not show. Once its power is read again, an unconfirmed result is known: the
-// server is not in the requested state.
-func powerResult(status ops.OperationStatus, known bool) powerAnswer {
-	answer := restartResult(status)
-	switch {
-	case !known:
-		return answer
-	case answer == powerFulfilled:
-		return powerChangedSince
-	case answer == powerResultUnknown:
-		return powerFailed
+// settingRetry is the answer after an attempt to apply powerState ended
+// without the setting shown. Datum tries every one again except an action
+// the server does not offer.
+func settingRetry(last *ops.DevicePowerOperation) powerAnswer {
+	reason := last.Status.Reason
+	switch allocation.SettingRetry(reason) {
+	case allocation.RetryNever:
+		return powerNotSupported
+	case allocation.RetryNow:
+		return retryExpired
 	}
-	return answer
+	switch restartResult(last.Status) {
+	case restartRefused:
+		return powerWaitingForProvider
+	case restartUnreachable:
+		return retryUnreachable
+	}
+	if answer, ok := retryNotSeen[last.Spec.Action]; ok {
+		return answer
+	}
+	return retryExpired
 }

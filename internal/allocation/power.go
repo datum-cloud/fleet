@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,20 +39,31 @@ type PowerRequest struct {
 	Operations []*ops.DevicePowerOperation
 	// Asked reports that powerState is a request of the Machine's owner.
 	Asked bool
+	// Busy reports that another operation holds the server, so the setting
+	// waits for it to end.
+	Busy bool
+	// Retry is when the setting may be tried again, after the last attempt
+	// ended without the setting shown. Zero means at once, or never.
+	Retry time.Time
+	// Exhausted reports that the last attempt showed that the server does
+	// not offer the action, so nothing is tried until the setting changes.
+	Exhausted bool
+	// Last is the newest ended attempt to apply the current powerState, or
+	// nil.
+	Last *ops.DevicePowerOperation
 }
 
 // Pending returns the newest operation that custody has not ended, or nil.
 func (r *PowerRequest) Pending() *ops.DevicePowerOperation { return pendingPower(r.Operations) }
 
-// Newest returns the operation of the latest Machine generation, or nil.
-func (r *PowerRequest) Newest() *ops.DevicePowerOperation {
-	var newest *ops.DevicePowerOperation
+// Restart returns the operation that carries the restart token, or nil.
+func (r *PowerRequest) Restart(token string) *ops.DevicePowerOperation {
 	for _, operation := range r.Operations {
-		if newest == nil || newest.Spec.MachineGeneration < operation.Spec.MachineGeneration {
-			newest = operation
+		if operation.Spec.RestartRequest == token {
+			return operation
 		}
 	}
-	return newest
+	return nil
 }
 
 func (r *PowerRequest) due(operation *ops.DevicePowerOperation) *PowerRequest {
@@ -71,13 +84,10 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 }
 
 // RequestPower creates the DevicePowerOperation that applies a Machine's
-// power intent or its restart request, when one is due, and returns where the
-// request stands. Owner is the Machine's identity, whose allocation is the
-// one given. It is create-only: a retry finds the same operation by name.
-//
-// An operation is named from the allocation and the Machine generation, so
-// a refused one is not created again until the generation changes, and a
-// generation runs at most one power operation.
+// power setting or its restart request, when one is due, and returns where
+// the request stands. Owner is the Machine's identity, whose allocation is
+// the one given. It is create-only: a retry finds the same operation by
+// name.
 //
 // A restart request comes first. Each value of spec.restartRequest asks for
 // one restart: it is due unless the allocation recorded it when it was
@@ -86,23 +96,27 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 // with the version read, before the operation is created, so deleting old
 // operations never makes a served token look new. A crash between the two
 // writes loses that restart, which its owner asks for again with a new
-// token, and never repeats one on the server. The restart is created whatever the observed power, and the site
-// refuses one for a server that is off. In the generation that runs a
-// restart, powerState asks for nothing more.
+// token, and never repeats one on the server. The restart is named from the
+// Machine generation, and is created whatever the observed power: the site
+// refuses one for a server that is off.
 //
-// Otherwise the operation is due only when powerState differs from the
-// Machine's observed power, which the power projector alone writes, or when
-// a request for another action has not run yet. An unset powerState leaves
-// the Machine's power unmanaged, so nothing is created whatever the
-// server's state. A request created before powerState was cleared still
-// runs: clearing it creates nothing to replace that request. Power not yet
-// observed, or Unknown, differs from nothing, so a server is not forced to a
-// state before its power is known. Unknown power still lets a newer
-// powerState replace one that has not run, or the older request would undo
-// it once the server is read again. Power that drifts after a generation's
-// operation succeeded, as after a crash, is not corrected until the
-// generation changes. A power operation that failed is not repeated either:
-// the Machine's owner changes powerState to ask again.
+// powerState is a lasting setting. Every decision needs a current reading,
+// the power the projector wrote with its time: a stale reading or Unknown
+// starts nothing, so no server is forced to a state before its power is
+// known. A current reading that differs from the setting creates an
+// operation unless one is pending or running, another operation holds the
+// server, or the retry wait has not passed. The operation is named from the
+// reading that showed the difference, so one reading never sends two
+// commands. After an attempt ends without the setting shown, the next waits
+// for a newer current reading that still differs and a wait that doubles
+// from a minute to an hour, counted from this generation's failed attempts.
+// An attempt that never ran is tried again at once, and one that showed the
+// server does not offer the action is not tried again until the setting
+// changes. An unset powerState leaves the Machine's power unmanaged.
+//
+// A newer setting replaces a pending operation for another action through
+// the power kind's supersede rule, even on a reading that is not current,
+// or the older request would undo it once it ran.
 //
 // An adopted allocation serves powerState only once the Machine's owner has
 // changed it from the value it carried at the bind, so a server that runs a
@@ -167,27 +181,178 @@ func (a *Allocator) RequestPower(ctx context.Context, allocation *fleetv1.Machin
 	if err != nil {
 		return nil, err
 	}
-	operation := a.powerOperation(allocation, machine, action)
-	// This generation ran its one operation as a restart.
-	if slices.ContainsFunc(operations, func(existing *ops.DevicePowerOperation) bool {
-		return existing.Name == operation.Name && existing.Spec.RestartRequest != ""
-	}) {
-		return out, nil
-	}
-	observed := machine.Status.Power
-	known := observed != nil && (observed.State == "On" || observed.State == "Off")
-	if !known || observed.State == machine.Spec.PowerState {
+	reading := a.reading(machine)
+	if pending := pendingPower(operations); pending != nil {
 		// A request for another action that has not run yet would undo the
-		// intent the Machine now states, so a newer one replaces it.
-		pending := pendingPower(operations)
-		if pending == nil || pending.Spec.Action == action || (!known && pending.Spec.RestartRequest != "") {
+		// setting the Machine now states, so a newer one replaces it. A
+		// restart of this generation runs first.
+		if pending.Spec.Action == action && pending.Spec.RestartRequest == "" {
+			return out.due(pending), nil
+		}
+		if pending.Spec.Action == action || pending.Spec.RestartRequest != "" && (pending.Spec.MachineGeneration == machine.Generation || !reading.current) || reading.at.IsZero() {
 			return out, nil
 		}
+		return a.applySetting(ctx, out, allocation, machine, action, reading.at)
+	}
+	out.Last = lastAttempt(operations, machine.Generation, action)
+	if !reading.current || reading.state == machine.Spec.PowerState {
+		return out, nil
+	}
+	busy, err := a.serverBusy(ctx, allocation)
+	if err != nil {
+		return nil, err
+	}
+	if out.Busy = busy; busy {
+		return out, nil
+	}
+	if out.Last != nil && out.Last.Status.Phase != ops.PhaseSucceeded {
+		switch SettingRetry(out.Last.Status.Reason) {
+		case RetryNever:
+			out.Exhausted = true
+			return out, nil
+		case RetryAfterWait:
+			out.Retry = retryAt(operations, machine.Generation, action, out.Last)
+			// Only a reading taken after the last attempt ended, and after
+			// the wait, asks again.
+			if reading.at.Before(out.Retry) {
+				return out, nil
+			}
+			out.Retry = time.Time{}
+		}
+	}
+	return a.applySetting(ctx, out, allocation, machine, action, reading.at)
+}
+
+// applySetting creates the operation that applies the setting for the
+// reading taken at the time given, or finds the one already made for it.
+func (a *Allocator) applySetting(ctx context.Context, out *PowerRequest, allocation *fleetv1.MachineAllocation, machine *fleetv1.Machine, action ops.PowerAction, at time.Time) (*PowerRequest, error) {
+	operation := a.powerOperation(allocation, machine, action)
+	readingAt := metav1.NewTime(at.UTC().Truncate(time.Second))
+	operation.Name = custody.PowerSettingName(allocation.Name, machine.Generation, readingAt.Time)
+	operation.Spec.ReadingAt = &readingAt
+	if existing := slices.IndexFunc(out.Operations, func(existing *ops.DevicePowerOperation) bool { return existing.Name == operation.Name }); existing >= 0 {
+		// This reading already sent its one command.
+		return out, nil
 	}
 	if err := a.createOnce(ctx, a.Provider, operation, &ops.DevicePowerOperation{}); err != nil {
 		return nil, err
 	}
 	return out.due(operation), nil
+}
+
+// powerReading is the Machine's projected power, and whether it is current.
+type powerReading struct {
+	state   string
+	at      time.Time
+	current bool
+}
+
+// reading reads the power the projector wrote. A reading time ahead of the
+// allocator's clock counts as current.
+func (a *Allocator) reading(machine *fleetv1.Machine) powerReading {
+	power := machine.Status.Power
+	if power == nil || (power.State != "On" && power.State != "Off") || power.ObservedAt == nil {
+		return powerReading{}
+	}
+	return powerReading{state: power.State, at: power.ObservedAt.Time, current: a.now().Sub(power.ObservedAt.Time) <= fleetv1.PowerReadingStaleAfter}
+}
+
+// serverBusy reports that custody runs an operation that is not one of this
+// allocation's power operations, such as an installation, a wipe or a
+// management session. The setting waits for it to end; its final reading
+// then decides.
+func (a *Allocator) serverBusy(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	state := &ops.DeviceCustody{}
+	if err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	active := state.Spec.ActiveOperation
+	if active == nil {
+		return false, nil
+	}
+	return active.Kind != "DevicePowerOperation" || !strings.HasPrefix(active.Name, allocation.Name+"-power-"), nil
+}
+
+// SettingRetryClass is when an attempt to apply powerState that ended
+// without the setting shown is tried again.
+type SettingRetryClass int
+
+const (
+	// RetryAfterWait: after the doubling wait and a newer current reading.
+	RetryAfterWait SettingRetryClass = iota
+	// RetryNow: the attempt never ran, so the next current reading asks
+	// again.
+	RetryNow
+	// RetryNever: the server does not offer the action. Nothing is tried
+	// until the setting changes.
+	RetryNever
+)
+
+// SettingRetry classifies how an attempt ended by its reason.
+func SettingRetry(reason string) SettingRetryClass {
+	switch reason {
+	case custody.ReasonUnsupportedKind, custody.ReasonResetTypeNotOffered:
+		return RetryNever
+	case custody.ReasonOperationInProgress, custody.ReasonDiscoveryNotCurrent, custody.ReasonDeviceUnplaced, custody.ReasonWorkerRunning,
+		custody.ReasonStale, custody.ReasonExpired, custody.ReasonSuperseded, custody.ReasonWithdrawn, custody.ReasonStopped:
+		return RetryNow
+	}
+	return RetryAfterWait
+}
+
+// Setting retry waits double from the first to the last.
+const (
+	FirstSettingRetry = time.Minute
+	LastSettingRetry  = time.Hour
+)
+
+// lastAttempt is the newest ended operation that applied this action in this
+// generation, or nil.
+func lastAttempt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction) *ops.DevicePowerOperation {
+	var last *ops.DevicePowerOperation
+	for _, operation := range operations {
+		if !isAttempt(operation, generation, action) || !operation.Status.Phase.Ended() {
+			continue
+		}
+		if last == nil || endedAt(last).Before(endedAt(operation)) || endedAt(last).Equal(endedAt(operation)) && last.Name < operation.Name {
+			last = operation
+		}
+	}
+	return last
+}
+
+func isAttempt(operation *ops.DevicePowerOperation, generation int64, action ops.PowerAction) bool {
+	return operation.Spec.RestartRequest == "" && operation.Spec.MachineGeneration == generation && operation.Spec.Action == action
+}
+
+// retryAt is when the attempt after last may start: a minute after it ended
+// for the first failure that waits, doubling for each one in this
+// generation, to at most an hour. No counter is stored, so deleted
+// operations restart the wait at a minute.
+func retryAt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction, last *ops.DevicePowerOperation) time.Time {
+	failures := 0
+	for _, operation := range operations {
+		if isAttempt(operation, generation, action) && operation.Status.Phase.Ended() && operation.Status.Phase != ops.PhaseSucceeded &&
+			SettingRetry(operation.Status.Reason) == RetryAfterWait {
+			failures++
+		}
+	}
+	wait := LastSettingRetry
+	if failures > 0 && failures <= 7 {
+		wait = min(FirstSettingRetry<<(failures-1), LastSettingRetry)
+	}
+	return endedAt(last).Add(wait)
+}
+
+// endedAt is when an operation ended, or when it was created if custody
+// recorded no time.
+func endedAt(operation *ops.DevicePowerOperation) time.Time {
+	if finished := operation.Status.FinishedAt; finished != nil {
+		return finished.Time
+	}
+	return operation.CreationTimestamp.Time
 }
 
 // AwaitsFirstPowerRead reports an adopted allocation of an earlier build

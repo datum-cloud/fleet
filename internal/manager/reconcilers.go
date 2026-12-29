@@ -19,8 +19,9 @@ type Outcome struct {
 	RetryError error
 	// WakeAfter, when positive, has a Machine or an Installation handled again
 	// after that time, whichever event it was handled for. It is for what no
-	// event announces, such as a deadline. The coordinator names it again on
-	// every pass until then.
+	// event announces, such as a deadline or a power reading turning stale.
+	// The coordinator or the projector names it again on every pass until
+	// then.
 	WakeAfter time.Duration
 }
 

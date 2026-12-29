@@ -57,6 +57,11 @@ type Config struct {
 	// installation, wipe and management session, and a power operation that
 	// did not succeed. The name is from when it covered power operations only.
 	RefreshAfterPowerOperations bool `json:"refreshAfterPowerOperations,omitempty"`
+	// PowerReadInterval is the period of the power-only read of a server
+	// whose custody names an allocation. It needs the DeviceCustody watch
+	// that RefreshAfterPowerOperations turns on. It defaults to five
+	// minutes, half the age at which a Machine's power reading is stale.
+	PowerReadInterval metav1.Duration `json:"powerReadInterval,omitempty"`
 }
 
 // LoadConfig reads, defaults and validates a configuration file.
@@ -84,6 +89,7 @@ func (c *Config) Default() {
 	set(&c.RetryBase, 30*time.Second)
 	set(&c.MinContactInterval, time.Minute)
 	set(&c.RequestTimeout, 20*time.Second)
+	set(&c.PowerReadInterval, DefaultPowerReadInterval)
 	if c.Concurrency == 0 {
 		c.Concurrency = 4
 	}
@@ -125,6 +131,9 @@ func (c Config) Validate() error {
 	if c.Interval.Duration < time.Minute || c.RetryBase.Duration <= 0 || c.RetryBase.Duration > c.Interval.Duration ||
 		c.MinContactInterval.Duration < 0 || c.MinContactInterval.Duration > c.Interval.Duration || c.RequestTimeout.Duration <= 0 {
 		errs = append(errs, errors.New("need interval >= 1m, 0 < retryBase <= interval, 0 <= minContactInterval <= interval and requestTimeout > 0"))
+	}
+	if c.PowerReadInterval.Duration < time.Minute || c.PowerReadInterval.Duration < c.MinContactInterval.Duration || c.PowerReadInterval.Duration > c.Interval.Duration {
+		errs = append(errs, errors.New("need minContactInterval <= powerReadInterval <= interval and powerReadInterval >= 1m"))
 	}
 	if c.Concurrency < 1 || c.Concurrency > 64 {
 		errs = append(errs, errors.New("concurrency must be between 1 and 64"))

@@ -348,6 +348,29 @@ type DeviceDiscovery struct {
 	// Inventory is the last complete authenticated read.
 	Inventory      *ObservedInventory `json:"inventory,omitempty"`
 	LastCredential *CredentialAttempt `json:"lastCredential,omitempty"`
+	// Power is the last power-only read, which discovery makes every few
+	// minutes for a server whose custody names an allocation. A failed read
+	// leaves it as it was.
+	Power *ObservedPower `json:"power,omitempty"`
+}
+
+// ObservedPower is one power-only read of the Device's recorded System. It
+// counts only from the current spec.bmc.endpoint and for the recorded
+// system UUID.
+type ObservedPower struct {
+	State      string      `json:"state"`
+	ObservedAt metav1.Time `json:"observedAt"`
+	Endpoint   string      `json:"endpoint"`
+	SystemUUID string      `json:"systemUUID"`
+	// BootOverride is the System's boot override in the same read.
+	BootOverride *ObservedBootOverride `json:"bootOverride,omitempty"`
+}
+
+// ObservedBootOverride is a System's BootSourceOverrideEnabled and
+// BootSourceOverrideTarget, as read.
+type ObservedBootOverride struct {
+	Enabled string `json:"enabled"`
+	Target  string `json:"target,omitempty"`
 }
 
 type CredentialAttempt struct {
@@ -410,6 +433,8 @@ type ObservedSystem struct {
 	NetworkInterfaces  []ObservedNetworkInterface `json:"networkInterfaces,omitempty"`
 	ResetTypes         []string                   `json:"resetTypes,omitempty"`
 	ResetTypesObserved bool                       `json:"resetTypesObserved,omitempty"`
+	// BootOverride is the System's boot override, when the BMC reported one.
+	BootOverride *ObservedBootOverride `json:"bootOverride,omitempty"`
 	// Storage is the System's drives. Nil means the BMC reported no Storage
 	// collection, which is unknown, not a verified empty list.
 	Storage *ObservedStorage `json:"storage,omitempty"`

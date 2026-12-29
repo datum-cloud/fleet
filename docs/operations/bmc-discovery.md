@@ -148,6 +148,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
 | `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
 | `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after any operation that ended without proving the server's power state, not only a power operation. See [After an operation](#after-an-operation). Needs the role in [Milo access](#milo-access). |
+| `powerReadInterval` | `5m` | Period of [the power read](#the-power-read) of a server whose custody names an allocation. Between `minContactInterval` and `interval`, and at least `1m`. Only with `refreshAfterPowerOperations`, which watches custody. |
 
 ### BMC management networks
 
@@ -626,6 +627,27 @@ result, and discovery stamps its attempts with its own clock.
   Machine shows what that earlier read found until the next scheduled read.
 - Both times have one-second precision. A read in the same second as
   `finishedAt` does not count as later, so one more follows.
+
+### The power read
+
+With `refreshAfterPowerOperations`, discovery also reads the power of every
+server whose `DeviceCustody` names an allocation, every `powerReadInterval`.
+Free servers keep the hourly pass. The read gets the Systems collection and
+each System, with GETs only, and records `status.discovery.power` with the
+state, the read time, the endpoint, the recorded system UUID and the System's
+boot override. The Machine's power projector reads it beside the full read.
+
+- It follows every rule of a full pass: the connection is pinned to the
+  approved key, the credential is one the BMC accepted at this endpoint on the
+  last full pass, `minContactInterval` holds across both kinds of read, and
+  only the System with the recorded UUID is read. Two Systems with that UUID,
+  or none, fail the read.
+- The schedule counts from the newest of the last power read, the last full
+  read and the last power attempt. A full pass in between moves it.
+- A failed read records nothing and changes no condition; the next waits
+  `powerReadInterval`. A refused credential stops power reads until the next
+  full pass judges it, so they cannot lock the account out.
+- A server that an allocation starts to hold gets its first read at once.
 
 ## What is read
 
