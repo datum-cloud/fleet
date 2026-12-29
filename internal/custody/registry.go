@@ -109,9 +109,23 @@ type Kind struct {
 	// EvidenceRequired.
 	ProvesSuccess func(ops.Operation, []byte) error
 	// Steps are the progress steps a site may report for a running
-	// operation of this kind. A kind with none takes no progress reports,
-	// and records no Events.
-	Steps []string
+	// operation of this kind, with whether the server reports in each and
+	// the staff sentences each shows. A kind with none takes no progress
+	// reports, keeps no step record and records no Events.
+	Steps []ops.DeclaredStep
+}
+
+// Step is the kind's declaration of a step, if it declares it.
+func (k *Kind) Step(name string) (ops.DeclaredStep, bool) {
+	if k == nil {
+		return ops.DeclaredStep{}, false
+	}
+	for _, step := range k.Steps {
+		if step.Name == name {
+			return step, true
+		}
+	}
+	return ops.DeclaredStep{}, false
 }
 
 // ReasonSource is where a refusal reason is raised.

@@ -22,9 +22,9 @@ type steppingKind struct {
 func (steppingKind) ReportedStep(journaled string) (string, bool) {
 	switch journaled {
 	case "power-off":
-		return ops.WipeStepPoweringOff, true
+		return ops.StepPoweringOff, true
 	case "undo-close":
-		return ops.WipeStepCheckingEvidence, true
+		return ops.StepCheckingEvidence, true
 	}
 	return "", false
 }
@@ -91,8 +91,8 @@ func TestAWorkerReportsEachStepAndTheServersReports(t *testing.T) {
 			return err
 		}
 		clock.Advance(time.Second)
-		work.Report(ops.WipeStepAwaitingInstaller, &deadline)
-		work.Report(ops.WipeStepAwaitingInstaller, &deadline)
+		work.Report(ops.StepAwaitingInstaller, &deadline)
+		work.Report(ops.StepAwaitingInstaller, &deadline)
 		// A step that names none leaves the step as it was.
 		if err := work.Step(ctx, Step{Name: "record", Send: func(context.Context) error { return nil }}); err != nil {
 			return err
@@ -103,7 +103,7 @@ func TestAWorkerReportsEachStepAndTheServersReports(t *testing.T) {
 		work.Heard(clock.Now())
 		work.Heard(clock.Now().Add(-time.Hour))
 		clock.Advance(time.Second)
-		work.Undoing(ops.WipeStepUndoing)
+		work.Undoing(ops.StepUndoing)
 		if err := work.Step(ctx, Step{Name: "undo-close", Send: func(context.Context) error { return nil }}); err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func TestANewerFenceStopsAWorkersReports(t *testing.T) {
 		if err := f.runner.Store.Raise(assignment.Device, 3); err != nil {
 			return err
 		}
-		work.Report(ops.WipeStepErasing, nil)
+		work.Report(ops.StepErasing, nil)
 		return nil
 	}}
 	f.runner.Kinds = map[string]Kind{"DeviceInstallation": kind}
@@ -177,7 +177,7 @@ func TestAHeldBackReportTimeIsWrittenAfterTheMinute(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var stored []Activity
 	work := &Work{clock: func() time.Time { return now }, activity: &activity{report: func(report Activity) { stored = append(stored, report) }}}
-	work.Report(ops.WipeStepErasing, nil)
+	work.Report(ops.StepErasing, nil)
 	now = now.Add(20 * time.Second)
 	post := now
 	// Inside the minute: kept, not written.
@@ -203,19 +203,19 @@ func TestANewerFenceReplacesTheHeldReport(t *testing.T) {
 	results := &Results{}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	operation := ops.OperationReference{Kind: "DeviceWipe", Name: "wipe-1"}
-	results.PutActivity("device-a", operation, 1, Activity{Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at})
-	results.PutActivity("device-a", operation, 2, Activity{Step: ops.WipeStepPoweringOff, StepStartedAt: at, ReportedAt: at})
+	results.PutActivity("device-a", operation, 1, Activity{Step: ops.StepErasing, StepStartedAt: at, ReportedAt: at})
+	results.PutActivity("device-a", operation, 2, Activity{Step: ops.StepPoweringOff, StepStartedAt: at, ReportedAt: at})
 	if _, ok := results.Activity("device-a", operation, 1); ok {
 		t.Fatal("kept the superseded fence's report")
 	}
 	// A late write from the older fence's worker does not replace it.
-	results.PutActivity("device-a", operation, 1, Activity{Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at})
-	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.WipeStepPoweringOff {
+	results.PutActivity("device-a", operation, 1, Activity{Step: ops.StepErasing, StepStartedAt: at, ReportedAt: at})
+	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.StepPoweringOff {
 		t.Fatalf("after a late older write, held = %+v, %v", held, ok)
 	}
 	// Forgetting the old fence leaves the newer report alone.
 	results.forgetActivity("device-a", operation, 1)
-	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.WipeStepPoweringOff {
+	if held, ok := results.Activity("device-a", operation, 2); !ok || held.Step != ops.StepPoweringOff {
 		t.Fatalf("held = %+v, %v", held, ok)
 	}
 	results.forgetActivity("device-a", operation, 2)

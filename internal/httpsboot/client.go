@@ -143,6 +143,7 @@ func (c *EvidenceClient) sendRefusable(ctx context.Context, method, path string,
 	if method == http.MethodGet {
 		request.Header.Set(WindowFieldsHeader, WindowFieldConfigTaken)
 		request.Header.Add(WindowFieldsHeader, WindowFieldBootEntries)
+		request.Header.Add(WindowFieldsHeader, WindowFieldInstallerLastStatus)
 	}
 	response, err := c.client.Do(request)
 	if err != nil {

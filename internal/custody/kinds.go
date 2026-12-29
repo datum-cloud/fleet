@@ -221,6 +221,7 @@ func DeviceInstallationKind() Kind {
 			return SpecDigest(operation.(*ops.DeviceInstallation).Spec)
 		},
 		Naming: DeterministicName,
+		Steps:  ops.InstallSteps,
 		Name: func(operation ops.Operation) string {
 			return InstallationName(allocationName(operation), operation.GetLabels()[ops.LabelInstallationUID])
 		},

@@ -57,7 +57,7 @@ func (m *move) step() *ops.OperationProgress {
 
 func wipeStep() custody.SiteActivity {
 	at := time.Now().UTC().Truncate(time.Second)
-	return custody.SiteActivity{Device: "server-1", Operation: runningWipe, Fence: 3, Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}
+	return custody.SiteActivity{Device: "server-1", Operation: runningWipe, Fence: 3, Step: ops.StepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}
 }
 
 // TestAPassListsEachSitesHandoffsOnce collects a result and a step report from
@@ -106,7 +106,7 @@ func TestAPassListsEachSitesHandoffsOnce(t *testing.T) {
 	if phase := m.active().Phase; phase != ops.PhaseDispatched {
 		t.Fatalf("phase = %s, want the reported Dispatched", phase)
 	}
-	if progress := m.step(); progress == nil || progress.Step != ops.WipeStepErasing {
+	if progress := m.step(); progress == nil || progress.Step != ops.StepErasing {
 		t.Fatalf("progress = %+v, want the reported step", progress)
 	}
 }

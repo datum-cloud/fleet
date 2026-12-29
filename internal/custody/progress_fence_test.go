@@ -36,12 +36,12 @@ func TestAStepBelongsToTheFenceItWasReportedAt(t *testing.T) {
 			t.Fatalf("active = %+v, want the wipe admitted", active)
 		}
 		now := e.clock.Now()
-		old := SiteActivity{Device: device.Name, Operation: active.OperationReference, Fence: active.CurrentFence(), Step: ops.WipeStepErasing,
+		old := SiteActivity{Device: device.Name, Operation: active.OperationReference, Fence: active.CurrentFence(), Step: ops.StepErasing,
 			StepStartedAt: now, ReportedAt: now, Series: now, Sequence: 5}
 		if err := e.coord.AcceptActivity(e.ctx, active.Site, old); err != nil {
 			t.Fatal(err)
 		}
-		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.WipeStepErasing {
+		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.StepErasing {
 			t.Fatalf("progress = %+v, want Erasing", progress)
 		}
 		e.clock.Advance(time.Minute)
@@ -50,7 +50,7 @@ func TestAStepBelongsToTheFenceItWasReportedAt(t *testing.T) {
 	// next is the new fence's first report. Its handoff was created within the
 	// second the old one was, so by order alone it comes before the old report.
 	next := func(old SiteActivity, active *ops.ActiveOperation) SiteActivity {
-		old.Fence, old.Step, old.Sequence = active.CurrentFence(), ops.WipeStepPoweringOff, 1
+		old.Fence, old.Step, old.Sequence = active.CurrentFence(), ops.StepPoweringOff, 1
 		return old
 	}
 	dropsTheOldStep := func(t *testing.T, e *env, wipe *ops.DeviceWipe, old SiteActivity) {
@@ -72,7 +72,7 @@ func TestAStepBelongsToTheFenceItWasReportedAt(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.settle(old.Device)
-		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.WipeStepPoweringOff {
+		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.StepPoweringOff {
 			t.Fatalf("progress = %+v, want the new fence's step kept", progress)
 		}
 	}
@@ -137,7 +137,7 @@ func TestAStepBelongsToTheFenceItWasReportedAt(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := e.status(wipe)
-			if first.Progress == nil || first.Progress.Step != ops.WipeStepPoweringOff || first.Fence != active.Fence || !first.AdmittedAt.Equal(&active.AdmittedAt) || (first.Reason == ReasonStopping) != (active.Stop != nil) {
+			if first.Progress == nil || first.Progress.Step != ops.StepPoweringOff || first.Fence != active.Fence || !first.AdmittedAt.Equal(&active.AdmittedAt) || (first.Reason == ReasonStopping) != (active.Stop != nil) {
 				t.Fatalf("status = %+v, want the new fence and its step in one write", first)
 			}
 			version := wipe.ResourceVersion
@@ -154,7 +154,7 @@ func TestAStepBelongsToTheFenceItWasReportedAt(t *testing.T) {
 		stop(e)
 		e.settle(old.Device)
 		late := old
-		late.Step, late.Sequence = ops.WipeStepVerifying, old.Sequence+1
+		late.Step, late.Sequence = ops.StepVerifying, old.Sequence+1
 		behind := e.coordinator(staleCustody{Client: e.admin, read: read})
 		if err := behind.AcceptActivity(e.ctx, read.Spec.ActiveOperation.Site, late); !errors.Is(err, ErrActivityRefused) {
 			t.Fatalf("a report of the stopped run = %v, want it dropped", err)

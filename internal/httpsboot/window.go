@@ -656,6 +656,9 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request, site st
 			if asksFor(r.Header, WindowFieldBootEntries) {
 				status.BootEntries = found.BootEntries
 			}
+			if asksFor(r.Header, WindowFieldInstallerLastStatus) {
+				status.InstallerLastStatusAt = cloneTime(found.InstallerLastStatusAt)
+			}
 			reply(w, http.StatusOK, status)
 		}
 	default:
@@ -1626,7 +1629,7 @@ func (i *installs) installerStatus(w http.ResponseWriter, r *http.Request, arriv
 
 // decideInstallerStatus answers an installer's status against a window and
 // records it in the window when it reports true.
-func decideInstallerStatus(found *Window, body []byte, readErr error, _ time.Time) (statusAnswer, bool) {
+func decideInstallerStatus(found *Window, body []byte, readErr error, now time.Time) (statusAnswer, bool) {
 	decode := DecodeInstallerStatus
 	if found.Kind == WindowKindWipe {
 		decode = DecodeWipeStatus
@@ -1644,7 +1647,13 @@ func decideInstallerStatus(found *Window, body []byte, readErr error, _ time.Tim
 	case terminal(found.Installer.State):
 		return statusAnswer{code: http.StatusConflict, message: "the installer's state is final"}, false
 	}
-	found.Installer = status
+	// A repeated started is the installer's heartbeat: it records its time
+	// and no event.
+	repeated := status.Equal(found.Installer)
+	found.Installer, found.InstallerLastStatusAt = status, stamp(now)
+	if repeated {
+		return statusAnswer{code: http.StatusNoContent}, true
+	}
 	event := map[string]string{"event": "installer-status", "window": found.Key, "state": status.State}
 	if status.Code != "" {
 		event["code"] = status.Code

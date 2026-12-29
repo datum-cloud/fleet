@@ -87,16 +87,16 @@ func (HTTPSDeviceWipe) ReportedStep(journaled string) (string, bool) {
 	case strings.Contains(journaled, "undo"), strings.HasPrefix(journaled, releaseFlow.restore), journaled == releaseFlow.close, journaled == releaseFlow.record:
 		return "", false
 	case strings.HasPrefix(journaled, "devicewipe-bmc-"):
-		return ops.WipeStepBMCErasing, true
+		return ops.StepBMCErasing, true
 	case journaled == releaseFlow.powerOff, journaled == stepReleaseFinalOff:
-		return ops.WipeStepPoweringOff, true
+		return ops.StepPoweringOff, true
 	case journaled == releaseFlow.powerOn:
-		return ops.WipeStepPoweringOn, true
+		return ops.StepPoweringOn, true
 	case journaled == stepReleaseAuthorize:
-		return ops.WipeStepErasing, true
+		return ops.StepErasing, true
 	case journaled == releaseFlow.window, journaled == releaseFlow.enrollRoot, strings.HasPrefix(journaled, releaseFlow.arm),
 		journaled == firmware.plan, journaled == firmware.enable, journaled == firmware.applyOn, journaled == firmware.applyOff:
-		return ops.WipeStepArmingBoot, true
+		return ops.StepArmingBoot, true
 	}
 	return "", false
 }
@@ -328,7 +328,7 @@ func refusedWhy(plan releasePlan, refused *custody.Refusal) string {
 }
 
 func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
-	work.Report(ops.WipeStepResuming, nil)
+	work.Report(ops.StepResuming, nil)
 	plan, unplanned := k.plan(work.Assignment)
 	if unplanned != nil {
 		return lostJournal(releaseFlow.noun, "the worker could not read the wipe's plan ("+unplanned.Message+")")
@@ -388,7 +388,7 @@ func (k HTTPSDeviceWipe) Resume(ctx context.Context, work *site.Work) (any, erro
 	}
 	core, run := k.core(), releaseRun{adopted: true}
 	k.power = core.newWipePower(work, k.offObserve(), k.OffRetry, k.BriefGap)
-	work.Report(ops.WipeStepResuming, nil)
+	work.Report(ops.StepResuming, nil)
 	status, found, err := k.lookup(ctx, work, core, plan, releaseResume)
 	if err == nil && !found {
 		return nil, began(ctx, work, releaseFlow.noun)
@@ -713,7 +713,7 @@ func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core H
 	watch := core.watchPower(work)
 	var offSince time.Time
 	var served httpsboot.Served
-	work.Report(ops.WipeStepAwaitingInstaller, &fetchExpires)
+	work.Report(ops.StepAwaitingInstaller, &fetchExpires)
 	for {
 		power, powerErr := watch.read(ctx, false)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
@@ -760,6 +760,7 @@ func (k HTTPSDeviceWipe) awaitReady(ctx context.Context, work *site.Work, core H
 
 func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, secret string) (httpsboot.WindowStatus, error) {
 	heard, last := core.now(), time.Time{}
+	drives := driveTimes{}
 	for {
 		status, read, err := k.read(ctx, work, core, plan, secret, false)
 		if err != nil {
@@ -785,6 +786,7 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 				work.Heard(*erase.LastStatusAt)
 			}
 			work.Report(eraseStep(erase.Disks), nil)
+			work.Drives(drives.progress(work, plan, erase.Disks, core.now()))
 			if erase.LastStatusAt != nil && !erase.LastStatusAt.Equal(last) {
 				heard, last = core.now(), *erase.LastStatusAt
 			}
@@ -878,7 +880,7 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 	}
 	// The erase is over, so nothing needs the window. Closed, it tells a
 	// process that takes over that this one was gone before it left a result.
-	k.power.wiped, k.power.step = true, ops.WipeStepPoweringOff
+	k.power.wiped, k.power.step = true, ops.StepPoweringOff
 	k.power.start()
 	closeWindow := func(ctx context.Context) error { return work.Step(ctx, core.closeStep(plan.boot)) }
 	if closeWindow(ctx) != nil {
@@ -895,8 +897,8 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 		Send: func(ctx context.Context) error { return k.power.showOff(ctx, k.offObserve()) }}); err != nil {
 		return nil, notOff(err)
 	}
-	k.power.step, k.power.repeats = ops.WipeStepCheckingEvidence, k.power.brief
-	work.Report(ops.WipeStepCheckingEvidence, nil)
+	k.power.step, k.power.repeats = ops.StepCheckingEvidence, k.power.brief
+	work.Report(ops.StepCheckingEvidence, nil)
 	if err := k.power.sameServer(ctx, "after the erase", notOff); err != nil {
 		return nil, err
 	}
@@ -915,7 +917,7 @@ func (k HTTPSDeviceWipe) finish(ctx context.Context, work *site.Work, core HTTPS
 }
 
 func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, cause error) error {
-	work.Undoing(ops.WipeStepUndoing)
+	work.Undoing(ops.StepUndoing)
 	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), wipeUndoTimeout)
 	defer cancel()
 	closing := core.closeStep(plan.boot)
@@ -983,20 +985,84 @@ func (k HTTPSDeviceWipe) heard(work *site.Work, core HTTPSInstall, status httpsb
 		work.Heard(*status.Erase.LastStatusAt)
 	}
 	if now.Config {
-		work.Report(ops.WipeStepInstallerRunning, nil)
+		work.Report(ops.StepInstallerRunning, nil)
 	}
+}
+
+// driveTimes is, by planned drive name, when this process first saw the
+// drive leave Waiting and reach Complete. A process that takes the wipe over
+// starts again; the coordinator keeps the times it already holds.
+type driveTimes map[string][2]*time.Time
+
+// progress is each planned drive's erase as the installer's byte counts and
+// the BMC's erases show it: the installer's drives in the plan's order, then
+// the drives behind a RAID controller, which the BMC erased before the
+// installer began. It is progress, never proof.
+func (t driveTimes) progress(work *site.Work, plan releasePlan, disks []httpsboot.ErasedDisk, now time.Time) []custody.SiteDrive {
+	out := make([]custody.SiteDrive, 0, len(disks)+len(plan.bmc))
+	for index, disk := range disks {
+		if index >= len(plan.host) {
+			break
+		}
+		drive := custody.SiteDrive{Name: plan.host[index].Name, State: ops.DriveWaiting}
+		if method, ok := erasedBy(disk); ok {
+			drive.Method = method
+		}
+		if disk.SizeBytes > 0 {
+			drive.ErasedPercent = int32(min(disk.WrittenBytes, disk.SizeBytes) * 100 / disk.SizeBytes)
+		}
+		if verify := disk.VerifyBytes(); verify > 0 {
+			drive.VerifiedPercent = int32(min(disk.VerifiedBytes, verify) * 100 / verify)
+		}
+		switch {
+		case disk.Complete():
+			drive.State = ops.DriveComplete
+		case disk.SizeBytes > 0 && disk.WrittenBytes >= disk.SizeBytes:
+			drive.State = ops.DriveVerifying
+		case disk.WrittenBytes > 0:
+			drive.State = ops.DriveErasing
+		}
+		out = append(out, t.stamp(drive, now))
+	}
+	erased := work.Journaled(stepReleaseBMCErased)
+	for _, planned := range plan.bmc {
+		drive := custody.SiteDrive{Name: planned.Name, State: ops.DriveComplete, ErasedPercent: 100, VerifiedPercent: 100}
+		if !erased {
+			drive = custody.SiteDrive{Name: planned.Name, State: ops.DriveErasing}
+		}
+		out = append(out, t.stamp(drive, now))
+	}
+	return out
+}
+
+func (t driveTimes) stamp(drive custody.SiteDrive, now time.Time) custody.SiteDrive {
+	held := t[drive.Name]
+	if drive.State != ops.DriveWaiting && held[0] == nil {
+		at := now.UTC()
+		held[0] = &at
+	}
+	if drive.State == ops.DriveComplete && held[1] == nil {
+		at := now.UTC()
+		held[1] = &at
+	}
+	t[drive.Name] = held
+	drive.StartedAt, drive.CompletedAt = held[0], held[1]
+	if drive.State != ops.DriveComplete {
+		drive.CompletedAt = nil
+	}
+	return drive
 }
 
 // eraseStep is Verifying once the installer reports every drive fully
 // written, and Erasing before.
 func eraseStep(disks []httpsboot.ErasedDisk) string {
 	if len(disks) == 0 {
-		return ops.WipeStepErasing
+		return ops.StepErasing
 	}
 	for _, disk := range disks {
 		if disk.SizeBytes <= 0 || disk.WrittenBytes < disk.SizeBytes {
-			return ops.WipeStepErasing
+			return ops.StepErasing
 		}
 	}
-	return ops.WipeStepVerifying
+	return ops.StepVerifying
 }
