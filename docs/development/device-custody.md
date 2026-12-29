@@ -24,6 +24,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | Management sessions | `DeviceManagementSession`, the stop rule for stoppable kinds, stop assignments at the site, the site's relay endpoint, the site worker that serves a session through the relay, and progress results that publish its connection. See [Device management sessions](#device-management-sessions). | **Implemented.** Verified by unit tests, tests against a real API server, and worker tests through a real relay and connector against a fake BMC. A Redfish, hardware or simulator site runs the worker once its relay flags are set. The Fleet provider for Metal creates sessions behind `--management-sessions`; see [BMC management sessions](bmc-management-sessions.md). The standalone smoke verifies the whole path with the simulator site. |
 | BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
 | Wipe progress | A running `DeviceWipe`'s step and the server's last report in `status.progress`, carried on the handoff, Events at each step and at the end, the site's step log, and the portal's step line. See [Wipe progress](#wipe-progress). | **Implemented.** Verified by unit tests, tests against a real API server and worker tests against a fake BMC and boot endpoint. Only the HTTPS wipe worker reports steps. |
+| Install and burn-in progress | Declared steps for `DeviceInstallation` and `DeviceCommissioning`, the kept step record in `status.steps`, `status.waiting`, `reportExpected` and the staff sentences, each wipe drive's erase in `progress.drives`, and the installer's `started` every minute. See [Install and burn-in progress](#install-and-burn-in-progress). | **Implemented.** Verified by unit tests, tests against a real API server and worker tests against a fake BMC, boot endpoint and media service. The HTTPS install, virtual media install, HTTPS burn-in and HTTPS wipe workers report steps. The customer Installation block and the portals' reading of the new fields are proposed. |
 | Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
@@ -3395,9 +3396,56 @@ the Server page, with the time since the last report, and the step's times in
 the tooltip. In `InstallerRunning`, `Erasing` and `Verifying`, a wipe with no
 report for 10 minutes reads `No report for …`.
 
-The simulator, the local VM, virtual media and the site API report no steps,
-and their wipes show the phase as before. Installs, burn-ins, per-drive
-progress and an attempt timeline are left for later.
+The simulator, the local VM, virtual media wipes and the site API report no
+steps, and their wipes show the phase as before. An attempt timeline is left
+for later.
+
+### Install and burn-in progress
+
+The design is [operation progress](../enhancements/operation-progress/README.md).
+`DeviceInstallation` and `DeviceCommissioning` declare steps as `DeviceWipe`
+does, and their reports travel and are taken by the same rules. The HTTPS
+install and virtual media install workers report the install steps, and the
+HTTPS burn-in worker the commissioning steps. A step that expects a report
+reads `reportExpected`, unless the site says the server is silent in it, as
+the virtual media installer is while it writes. Each step carries its fixed
+staff sentences in `stalledMessage` and `overdueMessage`.
+
+**The kept step record.** The site keeps every step it began for the run, the
+first and the latest 31, and sends the list with each report and, once it
+holds the result, beside it. The coordinator merges the list into
+`status.steps` by step and start, closes each entry at the next one's start,
+`Failed` before `Undoing`, and keeps at most 32 entries, counting the rest in
+`status.omittedSteps`. The record stays when the operation ends: the open
+entry ends `Done` on success, `Failed` on a site failure, `Cancelled` on a
+cancel and `Unknown` on a deadline, invalid evidence, a lost custody or a new
+admission. A final list read beside the result is merged in a write just
+before the ending write. `fleet_custody_step_entries_merged_total` counts the
+entries added by kind.
+
+**Waiting.** `status.waiting` names why an operation waits, from one set both
+portals share, and since when. A pending operation maps its reason into the
+set. An admitted operation of a kind that declares steps reads
+`WaitingForSite` until its fence's first report clears it. The courier sets
+`SiteUnavailable` after a minute of failed deliveries, or at once when no
+site is configured for the Device, and `ServerCheck` while its check before
+handing a customer install to the site cannot decide. It keeps the first
+failure's time in memory, and only a change of reason is written. The
+`Waiting` condition keeps the coordinator's own reason for staff.
+
+**Each drive's erase.** A wipe's report carries each planned drive's state,
+method, erased and read-back percent, and when its erase started and
+completed. The site writes it at once when a drive changes state, and
+otherwise at most once a minute. The coordinator drops an unplanned drive, an
+unknown state, a repeat and a state that goes back, and keeps a drive's first
+start and completion. `fleet_custody_drive_entries_dropped_total` counts the
+dropped entries by kind. `Complete` is progress, never proof.
+
+**The installer's heartbeat.** The network boot installer posts `started`
+every minute while it writes, with the code `boot-data` once it writes the
+first-boot data, and the boot endpoint records the last post's time. A
+repeated post records no Event. The site reads that time as the server's
+report.
 
 ### A verified wipe of a free server
 

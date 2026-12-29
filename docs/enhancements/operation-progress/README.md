@@ -35,22 +35,21 @@ reported. The custody coordinator records a Kubernetes Event on the operation
 and on its server each time the step changes and when the operation ends. The
 site process logs each step.
 
-Wipes report this today. It covers every `DeviceWipe`: a release's, a
-recovery's and one that a `DeviceWipeRequest` makes. The staff portal shows
-the step and the time since the server's last report where it showed
-"Wiping".
+Wipes, hardware installs and burn-ins report this. It covers every
+`DeviceWipe`, a network boot or virtual media `DeviceInstallation`, and a
+`DeviceCommissioning` burn-in. The staff portal shows a wipe's step and the
+time since the server's last report where it showed "Wiping". For
+datum-cloud/fleet#931 and datum-cloud/fleet#932, the operation also:
 
-The rest is proposed, and serves datum-cloud/fleet#931 and
-datum-cloud/fleet#932:
+- keeps every step it took after it ends, so staff and History can open
+  them;
+- says why it waits when it was accepted but has not started, in words both
+  portals share;
+- reports, for a wipe, each drive's erase as well as its step.
 
-- Installs and burn-ins report steps the same way.
-- Every run keeps its steps after it ends, so staff and History can open
-  them.
-- A customer's Installation shows five steps, from Waiting for the site to
-  First boot, with each step's state and duration.
-- An operation that was accepted but has not started says why, in words both
-  portals share.
-- A wipe reports each drive's erase as well as its step.
+Still proposed: a customer's Installation shows five steps, from Waiting for
+the site to First boot, with each step's state and duration, and the portals
+read the new fields.
 
 Progress is shown, never trusted. Only the checked result decides how an
 operation ended. Sections below mark what is proposed.
@@ -126,15 +125,15 @@ A running operation's status has a `progress` block:
 | `lastReportAt` | When the server last reported: a boot file it fetched, or a status post from its installer. Unset until the server reports. A reading of the server's BMC does not count. |
 | `reportedAt` | When the site wrote the report. Shown only; it orders nothing. |
 | `series`, `sequence` | The report's place in order: when the handoff it came from was created, and its number on that handoff. Only a later place replaces the block. |
-| `reportExpected` | Proposed. Whether the kind's step list says the server reports in this step. Readers mark a stall only when it is true. |
-| `stalledMessage`, `overdueMessage` | Proposed. The step's fixed staff sentences for what to do next when the step is stalled and when its deadline or the operation's has passed before the result arrives, such as "Check the server's console". The kind declares them with each step: every step that expects reports stalls with "Check the server's console", and every step is overdue with "Check the site". Readers show them as written. |
-| `drives` | Proposed, wipes only. Each planned drive's erase. See [Each drive's erase](#each-drives-erase). |
+| `reportExpected` | Whether the kind's step list says the server reports in this step, and the site did not say the server is silent in it. Readers mark a stall only when it is true. |
+| `stalledMessage`, `overdueMessage` | The step's fixed staff sentences for what to do next when the step is stalled and when its deadline or the operation's has passed before the result arrives, such as "Check the server's console". The kind declares them with each step: every step that expects reports stalls with "Check the server's console", and every step is overdue with "Check the site". Readers show them as written. |
+| `drives` | Wipes only. Each planned drive's erase. See [Each drive's erase](#each-drives-erase). |
 
 Every time in the block is a whole second.
 
 The block is set only while the operation runs. Once it ends, its phase,
 reason, message and evidence say how it ended, and the block is gone. The
-proposed [kept step record](#the-kept-step-record) stays.
+[kept step record](#the-kept-step-record) stays.
 
 The portal shows the step's name in place of "Wiping", with the time since the
 server's last report. The tooltip gives when the step began and its deadline.
@@ -144,8 +143,8 @@ The [stall rule](#stall-rule) says when the step reads stalled.
 
 Each kind declares its steps. Steps that mean the same in two kinds share a
 name. A step may be skipped, for example when no drive sits behind a RAID
-controller, and some repeat. Only `DeviceWipe` declares steps today; the
-install and commissioning steps are proposed.
+controller, and some repeat. `DeviceWipe`, `DeviceInstallation` and
+`DeviceCommissioning` declare steps; other kinds report none.
 
 | Step | Kinds | Set when | Server reports |
 | --- | --- | --- | --- |
@@ -172,7 +171,9 @@ drives.
 
 A virtual media install has no `InstallerRunning` or `WritingBootData`. Its
 installer posts nothing, so the site reports `WritingImage` from the power on
-into the media until the server powers off. On a network boot install the
+into the media until the server powers off, and says the server is silent in
+it, so the step does not stall. The kind's list is shared with the network
+boot install, so the custody coordinator clears `reportExpected` for it. On a network boot install the
 site sets `WritingBootData` only when the installer's post says it began that
 part; otherwise the run stays in `WritingImage` until the disk is written.
 
@@ -181,7 +182,7 @@ operation's kind.
 
 ## Each drive's erase
 
-Proposed. A wipe's `progress` gains one entry for each planned drive. The
+A wipe's `progress` gains one entry for each planned drive. The
 installer already posts each drive's written and read-back byte counts to the
 boot endpoint, and the site already reads them to set `Erasing` and
 `Verifying`. This copies them to status.
@@ -253,7 +254,7 @@ view during a release is built from it; see
 
 ## The kept step record
 
-Proposed. Each operation that declares steps keeps every step it took in
+Each operation that declares steps keeps every step it took in
 `status.steps`, which stays after the operation ends.
 
 ```yaml
@@ -424,7 +425,7 @@ an earlier attempt's steps from that attempt's Installation.
 
 ## Waiting reasons
 
-Proposed. An install waits before admission, while its operation is `Pending`
+An install waits before admission, while its operation is `Pending`
 or does not exist yet, and after admission, in Waiting for the site. One
 closed set covers both, so both portals name a wait the same way.
 
@@ -448,7 +449,7 @@ status:
   conditions:
     - type: Waiting
       status: "True"
-      reason: ServerBusy
+      reason: OperationInProgress
       lastTransitionTime: "2026-12-24T11:40:00Z"
 ```
 
@@ -456,8 +457,10 @@ status:
   operation began waiting for that reason. A new reason resets `since`.
 - It is set while the operation is `Pending`, or admitted with no copied
   step. It clears in the write that copies the first step, and in the write
-  that ends the operation. The `Waiting` condition takes the same reason.
-- The Installation controller copies the reason to the Installation's
+  that ends the operation. The `Waiting` condition keeps the custody
+  coordinator's own reason for staff, such as `DeviceUnplaced`, and its
+  message.
+- Proposed: the Installation controller copies the reason to the Installation's
   `Ready` condition with its fixed message, and sets reasons from the same
   set before the operation exists. `AwaitingAdmission`, `InstallationAdmitted`
   and `InstallationDelayed` are removed.
@@ -475,7 +478,7 @@ status:
 | `Delayed` | "Datum couldn't start the install yet. It keeps trying." | Any other wait, such as a failed read or an unanswered question to the site. |
 
 The courier keeps the first failed delivery's time in memory, so one failed
-pass changes nothing. It decides a reason, never a phase. A custody
+pass changes nothing. It writes only a change of reason. It decides a reason, never a phase. A custody
 coordinator restart starts again from `WaitingForSite` with a new `since`. An
 install the custody coordinator refuses ends and does not wait;
 [Device operations](../device-operations/README.md) words it.
@@ -493,11 +496,13 @@ written at the site's first read of the server after the minute, and the copy
 reaches the status within seconds after that. Other steps are never marked
 stalled, because the server is not expected to report in them.
 
-Proposed, and decided on 2026-12-28: readers mark the current step stalled when `reportExpected` is true
+Decided on 2026-12-28: readers mark the current step stalled when `reportExpected` is true
 and the later of `lastReportAt` and the step's start is more than 10 minutes
 ago. The portals and the command line apply it, and the wipe view moves to it.
 Counting from the later time keeps a report from an earlier step from
-stalling the next one at once. Status stores no stalled flag, and a stall
+stalling the next one at once. The status carries `reportExpected` and both
+messages; the portals and the command line moving to the rule is proposed.
+Status stores no stalled flag, and a stall
 changes nothing in the run. A stalled step shows `stalledMessage`, and a step
 past its deadline shows `overdueMessage`, until the result replaces them with
 the outcome's `nextMessage`.
@@ -505,10 +510,10 @@ the outcome's `nextMessage`.
 For the rule to hold, the server reports more often than every 10 minutes in
 each step that expects reports:
 
-- The installer reposts `started` every minute while it runs, as the burn-in
-  image posts `running`. The post may say it began the first-boot data. The
-  boot endpoint already accepts a repeated `started`, and records the last
-  post's time, as it does for burn-ins and erases.
+- The network boot installer reposts `started` every minute while it runs,
+  as the burn-in image posts `running`. Once it begins the first-boot data,
+  the post says so. The boot endpoint accepts a repeated `started` and
+  records the last post's time, as it does for burn-ins and erases.
 - A fetched boot file counts, at the time the site first sees it.
 - The site writes the server's report time at most once a minute.
 
@@ -523,14 +528,13 @@ The report uses the handoff, the path an operation's result already takes. No
 new connection, endpoint or polling loop is added.
 
 The sequence shows a step travelling from the server to the customer's
-Installation, and the result ending it. The step list and the Installation
-copy are proposed.
+Installation, and the result ending it. The Installation copy is proposed.
 
 ![The site writes step reports on the handoff, the custody coordinator merges them into the operation, and the Installation controller copies five customer steps](diagrams/install-step-report.svg)
 
 1. The worker tells the site process when its step changes, and when it reads
    a new report from the server during its existing reads of the boot
-   endpoint, or, proposed, the media service.
+   endpoint. Reading the media service's reports is proposed.
 2. The site process writes the report on the operation's handoff status,
    under its own field. It is a separate field from the `Dispatched` and
    `Verifying` progress results that some kinds report, and from the final
@@ -542,7 +546,7 @@ copy are proposed.
    conditional on the handoff not having changed since it was read, so two
    site processes cannot give two reports one number. Once the site holds the
    operation's result, it writes no more reports.
-3. Proposed: the report also carries `steps`, every step this site process
+3. The report also carries `steps`, every step this site process
    began for the run, with each start, under the record's bound. That list
    keeps a step that began and ended between two custody coordinator reads.
    When the site holds the result, it writes the result and the final list in
@@ -550,16 +554,18 @@ copy are proposed.
 4. Karmada copies the handoff status to the hub.
 5. The custody coordinator reads the report in the pass that already collects
    results, from the same list of the site's open handoffs, and copies it to
-   the operation's status after it records the results. Proposed: it merges
-   `steps` into the record, and merges the final list in the status write that
-   ends the operation. An ended status is final, so a later list is dropped.
+   the operation's status after it records the results. It merges `steps`
+   into the record. A final list read beside the result is merged in a status
+   write just before the one that ends the operation, and the ending write
+   closes the open entry. An ended status is final, so a later list is
+   dropped.
 6. Proposed: the Installation controller copies the install operation's status
    to the Installation.
 
 | Field | Writer | Source |
 | --- | --- | --- |
-| Handoff step report and, proposed, step list | Site process | The worker's steps and the server's reports |
-| Operation `progress`; proposed `steps`, `omittedSteps`, `waiting` | Custody coordinator | The handoff, and the courier's delivery outcome |
+| Handoff step report and step list | Site process | The worker's steps and the server's reports |
+| Operation `progress`, `steps`, `omittedSteps`, `waiting` | Custody coordinator | The handoff, and the courier's delivery outcome |
 | Operation `outcome.stoppedAt` | Custody coordinator | [Device operations](../device-operations/README.md) |
 | Proposed Installation `progress`, `outcome.stoppedAt`, waiting `Ready` reason | Installation controller | The install operation's status, and its own waits before the operation exists |
 
@@ -625,9 +631,8 @@ The custody coordinator records a `Normal` Event on the operation and on its
 Device when it copies a report with a new step, and one when it accepts the
 site's final result: `Normal` for `Succeeded`, `Warning` for `Failed` or
 `Cancelled`. An operation ended before a site ran it, such as one refused at
-admission, has no end Event. It writes the Event before the status. Today only
-wipes declare steps, so only wipes record step Events; installs and burn-ins
-are proposed to follow the same rules.
+admission, has no end Event. It writes the Event before the status. Wipes,
+installs and burn-ins record step Events.
 
 Events are best-effort:
 
@@ -644,9 +649,9 @@ permission to create Events there. No Event lands in a customer's project;
 [Machine activity](../machine-activity/README.md) owns customer entries.
 
 The site process logs each step change at info level with the Device, the
-operation, its fence and the step's deadline. Proposed: the courier logs each
-change of waiting reason with the operation and its fence, and a metric counts
-merged step entries and dropped reports and drive entries by kind.
+operation, its fence and the step's deadline. The custody coordinator logs
+each change of waiting reason with the operation and its fence. Metrics count
+merged step entries, dropped step reports and dropped drive entries by kind.
 
 ## Restarts
 
@@ -655,7 +660,7 @@ merged step entries and dropped reports and drive entries by kind.
   no report never clears the status, which keeps the last copied report while
   its last report time grows older. The new process numbers its reports after
   the last number the handoff records.
-- Proposed: a new site process starts with an empty step list. The custody
+- A new site process starts with an empty step list. The custody
   coordinator keeps what it merged, so only a step that began and ended while
   no process wrote is lost.
 - A new custody coordinator reads the report from the handoff again and drops
@@ -667,17 +672,20 @@ merged step entries and dropped reports and drive entries by kind.
 These remain in datum-cloud/fleet#877 or #931:
 
 - A timeline of a release's or a recovery's attempts.
-- Reports from the simulator, the local VM site, virtual media wipes and the
-  interim site API that the standalone smoke uses. Those operations show no
-  progress block.
+- Reports from the simulator, the local VM site, virtual media wipes, the
+  lab network boot install and the interim site API that the standalone
+  smoke uses. Those operations show no progress block, and an admitted one
+  reads `WaitingForSite` until it ends.
+- The virtual media installer's `started` post to the media service.
+- The customer steps on the Installation, its waiting reason, and the
+  portals and command line reading the new fields.
 - Progress in the `ServerStatus` summary.
 - How much of an install image is written.
 - Technical reasons in the customer view.
 
 ## Implementation decisions
 
-The install, burn-in, step record, waiting and drive parts are proposed.
-Decided on 2026-12-28:
+The customer Installation block is proposed. Decided on 2026-12-28:
 
 - **First boot reports:** The installed OS reports once, after firmware and
   the OS boot; power-on self test alone can take minutes on a large server.
@@ -686,7 +694,7 @@ Decided on 2026-12-28:
 - **Virtual media reports:** The virtual media installer posts nothing, so
   `WritingImage` cannot stall there. Decided: post `started` every
   minute to the media service under the network boot contract, and record the
-  time there.
+  time there. Until then the site says the server is silent in that step.
 - **Test sites:** The simulator, the local VM site and the interim site API
   report no steps, so their installs stay in Waiting for the site.
   Decided: report the customer-mapped steps they can tell, so the
@@ -721,6 +729,27 @@ These tests cover the implemented wipe progress:
   them to the handoff.
 - The portal shows the step and the time since the last report, and marks a
   stall only in the installer's steps, after 10 minutes.
+
+These cover installs, burn-ins, the step record, waiting and drives:
+
+- Each declared list matches the step enum in the operation definitions, and
+  only kinds that declare steps carry the record.
+- The network boot install, the virtual media install and the burn-in each
+  report their steps in order, only declared ones; a failed install reports
+  `Undoing` last; the virtual media `WritingImage` says the server is silent.
+- The site keeps every step it began, the first and the latest 31, and
+  writes the final list beside the result; the hub reads it only beside a
+  result for the same fence.
+- Merging keeps entries ordered and unique, ends each at the next start,
+  ends the one before `Undoing` `Failed`, and keeps the first and the latest
+  31. A success, a site failure, a cancel and a deadline end the open entry
+  `Done`, `Failed`, `Cancelled` and `Unknown`.
+- An admitted operation waits `WaitingForSite` until its first step; a
+  minute of failed deliveries reads `SiteUnavailable`; every pending reason
+  maps into the shared set.
+- Drive entries leave out unplanned drives and states that go back, and
+  write at once on a change of state.
+- The installer posts `started` on every beat while it writes.
 
 ### Proposed acceptance tests
 
@@ -780,3 +809,7 @@ reorder and repeat handoff reads, and lose reads between steps.
 - 2026-12-28: Added install and burn-in steps, the kept step record, the
   customer steps on the Installation, waiting reasons, the reports-expected
   stall rule and each drive's erase progress, all proposed.
+- 2026-12-29: Implemented install and burn-in steps, the kept step record,
+  waiting reasons on the operation, the reports-expected fields, each drive's
+  erase progress and the installer's repeated `started`. The customer block
+  stays proposed.
