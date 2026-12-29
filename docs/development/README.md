@@ -315,8 +315,23 @@ Machine pins no manifest and gets no `status.storage`.
 `status.allocatedHardware.hardware` no longer carries disks; the allocation
 and MachineCapacity keep theirs. The CRD prunes any field other than `name`,
 `sizeBytes`, `type` and `boot`, so no serial number reaches the Machine, and
-refuses two boot drives. Bays, drive health and erase progress are not
-implemented. See [drives](../enhancements/machine-lifecycle/README.md#drives).
+refuses two boot drives. Bays and drive health are not implemented. See
+[drives](../enhancements/machine-lifecycle/README.md#drives).
+
+While a deleted Machine's release runs, the synthetic staging handler also
+writes `status.release.erase.step` and each listed drive's `erase` from the
+allocation's current release wipe, by drive name. It copies the wipe's
+`progress.drives` and maps its step to `Preparing`, `StartingEraser`,
+`Erasing` or `Verifying`, only at the fence custody names. Before a fence's
+first report every planned drive reads `Pending`. Only a succeeded wipe whose
+Cleaning gate custody closed marks every planned drive `Erased`. A failed,
+cancelled or refused wipe removes every drive's `erase`, because no wipe
+result names a failed drive, so `Failed` is never set. A staff recovery's own
+wipes are not shown. The status is written in the same write as the release's
+`Ready` condition, only on a change, and gates nothing. The manager watches
+DeviceWipes through the release controller's cache to wake the consumer's
+Machines. The standalone runner does not write it. See [erase progress during
+release](../enhancements/machine-lifecycle/README.md#erase-progress-during-release).
 
 ## Multi-project discovery
 

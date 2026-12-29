@@ -77,7 +77,22 @@ export interface MachineDrive {
   type?: 'NVMe' | 'SSD' | 'HDD';
   /** The drive an install writes. At most one drive has it. */
   boot?: boolean;
+  /** The drive's erase while a release erases the server. Progress, not proof. */
+  erase?: DriveErase;
 }
+
+/** One drive's erase during a release, copied from the release wipe's progress. */
+export interface DriveErase {
+  state: 'Pending' | 'Erasing' | 'Erased' | 'Failed';
+  /** Whole percent erased; unset while the drive verifies or reports none. */
+  percent?: number;
+  startedAt?: string;
+  /** Set once the drive reads Erased. */
+  erasedAt?: string;
+}
+
+/** The customer step of a release wipe. */
+export type EraseStep = 'Preparing' | 'StartingEraser' | 'Erasing' | 'Verifying';
 
 // ---- MachineClass (cluster-scoped, consumer projects only) ----
 
@@ -297,6 +312,8 @@ export interface Machine {
     allocatedHardware?: { observedAt?: string; hardware: Hardware };
     /** One row per drive of the allocation's drive manifest; absent without one. */
     storage?: { drives: MachineDrive[] };
+    /** How a deleted Machine's release stands; erase is absent unless an erase reports a step. */
+    release?: { erase?: { step: EraseStep } };
     currentInstallationRef?: LocalReference;
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
     /**

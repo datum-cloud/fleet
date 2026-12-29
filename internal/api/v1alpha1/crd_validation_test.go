@@ -876,6 +876,58 @@ func storageDrive(name string, boot bool) map[string]any {
 	return drive
 }
 
+// A drive's erase and the release's erase step take only their closed sets,
+// and an erase keeps no field that names the physical drive.
+func TestMachineEraseSchema(t *testing.T) {
+	crd := loadCRDs(t)["machines.metal.datumapis.com"]
+	erasing := func(erase map[string]any) map[string]any {
+		drive := storageDrive("disk-0", true)
+		drive["erase"] = erase
+		return drive
+	}
+	status := func(step string, drives ...any) map[string]any {
+		status := map[string]any{"storage": map[string]any{"drives": drives}}
+		if step != "" {
+			status["release"] = map[string]any{"erase": map[string]any{"step": step}}
+		}
+		return status
+	}
+	valid := status("Erasing",
+		erasing(map[string]any{"state": "Erasing", "percent": int64(42), "startedAt": "2026-12-28T15:02:11Z"}),
+		storageDrive("disk-1", false))
+	if errs := validateObject(t, crd, machineWithStatus(valid), nil); len(errs) > 0 {
+		t.Fatalf("valid erase rejected: %v", errs.ToAggregate())
+	}
+	for _, state := range []string{"Pending", "Erased", "Failed"} {
+		if errs := validateObject(t, crd, machineWithStatus(status("Verifying", erasing(map[string]any{"state": state}))), nil); len(errs) > 0 {
+			t.Errorf("%s rejected: %v", state, errs.ToAggregate())
+		}
+	}
+	for name, object := range map[string]map[string]any{
+		"an unknown state":      status("", erasing(map[string]any{"state": "Complete"})),
+		"no state":              status("", erasing(map[string]any{"percent": int64(5)})),
+		"over 100 percent":      status("", erasing(map[string]any{"state": "Erasing", "percent": int64(101)})),
+		"a negative percent":    status("", erasing(map[string]any{"state": "Erasing", "percent": int64(-1)})),
+		"a wipe step":           status("BMCErasing", storageDrive("disk-0", false)),
+		"an erase with no step": {"release": map[string]any{"erase": map[string]any{}}},
+	} {
+		if errs := validateObject(t, crd, machineWithStatus(object), nil); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+
+	leaky := machineWithStatus(status("", erasing(map[string]any{"state": "Erasing", "serialNumber": "SYNTH0000000001", "method": "Overwrite", "verifiedPercent": int64(3)})))
+	structural, err := structuralschema.NewStructural(internalSchema(t, crd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruning.Prune(leaky, structural, true)
+	kept := leaky["status"].(map[string]any)["storage"].(map[string]any)["drives"].([]any)[0].(map[string]any)["erase"].(map[string]any)
+	if len(kept) != 1 || kept["state"] != "Erasing" {
+		t.Fatalf("pruned erase = %v", kept)
+	}
+}
+
 // The drive summary holds at most one boot drive, and keeps no field that
 // names the physical drive.
 func TestMachineStorageSchema(t *testing.T) {

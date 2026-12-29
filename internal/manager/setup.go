@@ -50,6 +50,11 @@ type SetupOptions struct {
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
+	// ReleaseCluster is the release controller's cache of the provider
+	// project. Its DeviceWipes wake the consumer's Machines, so a deleted
+	// Machine shows its release wipe's progress, which changes nothing
+	// else. Nil watches no wipes.
+	ReleaseCluster ctrlcluster.Cluster
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -189,6 +194,11 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 			&providerv1.MachineOffering{}, &providerv1.MachineOfferingAssignment{},
 		} {
 			if err := events.Watch(watchProvider(options, object)); err != nil {
+				return err
+			}
+		}
+		if options.ReleaseCluster != nil {
+			if err := events.Watch(watchProviderIn(options, options.ReleaseCluster, &ops.DeviceWipe{})); err != nil {
 				return err
 			}
 		}

@@ -726,11 +726,11 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 }
 
 // releaseRecheck is how often a stopped release is tried again without an
-// event. Changes of custody, the allocation, its capacity and the Device wake
-// a Machine's release at once, and a recovery changes custody. This covers what
-// is not watched: which boot methods a site offers, a boot address claim that
-// its owner releases, a DeviceWipe that is deleted, and, for a reclaim, the
-// Device.
+// event. Changes of custody, the allocation, its capacity, the Device and the
+// release controller's DeviceWipes wake a Machine's release at once, and a
+// recovery changes custody. This covers what is not watched: which boot
+// methods a site offers, a boot address claim that its owner releases, and,
+// for a reclaim, the Device and a DeviceWipe that is deleted.
 const releaseRecheck = 10 * time.Minute
 
 // errReleasing means the release has not finished; the event is retried.
@@ -815,16 +815,18 @@ const ReasonReleaseBlocked = "ReleaseBlocked"
 const ReasonReleaseUnproven = "ReleaseUnproven"
 
 // reportRelease says on a deleted Machine that its release runs, or that it
-// cannot go on. Bound stays, because the server is still held. The customer
-// reads fixed sentences: why the release stopped names servers and wipes, and
-// stays on the allocation. A Machine without an allocation has no server to
-// release, so nothing is said. When what holds the release cannot be read, the
-// Machine keeps what it says and the read is retried. It writes only a change.
-// cause is what the release returned.
+// cannot go on, and how the erase of its disks stands. Bound stays, because
+// the server is still held. The customer reads fixed sentences: why the
+// release stopped names servers and wipes, and stays on the allocation. A
+// Machine without an allocation has no server to release, so nothing is said.
+// When what holds the release cannot be read, the Machine keeps what it says
+// and the read is retried. It writes only a change, in one write. cause is
+// what the release returned.
 func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine, cause error) error {
 	reason, message := ReasonReleasing, "Fleet is releasing this Machine's server."
 	// The server, its quota and the finalizer stay; the Machine says why.
 	const unproven = "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it."
+	keep, erased := false, false
 	if errors.Is(cause, allocation.ErrEffectsUnproven) {
 		reason, message = ReasonReleaseUnproven, unproven
 	} else {
@@ -837,6 +839,11 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 		if err != nil {
 			return err
 		}
+		erase, err := h.Allocator.ReleaseErase(ctx, record)
+		if err != nil {
+			return err
+		}
+		erased = erase.Apply(&claim.Status)
 		ready := apiMeta.FindStatusCondition(claim.Status.Conditions, "Ready")
 		cleaning := apiMeta.FindStatusCondition(record.Status.Conditions, allocation.ConditionCleaning)
 		switch {
@@ -847,10 +854,11 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 			reason, message = ReasonReleaseBlocked, "The release of this Machine's server is blocked. Contact the provider."
 		case cause != nil && ready != nil && ready.Reason == ReasonReleaseUnproven:
 			// Another error does not show that the refusal is resolved.
-			return nil
+			keep = true
 		}
 	}
-	if !apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message)) {
+	changed := !keep && apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message))
+	if !changed && !erased {
 		return nil
 	}
 	return h.Public.Status().Update(ctx, claim)

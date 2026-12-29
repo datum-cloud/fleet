@@ -3,6 +3,7 @@ package staging
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,9 +48,10 @@ func countingStatus(public client.Client, writes *int) client.Client {
 
 // TestADeletedMachineSaysHowItsReleaseStands deletes a Machine whose server
 // cannot be wiped. The Machine says that its release runs, then that it is
-// blocked, without what the allocation says of the wipe, and is written once
-// for each. While a staff recovery runs it says that the release runs, and
-// that it is blocked once that recovery failed.
+// blocked, without what the allocation says of the wipe, and is written only
+// when what it says changes. A failed wipe leaves no erase on it. While a
+// staff recovery runs it says that the release runs, and that it is blocked
+// once that recovery failed.
 func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 	s := startStack(t)
 	s.server(1)
@@ -81,8 +83,17 @@ func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 	got = s.get(claim)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, ReasonReleaseBlocked)
 	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
-	if writes != 2 {
-		t.Fatalf("status was written %d times once the release was blocked, want 2", writes)
+	// Each wipe showed its drives Pending until it failed, so the count
+	// depends on which of them a pass saw. Once blocked, nothing changes.
+	blocked := writes
+	for range 2 {
+		handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+	}
+	if writes != blocked {
+		t.Fatalf("status was written %d more times once the release was blocked", writes-blocked)
+	}
+	if got := s.get(claim); got.Status.Release != nil || got.Status.Storage == nil || slices.ContainsFunc(got.Status.Storage.Drives, func(d fleetv1.MachineDrive) bool { return d.Erase != nil }) {
+		t.Fatalf("a failed wipe left release %+v, storage %+v", got.Status.Release, got.Status.Storage)
 	}
 	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
 	if err != nil || record == nil {
@@ -142,8 +153,8 @@ func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 	}
 	handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
 	assertCondition(t, s.get(claim), "Ready", metav1.ConditionFalse, ReasonReleaseBlocked)
-	if writes != 4 {
-		t.Fatalf("status was written %d times, want 4", writes)
+	if writes != blocked+2 {
+		t.Fatalf("status was written %d times after the release was blocked, want 2", writes-blocked)
 	}
 }
 

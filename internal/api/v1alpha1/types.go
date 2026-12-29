@@ -490,6 +490,56 @@ type MachineDrive struct {
 	// Boot marks the drive an install writes: the allocation's one install
 	// target, resolved by serial number. At most one drive has it.
 	Boot bool `json:"boot,omitempty"`
+	// Erase is the drive's erase while a release erases the server. It is
+	// progress, never proof: only the release wipe's checked result marks
+	// the drives erased.
+	Erase *DriveErase `json:"erase,omitempty"`
+}
+
+// Drive erase states.
+const (
+	DriveErasePending = "Pending"
+	DriveErasing      = "Erasing"
+	DriveErased       = "Erased"
+	// DriveEraseFailed is for the drive whose own erase the wipe's result
+	// names as failed. No wipe result names a drive yet, so a failed wipe
+	// removes every drive's erase instead.
+	DriveEraseFailed = "Failed"
+)
+
+// DriveErase is one drive's erase, copied from the release wipe's progress
+// by the drive's manifest name.
+type DriveErase struct {
+	// State is Pending, Erasing, Erased or Failed.
+	State string `json:"state"`
+	// Percent is the whole percent erased. It is unset while the drive
+	// verifies or reports none.
+	Percent *int32 `json:"percent,omitempty"`
+	// StartedAt is when the drive's erase began, and ErasedAt when it read
+	// Erased, each in the site's clock.
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+	ErasedAt  *metav1.Time `json:"erasedAt,omitempty"`
+}
+
+// MachineReleaseStatus is what a deleted Machine shows of its release.
+type MachineReleaseStatus struct {
+	// Erase is the erase of the server's disks. It is absent unless the
+	// release wipe runs and has reported a step at the fence custody names.
+	Erase *MachineReleaseErase `json:"erase,omitempty"`
+}
+
+// Customer erase steps.
+const (
+	EraseStepPreparing      = "Preparing"
+	EraseStepStartingEraser = "StartingEraser"
+	EraseStepErasing        = "Erasing"
+	EraseStepVerifying      = "Verifying"
+)
+
+// MachineReleaseErase is the customer step of the release wipe.
+type MachineReleaseErase struct {
+	// Step is Preparing, StartingEraser, Erasing or Verifying.
+	Step string `json:"step"`
 }
 type NetworkStatus struct {
 	Revision   string                   `json:"revision,omitempty"`
@@ -603,11 +653,14 @@ type MachineStatus struct {
 	AllocatedHardware  *AllocatedHardwareStatus `json:"allocatedHardware,omitempty"`
 	// Storage is the drive summary. It is absent unless the allocation
 	// pins a drive manifest, which an allocation-only Machine does not.
-	Storage                *MachineStorage    `json:"storage,omitempty"`
-	CurrentInstallationRef *LocalReference    `json:"currentInstallationRef,omitempty"`
-	Network                *NetworkStatus     `json:"network,omitempty"`
-	Power                  *PowerStatus       `json:"power,omitempty"`
-	Conditions             []metav1.Condition `json:"conditions,omitempty"`
+	Storage *MachineStorage `json:"storage,omitempty"`
+	// Release is how the release of a deleted Machine's server stands. The
+	// release path of the Machine status reconciler is its only writer.
+	Release                *MachineReleaseStatus `json:"release,omitempty"`
+	CurrentInstallationRef *LocalReference       `json:"currentInstallationRef,omitempty"`
+	Network                *NetworkStatus        `json:"network,omitempty"`
+	Power                  *PowerStatus          `json:"power,omitempty"`
+	Conditions             []metav1.Condition    `json:"conditions,omitempty"`
 }
 type Machine struct {
 	metav1.TypeMeta   `json:",inline"`
