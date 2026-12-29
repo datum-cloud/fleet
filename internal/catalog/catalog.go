@@ -20,6 +20,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -196,6 +198,22 @@ var loginUser = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // ValidLoginUser reports whether an image's login user is a valid Linux user
 // name.
 func ValidLoginUser(name string) bool { return loginUser.MatchString(name) }
+
+// displayName is the image label the CRD admits: no control, format, line or
+// paragraph character, and no space at either end.
+var displayName = regexp.MustCompile(`^[^\s\p{C}\p{Z}]([^\p{C}\p{Zl}\p{Zp}]*[^\s\p{C}\p{Z}])?$`)
+
+// ValidDisplayName reports whether an image label is one the CRD admits: 1 to
+// 63 characters of plain text.
+func ValidDisplayName(name string) bool {
+	return utf8.RuneCountInString(name) <= 63 && displayName.MatchString(name)
+}
+
+// ValidBuildDate reports whether a build date is a real day as YYYY-MM-DD.
+func ValidBuildDate(date string) bool {
+	_, err := time.Parse(time.DateOnly, date)
+	return err == nil && len(date) == len(time.DateOnly)
+}
 
 // TakesSSHKeys checks that an image can put a customer's SSH keys on its login
 // user: it reads a bootstrap format, and names that user.

@@ -306,6 +306,14 @@ func TestInstallationKeepsTheImageLabelAfterTheImageIsGone(t *testing.T) {
 		t.Fatalf("resolvedImage after the image is gone = %+v, want %+v", got, want)
 	}
 
+	// A recorded value the Installation's schema would refuse is left out,
+	// so it cannot block the Installation's status writes.
+	edited := created[0]
+	edited.Annotations = map[string]string{ops.AnnotationImageDisplayName: strings.Repeat("a", 64), ops.AnnotationImageBuildDate: "2026-02-30"}
+	if got := allocation.ResolvedImage(&edited); *got != (fleetv1.ResolvedImage{Name: imageName, Digest: imageDigest}) {
+		t.Fatalf("an operation with invalid label annotations resolved %+v", got)
+	}
+
 	// An operation made before the label was recorded has neither.
 	older := created[0]
 	older.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name}

@@ -957,8 +957,8 @@ spec:
                 properties:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
-                  displayName: {type: string, maxLength: 63}
-                  buildDate: {type: string, format: date}
+                  displayName: {type: string, minLength: 1, maxLength: 63, pattern: '^[^\s\p{C}\p{Z}]([^\p{C}\p{Zl}\p{Zp}]*[^\s\p{C}\p{Z}])?$'}
+                  buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
               login:
                 type: object
                 description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it, until its Machine gives up the server.
@@ -1111,7 +1111,7 @@ spec:
                     description: The plain-text label customers see. Required on a new definition.
                     minLength: 1
                     maxLength: 63
-                    pattern: '^[^\s\x00-\x1f\x7f]([^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$'
+                    pattern: '^[^\s\p{C}\p{Z}]([^\p{C}\p{Zl}\p{Zp}]*[^\s\p{C}\p{Z}])?$'
                   buildDate:
                     type: string
                     description: The day the provider built this release, as YYYY-MM-DD with no zone. Required on a new definition.

@@ -525,7 +525,9 @@ const (
 	plainImage       = `"name":"example-linux-1-2","digest":"sha256:4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f","firmwareModes":["UEFI"]`
 	plainHTTPSSpec   = `{"httpsInstall":{"bootMACAddress":"02:00:00:00:00:01"},` + plainCreator + `,"image":{` + plainImage + `,"downloads":[{"name":"os","reference":"https://images.example/os.raw@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},"hostname":"plain","bootInterface":"primary","targetDisks":["serial:SIM-00-D7B322AC3C34"],"delivery":{"method":"NetworkBoot"}}`
 	plainNetworkSpec = `{` + plainCreator + `,"image":{` + plainImage + `},"hostname":"plain","bootInterface":"primary","targetDisks":["disk-0"],"delivery":{"method":"NetworkBoot"}}`
-	plainAnnotations = `{"fleet.datumapis.com/installation-name":"install-1","fleet.datumapis.com/predecessor":"None"}`
+	// The image label is recorded for the Installation's status, not as an
+	// operation input.
+	plainAnnotations = `{"fleet.datumapis.com/image-build-date":"2026-12-15","fleet.datumapis.com/image-display-name":"Example Linux 1.2","fleet.datumapis.com/installation-name":"install-1","fleet.datumapis.com/predecessor":"None"}`
 )
 
 func requirePlainOperation(t *testing.T, i *installer, spec string) {

@@ -1635,12 +1635,16 @@ func (a *Allocator) pinCleaning(ctx context.Context, capacity *fleetv1.MachineCa
 // ResolvedImage is the image an Installation reports for its operation: the
 // name and digest the operation installs, and the label and build date
 // recorded on it when it was created. An operation created before Fleet
-// recorded them, or for an image without them, reports neither.
+// recorded them, or for an image without them, reports neither. A value the
+// Installation's schema would refuse is left out, so it cannot block every
+// later status write.
 func ResolvedImage(operation *ops.DeviceInstallation) *fleetv1.ResolvedImage {
-	return &fleetv1.ResolvedImage{
-		Name:        operation.Spec.Image.Name,
-		Digest:      operation.Spec.Image.Digest,
-		DisplayName: operation.Annotations[ops.AnnotationImageDisplayName],
-		BuildDate:   operation.Annotations[ops.AnnotationImageBuildDate],
+	resolved := &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest}
+	if name := operation.Annotations[ops.AnnotationImageDisplayName]; catalog.ValidDisplayName(name) {
+		resolved.DisplayName = name
 	}
+	if date := operation.Annotations[ops.AnnotationImageBuildDate]; catalog.ValidBuildDate(date) {
+		resolved.BuildDate = date
+	}
+	return resolved
 }

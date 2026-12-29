@@ -507,3 +507,25 @@ func TestResolveRefusesAnUnsupportedTenant(t *testing.T) {
 		}
 	})
 }
+
+// TestImageLabelChecksMatchTheSchema covers the label checks the Installation
+// status relies on. They refuse what the CRD refuses.
+func TestImageLabelChecksMatchTheSchema(t *testing.T) {
+	for name, valid := range map[string]bool{
+		"Example Linux 1.2": true, "Exämple Linux": true, "a": true, strings.Repeat("ä", 63): true,
+		"": false, strings.Repeat("a", 64): false, " Example": false, "Example ": false, "Example\u00a0": false,
+		"Example\nLinux": false, "Example\tLinux": false, "Example\u202eLinux": false, "Example\u200bLinux": false, "Example\u2028Linux": false,
+	} {
+		if got := ValidDisplayName(name); got != valid {
+			t.Errorf("ValidDisplayName(%q) = %v, want %v", name, got, valid)
+		}
+	}
+	for date, valid := range map[string]bool{
+		"2026-12-15": true, "2024-02-29": true,
+		"": false, "2026-13-01": false, "2026-02-30": false, "2026-12-15T00:00:00Z": false, "15 Dec 2026": false, "2026-1-5": false,
+	} {
+		if got := ValidBuildDate(date); got != valid {
+			t.Errorf("ValidBuildDate(%q) = %v, want %v", date, got, valid)
+		}
+	}
+}

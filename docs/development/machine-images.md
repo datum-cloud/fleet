@@ -82,8 +82,8 @@ proposal's API names are provisional. Each piece below is marked
 **Implemented and verified** against a real API server.
 
 - **On the definition.** `spec.definition.displayName` is the plain-text label
-  customers see, 1 to 63 characters with no control characters and no space at
-  either end. `spec.definition.buildDate` is the day the provider built the
+  customers see, 1 to 63 characters with no control, format, line or
+  paragraph characters, and no space of any kind at either end. `spec.definition.buildDate` is the day the provider built the
   release, as `YYYY-MM-DD`. Both are part of the immutable definition.
 - **Required on new definitions only.** The schema keeps both optional, and a
   CEL rule on `spec` with `optionalOldSelf` refuses a create whose definition
@@ -99,9 +99,9 @@ proposal's API names are provisional. Each piece below is marked
   user. They are not operation inputs: the site does not read them and they are
   not compared when the operation exists. Every status write of the
   Installation's `status.resolvedImage` takes `displayName` and `buildDate`
-  from there, so they outlive the image. An operation created before this, or
-  for an image without a label, gives neither, and the portals show the image's
-  name.
+  from there, so they outlive the image. A recorded value the Installation's
+  schema would refuse is left out. An operation created before this, or for an
+  image without a label, gives neither, and the portals show the image's name.
 - **Rollout.** Apply the CRD before anything creates new definitions. After it,
   a script or fixture that creates a definition without both fields is refused.
 
