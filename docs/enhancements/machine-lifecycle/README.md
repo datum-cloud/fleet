@@ -1040,10 +1040,10 @@ activity](../machine-activity/README.md) decides which become History lines.
 ##### Drives
 
 Implemented: `status.storage.drives[]` with `name`, `sizeBytes`, `type` and
-`boot`, and the removal of the disks from `status.allocatedHardware`. Proposed:
-`bay`, health and `healthReadAt`, and erase progress. Until bays are checked on
-a server model, no drive has one, and drives are listed boot disk first, then in
-manifest order.
+`boot`, each drive's erase during a release, and the removal of the disks from
+`status.allocatedHardware`. Proposed: `bay`, health and `healthReadAt`. Until
+bays are checked on a server model, no drive has one, and drives are listed boot
+disk first, then in manifest order.
 
 `status.storage` is the one drive summary. The cloud portal, the
 install dialog and the command line read it. It replaces
@@ -1907,9 +1907,10 @@ these effect rules even when its service principal bypasses ordinary admission.
 
 #### Erase progress during release
 
-Proposed. Today a releasing Machine shows only Releasing. While a release erases
-the server, the Machine's [OS status](#os-status) reads `Erasing`, the Machine
-gains `status.release.erase.step`, and each [drive](#drives) gains `erase`:
+Implemented, except the drive state `Failed` and the OS status, as the notes
+after the tables say. While a release erases the server, the Machine's [OS
+status](#os-status) reads `Erasing`, the Machine gains
+`status.release.erase.step`, and each [drive](#drives) gains `erase`:
 
 ```yaml
 status:
@@ -1963,6 +1964,28 @@ wipe every other drive's `erase` is removed; on a cancelled wipe every drive's
 is. A new fence clears the drive entries, and the Machine shows `Pending` until
 that fence's first report. A new site process loses its entries with its report,
 so the Machine keeps the last copied entries until the new process reports.
+
+As implemented:
+
+- No wipe result names the drive whose erase failed yet, so no drive reads
+  `Failed`: a failed or cancelled wipe removes every drive's `erase`. The
+  value is in the API for when a result names the drive.
+- The custody coordinator already keeps, within one fence, each drive entry
+  a new site process leaves out, so the Machine copies the wipe's current
+  entries and keeps none of its own. A wipe whose fence custody has ended
+  keeps what the Machine shows until its result is copied.
+- Until a fence's first report every planned drive reads `Pending` and
+  `status.release.erase` is absent. A run resumed before any other step reads
+  `Preparing`.
+- When custody closes the Cleaning gate on a succeeded wipe, every planned
+  drive reads `Erased`. Each keeps the times it showed, and one that never read
+  `Erased` takes the wipe's finish time. A succeeded wipe whose evidence the
+  release refuses removes every drive's `erase`.
+- The release controller's watch of DeviceWipes wakes a deleted Machine, so a
+  report reaches it without waiting for the release's retry.
+- A staff recovery's own wipes are not shown. The OS status `Erasing` belongs
+  to the [OS status](#os-status), which is proposed.
+- The release gates and the Machine's finalizer do not wait for any of it.
 
 #### Provider-project retirement
 
@@ -2340,6 +2363,9 @@ correctness violations.
 - 2026-12-29: Implemented the drive summary's names, sizes, types and boot
   disk, and removed the disks from the Machine's allocated hardware. Bays,
   health and erase progress remain proposed.
+- 2026-12-29: Implemented erase progress during release: the customer erase
+  step and each drive's erase, copied from the release wipe at the fence
+  custody names. `Failed` is not set until a wipe result names the drive.
 - 2026-12-29: Implemented power readings with their time, the 5-minute power
   read for held servers, the lasting power setting with retries and
   `pendingSince`, the power Events, the boot override, and the refusal of a

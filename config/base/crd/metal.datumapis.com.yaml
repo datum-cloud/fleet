@@ -484,6 +484,26 @@ spec:
                         sizeBytes: {type: integer, minimum: 0}
                         type: {type: string, enum: [NVMe, SSD, HDD]}
                         boot: {type: boolean}
+                        # The drive's erase during a release, copied from the
+                        # release wipe's progress by manifest name. Progress,
+                        # never proof.
+                        erase:
+                          type: object
+                          required: [state]
+                          properties:
+                            state: {type: string, enum: [Pending, Erasing, Erased, Failed]}
+                            percent: {type: integer, format: int32, minimum: 0, maximum: 100}
+                            startedAt: {type: string, format: date-time}
+                            erasedAt: {type: string, format: date-time}
+              # How the release of a deleted Machine's server stands.
+              release:
+                type: object
+                properties:
+                  erase:
+                    type: object
+                    required: [step]
+                    properties:
+                      step: {type: string, enum: [Preparing, StartingEraser, Erasing, Verifying]}
               currentInstallationRef:
                 type: object
                 required: [name]

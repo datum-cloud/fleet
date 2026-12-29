@@ -25,10 +25,10 @@ and the `RequestResolved` condition are implemented. `Machine.status.power`
 with its reading time, `pendingSince` and boot override, the
 `PowerRequestFulfilled` condition, and the Installation's `phase`, `login`
 and `resolvedImage` exist today, as do `storage.drives` with each drive's
-`name`, `sizeBytes`, `type` and `boot`. The rest of these responses remain
-proposed, including `operatingSystem`, each drive's `bay`, `health` and
-`erase`, `storage.healthReadAt`, `release.erase`, the Installation `outcome`
-and the `Replaced` phase.
+`name`, `sizeBytes`, `type`, `boot` and `erase`, and `release.erase`. The rest
+of these responses remain proposed, including `operatingSystem`, each drive's
+`bay` and `health`, `storage.healthReadAt`, the Installation `outcome` and the
+`Replaced` phase.
 
 ## Provider MachineOffering
 

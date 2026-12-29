@@ -231,6 +231,8 @@ func main() {
 					options.Cache = eventmanager.ProjectCacheOptions()
 				})
 				must(err)
+				// A release wipe's progress wakes the Machine it erases.
+				setupOptions.ReleaseCluster = releaseCluster
 				must(staging.SetupRecovery(ctx, mgr.GetLocalManager(), providerCluster, releaseCluster, allocator,
 					&staging.Departures{Customers: customers(selection.Discovery), Consumers: miloProjects{reader: rootMiloClient}}))
 				// A free server's wipe request shares the recoverer's cache.

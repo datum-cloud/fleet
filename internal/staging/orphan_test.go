@@ -196,7 +196,8 @@ func (s *stack) startManager(consumer *multiclustertest.Project, projectUID type
 	}
 	template := Handler{Allocator: s.allocator, Provider: provider.GetClient(), ProviderProject: providerProject, Now: time.Now}
 	if err := manager.Setup(ctx, mgr, projects, manager.SetupOptions{HandlersFor: ConsumerHandlers(manager.DefaultHandlers, template),
-		ProviderProject: providerProject, ProviderCluster: provider, ProviderVerifier: verifierFor(providerProject)}); err != nil {
+		// The stack's release controller reads through the same API.
+		ProviderProject: providerProject, ProviderCluster: provider, ProviderVerifier: verifierFor(providerProject), ReleaseCluster: provider}); err != nil {
 		s.t.Fatal(err)
 	}
 	if err := SetupOrphans(mgr, projects, provider, s.allocator); err != nil {
