@@ -1076,9 +1076,9 @@ the allocation's one install target. A target by serial resolves to the manifest
 drive with that serial; the allocator checked at allocation that exactly one
 covered drive has it. A plain name agrees with the site's enrolled disk by name
 only, so it marks no drive until that path is checked by serial, as decided
-below. No target, or no single match, marks no drive. Size and order never choose it.
-Other drives carry no label, because Fleet cannot see what the OS does with
-them.
+below. No target, or no single match, marks no drive. Size and order never
+choose it. Other drives carry no label, because Fleet cannot see what the OS
+does with them.
 
 An install writes the target disk and the server's firmware boot entries, and
 erases no other drive; this backs the install dialog's "Other drives are left as
