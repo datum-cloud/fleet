@@ -396,7 +396,8 @@ func decideOutcome(end outcomeEnd) (*ops.Outcome, []weaker) {
 		if end.family == OutcomeBurnIn && burnInFailed(end.evidence) {
 			return finishOutcome(end, &ops.Outcome{Result: ops.ResultFailed}, ops.CauseHardwareFailedTest, ""), notes
 		}
-		outcome := &ops.Outcome{Result: ops.ResultSucceeded, Next: ops.NextNone, StoppedAt: stoppedAt(end)}
+		// A success stopped nowhere.
+		outcome := &ops.Outcome{Result: ops.ResultSucceeded, Next: ops.NextNone}
 		switch end.family {
 		case OutcomeInstall:
 			outcome.DiskEffect, outcome.DiskProof = ops.DiskWritten, ops.ProofInstallerWritten

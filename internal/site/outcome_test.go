@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
@@ -144,5 +145,22 @@ func TestARecordInDoubtIsNeverUnsent(t *testing.T) {
 	}
 	if result.Phase != ops.PhaseFailed || result.Unsent || f.kind.sends.Load() != 0 {
 		t.Fatalf("result = %+v after %d sends", result, f.kind.sends.Load())
+	}
+}
+
+// TestAResumedRunHasReachedNothingOfItsOwn: Resuming is a takeover, so a
+// run that fails right after it reports no step it stopped at, and an undo
+// never replaces the step the run reached.
+func TestAResumedRunHasReachedNothingOfItsOwn(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	work := &Work{clock: func() time.Time { return now }, activity: &activity{report: func(Activity) {}}}
+	work.Report(ops.StepResuming, nil)
+	if got := work.reached(); got != "" {
+		t.Fatalf("reached = %q after Resuming", got)
+	}
+	work.Report(ops.StepWritingImage, nil)
+	work.Undoing(ops.StepResuming)
+	if got := work.reached(); got != ops.StepWritingImage {
+		t.Fatalf("reached = %q, want %q", got, ops.StepWritingImage)
 	}
 }

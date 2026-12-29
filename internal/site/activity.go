@@ -194,7 +194,9 @@ func (w *Work) report(step string, deadline *time.Time, sticky, silent bool) {
 	a.current.ServerSilent = silent
 	a.current.LastReportAt = cloneTime(a.heard)
 	a.pending = false
-	if !sticky && !a.sticky {
+	// Resuming is a takeover, not a step of the run's work: the earlier
+	// process's steps are what the run reached.
+	if !sticky && !a.sticky && step != ops.StepResuming {
 		a.reached = step
 	}
 	a.sticky = a.sticky || sticky

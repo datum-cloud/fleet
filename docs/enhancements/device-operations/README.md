@@ -314,8 +314,9 @@ status:
 - `result` is `Succeeded`, `Failed`, `Refused`, `Interrupted`, `Unknown`,
   `Stopped` or `Cancelled`, decided as [Results](#results) says. It classifies
   how the operation ended. It is not a phase, and no result holds the server.
-- `stoppedAt` is a step the kind declares. It is unset on `Refused` and
-  `Cancelled`, and when no step was taken.
+- `stoppedAt` is a step the kind declares. It is unset on `Succeeded`,
+  `Refused` and `Cancelled`, when no step was taken, and when a new site
+  process took over the run and failed before its next step.
 - `cause.reason` is one cause from [Causes](#causes), unset only on
   `Succeeded`. `cause.side` is `Customer`, `Datum`, `Site` or `Server`, unset
   on `Succeeded`, and on a stop it follows whoever asked for it.
