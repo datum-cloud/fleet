@@ -83,8 +83,9 @@ proposal's API names are provisional. Each piece below is marked
 
 - **On the definition.** `spec.definition.displayName` is the plain-text label
   customers see, 1 to 63 characters with no control, format, line or
-  paragraph characters, and no space of any kind at either end. `spec.definition.buildDate` is the day the provider built the
-  release, as `YYYY-MM-DD`. Both are part of the immutable definition.
+  paragraph characters, and no space of any kind at either end.
+  `spec.definition.buildDate` is the day the provider built the release, as
+  `YYYY-MM-DD`. Both are part of the immutable definition.
 - **Required on new definitions only.** The schema keeps both optional, and a
   CEL rule on `spec` with `optionalOldSelf` refuses a create whose definition
   lacks either. A definition stored before the rule can still be withdrawn and
