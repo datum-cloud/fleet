@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="738" viewBox="0 0 1440 738" role="img" aria-labelledby="title description">
+<title id="title">Per-drive erase progress during a release</title><desc id="description">The installer posts each drive's byte counts to the site, which writes a report keyed by drive name on the handoff. The coordinator copies it to the wipe, and the manager copies it to the Machine without serial numbers.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
+<rect width="1440" height="738" fill="white"/>
+<rect x="15" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="120" y="42" class="heading" text-anchor="middle">Server and BMC</text>
+<text x="120" y="64" class="detail" text-anchor="middle">installer</text>
+<path d="M 120 74 L 120 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="255" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="360.0" y="53.0" class="heading" text-anchor="middle">Site process</text>
+<path d="M 360 74 L 360 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="495" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="600" y="42" class="heading" text-anchor="middle">Federation hub</text>
+<text x="600" y="64" class="detail" text-anchor="middle">Handoff</text>
+<path d="M 600 74 L 600 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="735" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="840" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Custody coordinator</text>
+<text x="840" y="64" class="detail" text-anchor="middle">In the Fleet manager</text>
+<path d="M 840 74 L 840 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="975" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1080" y="42" class="heading" text-anchor="middle">Fleet manager</text>
+<text x="1080" y="64" class="detail" text-anchor="middle">Machine status writer</text>
+<path d="M 1080 74 L 1080 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="1215" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1320" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Project control plane</text>
+<text x="1320" y="64" class="detail" text-anchor="middle">Machine, Installation</text>
+<path d="M 1320 74 L 1320 638" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="240.0" y="110" class="label" text-anchor="middle">post byte counts per drive</text>
+<text x="240.0" y="133" class="label" text-anchor="middle">every minute, keyed by serial</text>
+<path d="M 120 145 L 360 145" class="line"/>
+<text x="378.0" y="190" class="label">map serial to planned name</text>
+<text x="378.0" y="213" class="label">derive each drive's state</text>
+<path d="M 360.0 225 L 372.0 225 L 372.0 247 L 364.0 247" class="line"/>
+<text x="480.0" y="287" class="label" text-anchor="middle">write report with drives[]</text>
+<text x="480.0" y="310" class="label" text-anchor="middle">on change, at most once a minute</text>
+<path d="M 360 322 L 600 322" class="line"/>
+<text x="720.0" y="367" class="label" text-anchor="middle">handoff status copied to hub</text>
+<path d="M 600 379 L 840 379" class="line" stroke-dasharray="5 4"/>
+<text x="858.0" y="424" class="label">check fence, site, order</text>
+<text x="858.0" y="447" class="label">write DeviceWipe progress.drives</text>
+<path d="M 840.0 459 L 852.0 459 L 852.0 481 L 844.0 481" class="line"/>
+<text x="960.0" y="521" class="label" text-anchor="middle">wipe status change (watch)</text>
+<path d="M 840 533 L 1080 533" class="line" stroke-dasharray="5 4"/>
+<text x="1200.0" y="578" class="label" text-anchor="middle">write storage.drives[].erase</text>
+<text x="1200.0" y="601" class="label" text-anchor="middle">and release.erase.step</text>
+<path d="M 1080 613 L 1320 613" class="line"/>
+<rect x="28" y="663" width="1384" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="720.0" y="695.0" class="label" text-anchor="middle">Progress is status, never proof. Only the checked result proves erasure.</text>
+</svg>

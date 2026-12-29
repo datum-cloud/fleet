@@ -32,6 +32,7 @@ stage: alpha
   - [Galactic VPC API integration](#galactic-vpc-api-integration)
   - [Provider execution and recovery](#provider-execution-and-recovery)
   - [Release and project lifecycle](#release-and-project-lifecycle)
+    - [Erase progress during release](#erase-progress-during-release)
   - [Implementation decisions](#implementation-decisions)
   - [Acceptance tests](#acceptance-tests)
 - [Production readiness review questionnaire](#production-readiness-review-questionnaire)
@@ -58,6 +59,12 @@ and the simulator's binding and epoch fields are private executor-fencing detail
 not fields in the proposed API contract. Fleet has no production allocation
 controller or real provider effects yet. The implemented subset and gaps are recorded in
 [`docs/development/README.md`](../../development/README.md).
+
+Proposed, not implemented: each Machine reports one OS status, its power with
+the time it was read, and its drives. Each ended Installation says how it ended,
+whose side the problem is on, what it did to the disk, and whether trying again
+is safe. The cloud portal, the staff portal and `datumctl metal` read these
+answers and keep no rules of their own.
 
 ## Motivation
 
@@ -125,6 +132,41 @@ Installation is optional. Consumers choose between two handoffs:
 A reinstall creates a new Installation and preserves the same Machine and capacity.
 Consumers follow progress on that request. Installation history records outcomes;
 Fleet does not continuously manage the running OS.
+
+The following is proposed and not implemented:
+
+- **One OS status.** Each Machine says what its disk holds: Not installed,
+  Existing system, Waiting, Installing, Reinstalling, Installed, OS unknown, or
+  Erasing during a release. It names the image by its label and build, such as
+  "Debian 12 · 15 Dec build", says when it was installed, and marks the last
+  attempt that ended without success. A reinstall shows the image change. Once
+  it succeeds, the install it replaced reads Replaced. The status reports what
+  Fleet's records prove about the disk, not a report from the running OS.
+- **How an install ended.** Each attempt ends as Installed, Install failed,
+  Install not accepted, Install not confirmed, Install interrupted, or Install
+  cancelled. Install not accepted means nothing was sent. Install not confirmed
+  and Install interrupted are grey, never red, and leave the OS unknown.
+  Neither holds the server: the customer can reinstall right away. Beside
+  the result the customer reads the cause in one sentence, marked Needs you
+  when the customer must act and Provider-side otherwise. The disk reads Nothing
+  sent, Disk unchanged, May have changed, or Disk written, and the step the
+  install stopped at is marked. Disk unchanged appears only when Fleet can prove
+  that nothing wrote to the disk.
+- **Try again.** Try again is offered only when the same request is safe and
+  can help. Otherwise it is disabled, its tooltip says why, and the request that
+  helps instead is offered: Reinstall, choose another image, fix the SSH keys,
+  replace the workload, use another machine, or contact support.
+- **Power.** Power reads On, Off or Unknown with the time it was read, such as
+  "On · read 2m ago". A reading older than 10 minutes is stale: it keeps its
+  value and age and is never shown as current. Off and On are lasting settings.
+  Fleet keeps applying them, retries a setting that did not take, and returns
+  the server to its setting after an install. While a setting waits, the Machine
+  says since when and why. A restart is refused while power is set to Off.
+- **Drives.** The Machine lists each drive by bay, size and type, never by serial
+  number, and marks the drive an install writes as the boot disk. During a
+  release each drive shows its own erase progress. A drive the server reports as
+  failing or degraded carries that reading with a plain reason and the time it
+  was read. Nothing ever claims a drive is healthy.
 
 Deleting a Machine starts release and cleanup before another consumer can use the
 machine. Deleting a completed Installation leaves the OS and allocation in place.
@@ -543,11 +585,13 @@ spec:
       addresses: []
       reclaimPolicy: Delete
   # Unset leaves power unmanaged, so creating a Machine requests no power change.
-  # On expresses intent; authorization and activation gates still control effects.
+  # Proposed: On and Off are lasting settings. Fleet applies one until a current
+  # reading shows it, and again whenever the server leaves it. Authorization
+  # and activation gates still control effects.
   powerState: "On"
   # A one-shot request: each new value asks for one restart of the server. A
   # value present when the Machine is bound, a repeated value, or clearing it
-  # asks for nothing.
+  # asks for nothing. Proposed: refused while powerState is Off.
   restartRequest: restart-1
 
 # The projector reports allocation progress without exposing the provider
@@ -574,7 +618,8 @@ status:
   allocatedHardware:
     observedAt: "2026-10-27T12:00:00Z"
     # Selected fields from the same hardware shape shown on Machine.
-    # The complete response includes GPUs, disks, and interfaces.
+    # The complete response includes GPUs and interfaces. Proposed: disks
+    # move to status.storage, and the snapshot stops carrying them.
     hardware:
       cpu:
         architecture: amd64
@@ -585,6 +630,33 @@ status:
   # Fleet resolves and pins the exact local incarnation privately.
   currentInstallationRef:
     name: example-os-1
+  # Proposed. The OS projector is the only writer. Readers take the OS from
+  # here and never rebuild it from Installations.
+  operatingSystem:
+    # NotInstalled | ExistingSystem | Waiting | Installing | Reinstalling |
+    # Installed | Unknown | Erasing
+    state: Installed
+    # The last OS an install proved on the disk, while it is still there.
+    current:
+      # Always the name currentInstallationRef holds; never computed apart.
+      installationRef: {name: example-os-1}
+      # The label and build come from the image catalog at admission.
+      image: {name: qualified-linux-20261015, displayName: Qualified Linux, buildDate: "2026-10-15"}
+      installedAt: "2026-10-27T12:00:00Z"
+  # Proposed. One row per drive of the allocation's drive manifest.
+  storage:
+    healthReadAt: "2026-10-27T12:00:00Z"
+    drives:
+      - name: disk-0
+        bay: 0
+        sizeBytes: 960197124096
+        type: NVMe
+        # The drive an install writes. Unset on every other drive.
+        boot: true
+      - name: disk-1
+        bay: 1
+        sizeBytes: 960197124096
+        type: NVMe
   placement:
     locationRef: {name: lab}
   # Networking supplies the assignment view and interface conditions.
@@ -624,9 +696,14 @@ status:
           - {type: Prepared, status: "True"}
           - {type: Programmed, status: "True"}
   # Observed power is On, Off, or Unknown, independently of spec.powerState intent.
-  # Fleet reports Unknown when it cannot verify the state from current evidence.
+  # Proposed: state is the newest reading that counts, whatever its age, and
+  # Unknown only when no reading counts. Clients mark it stale from observedAt.
   power:
     state: "On"
+    # Proposed. When the reading behind state was taken, to the second.
+    observedAt: "2026-10-27T12:00:00Z"
+    # Proposed pendingSince is absent because a current reading meets the
+    # setting. See power readings and settings.
   conditions:
     - {type: RequestResolved, status: "True", reason: Resolved}
     - {type: Accepted, status: "True"}
@@ -735,6 +812,304 @@ generation and follow the [status contract](#status-contract). Networking owns
 assignments, attachment, and release; the [Galactic integration
 contract](#galactic-vpc-api-integration) defines how Fleet uses those results.
 
+##### OS status
+
+Proposed. `status.operatingSystem` is the one OS status every reader uses. The
+cloud portal's Machine page and list, `datumctl metal` and the staff portal
+read it, and none of them derives the OS from Installations. The block holds no
+IDs, digests, sites or provider names, and every time in it is a whole second.
+
+- `current` is the last OS an install proved on the disk. It is set in
+  `Installed`, and in `Waiting`, `Installing` and `Reinstalling` while the old
+  OS is still on the disk. `current.installationRef` always copies
+  `currentInstallationRef`; the projector computes no current install of its own.
+- `attempt` is the install that waits or runs, set only in `Waiting`,
+  `Installing` and `Reinstalling`. Only the oldest waiting install is shown.
+- `lastFailure` is the newest attempt after `current`, or since handover when
+  there is none, that ended without success and was not cancelled. It is a
+  marker, never a state. Its `outcome` copies the Installation's
+  `outcome.result`. A later success clears it; `Erasing` drops it.
+- Each image carries its `name` and, from the image catalog, the
+  `displayName` and `buildDate` recorded when the install was admitted. The
+  [OS images enhancement](../machine-images/README.md) defines those catalog
+  fields. An image released without them shows its name.
+- The block is absent while the Machine holds no server: before it is bound,
+  after it was refused, after the provider took the server back, while Fleet
+  cannot confirm it holds the server, and on an allocation-only Machine.
+
+The OS projector takes the first rule that holds:
+
+| Order | Condition | State |
+| --- | --- | --- |
+| 1 | The Machine is being deleted and its allocation still holds the server. `current`, `attempt` and `lastFailure` are dropped. | `Erasing` |
+| 2 | The Machine holds no server, or is allocation-only. | No block |
+| 3 | Custody has an admitted installation for the allocation that has not ended. | `Installing`, or `Reinstalling` when its `expectedPredecessor` type is `Installation` or `ExistingWorkload` |
+| 4 | An Installation for this Machine is not final and has no admitted operation. `attempt` is the oldest. | `Waiting` |
+| 5 | An attempt after the current install, or since handover when there is none, may have changed the disk. | `Unknown` |
+| 6 | Custody has a succeeded installation for the allocation, and `currentInstallationRef` names its Installation. | `Installed` |
+| 7 | The allocation adopted the server with a workload. | `ExistingSystem` |
+| 8 | Otherwise. | `NotInstalled` |
+
+"After the current install" means admitted at a higher fence. Custody raises
+the fence at each admission, so the fence is the order the installs ran in,
+whatever order they were created or reported in. A refused attempt has no
+fence; it counts when its `completedAt` is after the current install's. An
+attempt deleted while it waited is cancelled: it sets no marker and leaves the
+state as it was. Only Installations whose `status.machineUID` names this
+Machine count.
+
+A first install that fails with the disk unchanged reads `NotInstalled` with
+`lastFailure`. A failed reinstall with the disk unchanged reads `Installed`,
+with the old image, and `lastFailure`.
+
+The OS becomes `Unknown` when an attempt ended and its
+`status.outcome.diskEffect` is anything but `NothingSent` or `Unchanged`. That
+covers an install interrupted after the site began, an unconfirmed first boot,
+a failure after the installer may have written, an attempt whose operation
+record is gone, and a failed install on an adopted server. An attempt with no
+outcome counts as one that may have changed the disk. A progress report never
+counts as proof either way. `Unknown` clears only through an install that
+succeeds. A later attempt that fails with the disk unchanged leaves it
+`Unknown`, a release moves it to `Erasing`, and a power cycle, a restart of
+Fleet, or deleting the failed Installation changes nothing.
+
+While the OS is unknown, `current` is dropped and `currentInstallationRef`
+still names the last success. A new install names it as its predecessor, so the
+[predecessor rule](#installation) does not change, and the portal reads that
+install as Reinstalling with no image to change from. The sequence below shows
+a reinstall interrupted while it writes the disk, and the later install that
+makes the OS known again:
+
+![An interrupted reinstall: the Machine reads OS unknown, the old Installation stays Ready, and only a later successful install makes the OS known and marks the old one Replaced](diagrams/reinstall-unknown.svg)
+
+The OS projector is a Machine projector beside the power projector. It reads
+the Machine, the Machine's Installations, the customer's MachineImage for an
+attempt not yet admitted, and, past the cache, the provider's
+`MachineAllocation` and its installation operations. Every input already wakes
+the Machine, so it adds no list loop or timer. It writes only a change, with the
+Machine's resource version, and reads again on a conflict.
+
+When custody's current install and `currentInstallationRef` differ, the
+projector writes nothing and waits for the Installation controller's write. It
+never writes `Installed` from one of the two alone, so a stale cache cannot show
+uncertain work as installed. The block may read `Reinstalling` for a moment
+after an install ended; it never reads `Installed` with the old image after the
+disk was rewritten. An Installation deleted after it succeeded leaves no image
+to read, so the projector keeps the image it last wrote for the same
+`installationRef`. A Machine whose current Installation was deleted before the
+first write shows the state with no image.
+
+The projector records no Events. It logs each state change at info level with
+the Machine, the old and new state, and the Installation the new state names.
+[Machine activity](../machine-activity/README.md) owns History sentences,
+including "· Replaced" on an earlier install.
+
+##### Power readings and settings
+
+Proposed. Today the Machine records only `state`, with no reading time, and a
+reading older than two hours reads `Unknown`. A failed power change is never
+retried, and drift is not corrected until the customer changes the setting.
+The [implementation status](../../development/device-custody.md#customer-power)
+records what exists.
+
+`status.power.state` is the newest reading that counts, whatever its age, and
+`Unknown` only when no reading counts. `observedAt` is when that reading was
+taken, to the second, and is absent with `Unknown`. A reading older than 10
+minutes is stale: clients compare `observedAt` with the limit, mute the value
+and show its age, and never show it as current. A reading time in the future by
+a client's clock counts as current. The projector writes `status.power` only
+when `state`, `observedAt` or `pendingSince` changes.
+
+The projector takes the newest of three readings:
+
+| Reading | When it is taken |
+| --- | --- |
+| BMC discovery's power read | Every 5 minutes for each server whose custody names an allocation |
+| The full discovery pass | Hourly, as today, and once after an operation that ended with no final reading |
+| The final reading of the last operation | Once, after the last effect of every operation kind. The [device operations enhancement](../device-operations/README.md) defines it. |
+
+A reading counts only if it is `On` or `Off`, came from the Device's current BMC
+endpoint and, for the two discovery readings, names the recorded system. A tie
+goes to the operation's final reading, then to the power read. The newest
+reading is discarded, and `state` is `Unknown`, when an operation that may change
+power finished at or after it with no final reading. A running operation
+discards nothing. Five minutes is half the stale limit: one missed read leaves
+the reading current, and two make it stale. Each Device gets its own schedule
+through the reconciler's requeue, with no loop over Devices. The power read
+follows every rule of a full discovery pass: the pinned TLS key, the
+credential rules, the minimum contact interval and the recorded system UUID. A
+failed read writes no reading. Free servers keep the hourly pass, and the staff
+portal's server power follows the same rule, so both portals show one power.
+
+![BMC discovery reads power every 5 minutes, writes it on the Device, and the manager copies the newest reading with its time to the Machine, which the portal marks stale after 10 minutes](diagrams/power-reads.svg)
+
+Every decision needs a current reading. The allocator treats a stale reading as
+none: it never decides a setting is met on one and never starts a power
+operation on one. The projector requeues the Machine for the moment its reading
+turns stale, so the condition turns `WaitingForPowerReading` then.
+
+| Power | Another operation holds the server | The allocator |
+| --- | --- | --- |
+| Current, matches the setting | Any | Creates nothing. The condition reads `Fulfilled`. |
+| Current, differs | No | Creates a power operation, unless one is pending or running or the retry wait has not passed. |
+| Current, differs | Yes | Creates nothing until that operation ends. |
+| Stale or `Unknown` | Any | Creates nothing until a current reading. |
+
+A power operation that applies a setting is named
+`<allocation>-power-<generation>-<reading time in Unix seconds>`, from the
+reading that showed the difference. A retry or a second pass derives the same
+name and finds the same operation, so one reading never sends two commands. A
+restart keeps the name `<allocation>-power-<generation>` and its token rules. A
+newer setting replaces a pending operation through the power kind's existing
+supersede rule.
+
+After an attempt ends without the setting shown, the next attempt waits for a
+current reading that still differs and a wait that doubles from 1 minute to at
+most 60. Failed attempts are counted from the allocation's power operations for
+the current generation; no counter is stored, and deleted operations restart the
+wait at 1 minute.
+
+| How the last attempt ended | Retried |
+| --- | --- |
+| Not seen in time, server not responding, result unknown | Yes, after the wait |
+| Expired, superseded or withdrawn before it ran | Yes, at once |
+| Refused because of the provider's setup | Yes, after the wait |
+| The server does not offer the action | No, until the setting changes |
+
+A setting travels from the customer to the server and back as a reading, here
+with one retry:
+
+![A customer sets Off, the first power operation fails at the server, and a second operation after the wait turns the server off](diagrams/power-setting.svg)
+
+`pendingSince` is set on the first current reading that differs from the
+setting while no other operation holds the server. It is kept through retries,
+waits and `Unknown`, and cleared on a matching current reading, a cleared
+setting or a changed one. An install holds custody while it runs; its final
+reading then gives a current reading, and the table above applies: `On` and
+unset create nothing, and `Off` powers the server off again. A management
+session holds custody the same way, as [secure BMC
+access](../secure-bmc-access/README.md) states.
+
+![An install powers the server on and reports its final reading, then the manager powers the server off again to match the Off setting](diagrams/power-after-install.svg)
+
+`Off` is a forced power-off; the OS gets no shutdown. A shutdown made from inside
+the OS of a server set to `On` is undone within about 5 minutes. A customer who
+manages power with their own Redfish tools leaves the setting unset. The CRD
+refuses an update that sets a new non-empty `restartRequest` while `powerState`
+is `Off`, with the message "Power is set to Off. Power on first." The rule that
+refuses a restart and a power change in one update stays. A restart while the
+setting is unset and the server is off still reaches the site, which refuses it.
+`datumctl metal power` sets the same setting and reads the same status; the
+[OS installation CLI design](../metal-cli-os-installation/README.md) describes
+its output.
+
+`PowerRequestFulfilled` keeps its one writer and its fixed customer messages,
+which name nothing of the provider's. The messages say "Datum".
+
+| Status | Reason | Meaning | Change from today |
+| --- | --- | --- | --- |
+| `True` | `Fulfilled` | A current reading shows the setting, or the latest restart was carried out. | Needs a current reading |
+| `False` | `InProgress` | Fleet is carrying out the request. | |
+| `False` | `Retrying` | The last attempt ended without the setting shown; Fleet tries again. The message says why. | New |
+| `False` | `WaitingForOtherWork` | An install, wipe or session comes first. | |
+| `Unknown` | `WaitingForPowerReading` | No current reading. | Also for a stale reading |
+| `Unknown` | `ServerNotResponding` | No current reading because the server does not answer. | |
+| `False` | `WaitingForProvider` | The provider must fix the server's setup; Fleet tries again. | Retried |
+| `False` | `NotSupported` | Fleet cannot make this change on the server. | |
+| `False` | `Refused` | The request was refused; Fleet tries again. | Retried |
+| `False` | `Failed` | A restart ended without restarting the server. | Restart only |
+| `Unknown` | `ResultUnknown` | A restart ended and nothing proves what it did. | Restart only |
+
+`PowerChangedSince` is removed: a change after a fulfilled request is applied
+again and reads `InProgress` or `Retrying`.
+
+The projector records best-effort Events on the Machine with fixed text. Each
+name derives from the Machine, the setting's generation and the reading time,
+so a restarted projector records none twice, and no Event holds back a status
+write. `PowerApplied` follows a current reading that shows the setting after
+Fleet acted. `PowerPending` is a warning once per `pendingSince` when it passes
+10 minutes. `PowerReapplied` follows an operation that returns the server to
+its setting after a change Fleet did not ask for. [Machine
+activity](../machine-activity/README.md) decides which become History lines.
+
+##### Drives
+
+Proposed. `status.storage` is the one drive summary. The cloud portal, the
+install dialog and the command line read it. It replaces
+`status.allocatedHardware.hardware.disks`, which the Machine stops carrying;
+MachineCapacity keeps its disk list. The Machine status reconciler is its only
+writer. Drive health for each drive is tracked in
+[datum-cloud/fleet#1047](https://github.com/datum-cloud/fleet/issues/1047).
+
+- `status.storage` exists only when the Machine's allocation pins a drive
+  manifest, and lists every manifest drive and no other. A drive added after
+  allocation is not on the Machine. An allocation-only Machine pins no manifest
+  and has no drive list in this slice.
+- Each drive's `name` is the manifest name, `disk-0`, `disk-1` and so on,
+  stable for the Machine's life and naming nothing physical. Portals do not
+  show it. `type` is `NVMe` when the protocol is NVMe, and otherwise `SSD` or
+  `HDD` from the media.
+- No field holds a serial number, model, firmware, server location label or
+  the server's own text.
+
+The allocation's pinned drive manifest is the one table that joins the two
+sides. The reconciler uses the manifest's serial numbers internally to join a
+Machine drive to the Device's discovered drive for its bay and health, and the
+manifest name to join it to the release wipe's progress.
+
+**Bays.** `bay` is the drive's reported Redfish location ordinal, set only when
+every drive reports type `Bay` or `Slot` and no two share an ordinal. Two
+backplanes that each count from zero give no bays. Drives are ordered by bay
+when set. Otherwise the boot disk comes first, then manifest order, and the
+portal labels them "Drive 1", "Drive 2" by position. Bays show for a server
+model only once they are checked on that model.
+
+**The boot disk.** At most one drive has `boot: true`. The reconciler resolves
+the allocation's one install target. A target by serial resolves to the manifest
+drive with that serial; the allocator checked at allocation that exactly one
+covered drive has it. A plain name resolves to the manifest drive of that name.
+No target, or no single match, marks no drive. Size and order never choose it.
+Other drives carry no label, because Fleet cannot see what the OS does with
+them.
+
+An install writes the target disk and the server's firmware boot entries, and
+erases no other drive; this backs the install dialog's "Other drives are left as
+they are". The site refuses an install that names other disks before it sends
+anything, and the installer finds the target by serial and writes nothing when
+the target shares a mirror or volume with another disk. An Installation names
+no disk; the allocation pins the target. The customer's OS may format other
+drives after first boot, and a release erases every manifest drive.
+
+**Health.** Only a `Warning` or `Failing` reading reaches the Machine. The API
+has no healthy value: no entry means OK or unknown. `healthReadAt` is the last
+complete drive read that reported health for at least one drive, so a reader
+can tell "no drive reported a problem" from "not read yet". Health is read on
+BMC discovery's existing per-Device schedule, once an hour by default and never
+more than once a minute per BMC, in the GETs discovery already makes for each
+drive. The pre-handout health check does not change.
+
+![Discovery reads drive health from the BMC on its hourly schedule and records it on the Device; the manager joins it to the manifest by serial and writes only failing or degraded drives to the Machine by manifest name](diagrams/drive-health-read.svg)
+
+| Reason | `state` | Message | Set when |
+| --- | --- | --- | --- |
+| `Failed` | `Failing` | The server reports this drive as failed. | The drive's health is `Critical`. |
+| `FailurePredicted` | `Warning` | The server predicts this drive will fail soon. | The drive reports a predicted failure and its health is not `Critical`. |
+| `Degraded` | `Warning` | The server reports a problem with this drive. | The drive's health is `Warning` and no failure is predicted. |
+| `NotListed` | `Failing` | The server no longer lists this drive. | A complete read lists no present drive with the manifest drive's serial. |
+
+An entry clears only on a later read that reports `OK` for that drive. An
+omitted health, a failed read or no read keeps the last entry with its old
+`readAt`, and a partial read clears nothing. An entry is stale when `readAt` is
+more than three discovery intervals old; the portal mutes it and still shows it.
+Health is a reading, not a condition: it changes no phase, no `Ready` condition
+and no permitted action. Discovery records a warning Event on the Device when a
+drive turns failing or degraded and a normal one when it returns to `OK`. Customer
+Activity for a failing drive belongs to [Machine
+activity](../machine-activity/README.md).
+
+During a release each drive also gains `erase`, as [erase
+progress](#erase-progress-during-release) describes.
+
 #### Installation
 
 Consumers change an OS by creating a new Installation against the same Machine.
@@ -768,10 +1143,20 @@ spec:
 
 # The projector reports the retained installation outcome, not guest health.
 status:
+  phase: Ready
   sourceMode: ManagedImage
   completionMode: VerifiedImage
   assurance: QualifiedImage
   completedAt: "2026-10-27T12:00:00Z"
+  # Proposed. How the install ended, in customer words. Written once, in the
+  # write that holds the result and the login; see how an Installation ended.
+  outcome:
+    result: Installed
+    stoppedAt: FirstBoot
+    diskEffect: Written
+    diskProof: InstallerWritten
+    retry: {safety: Safe}
+    next: None
   conditions:
     - {type: Accepted, status: "True"}
     - {type: Executing, status: "False"}
@@ -824,16 +1209,20 @@ operation; another request with a stale, foreign, or consumed predecessor report
 Retained records decide admission even when public status lags.
 
 Disruptive work makes the Machine unready while preserving its allocation. Active
-or uncertain work withholds a usable predecessor. Verified success atomically
+work withholds a usable predecessor. Verified success atomically
 records the current installation and initial-gate completion when applicable.
 The completed Installation retains its historical result; only the Machine reports
 the current Installation. An Installation grants
 Fleet no continuing authority over a standalone OS.
 
-After a failure or cancellation, Fleet can admit another successor only after
-fencing the operation and verifying that no effects occurred and the prior state
-is intact. Partial or uncertain effects require recovery of the retained operation
-or release, and an unknown incarnation has no current Installation reference.
+After a failure or cancellation, Fleet admits another successor only after
+fencing the operation. When the evidence proves the disk unchanged, the prior
+state is intact: the Machine keeps its current Installation and OS, and a
+successor names the same predecessor. Proposed: when an attempt may have
+changed the disk, the Machine's [OS status](#os-status) reads `Unknown`, and
+`currentInstallationRef` keeps naming the last success. The next install names
+that predecessor and replaces whatever is on the disk; only its success makes
+the OS known again.
 
 When a Machine requires an initial installation, only that retained request can run
 until the gate succeeds. An allocation-only Machine has no initial installation
@@ -842,6 +1231,233 @@ gate. Later installations leave this choice unchanged.
 Deleting an unfinished request asks Fleet to cancel at a safe boundary. Deleting
 a completed request leaves the OS, allocation, and initial gate intact. Provider
 records preserve identities and revision history through deletion and name reuse.
+
+##### How an Installation ended
+
+Proposed. Today unrelated install failures share one reason and message, the
+disk reads unchanged only when the install was never sent, was withdrawn, or the
+installer failed before writing, and the command line and cloud portal each keep
+their own list of reasons and advice. This design gives an ended Installation one
+`outcome` block in customer words and removes `status.disk`, with its `Installed`
+value. The cloud portal and `datumctl metal` show the outcome as written and
+delete their own lists. The [device operations
+enhancement](../device-operations/README.md) defines the operation's outcome
+that this one is mapped from, with its causes, sides, disk proofs and technical
+reasons.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: web-1-7c2e91d4
+  namespace: project-a
+status:
+  phase: Failed
+  completedAt: "2026-12-20T10:14:00Z"
+  # The Installation controller writes the outcome in the one write that holds
+  # the result and the login. Nothing changes it after.
+  outcome:
+    result: Failed
+    # A customer step, mapped from the operation's last step.
+    stoppedAt: StartingInstaller
+    cause:
+      reason: InstallerNotStarted
+      # NeedsYou for a customer cause, ProviderSide for every other side.
+      side: ProviderSide
+      message: The server didn't start the installer.
+    diskEffect: Unchanged
+    diskProof: InstallerConfigNeverTaken
+    retry:
+      safety: Safe
+    next: TryAgain
+  conditions:
+    # An ended Installation's conditions carry the cause, so no provider
+    # reason reaches the customer.
+    - {type: Accepted, status: "True", reason: InstallerNotStarted, message: "The server didn't start the installer."}
+    - {type: Ready, status: "False", reason: InstallerNotStarted, message: "The server didn't start the installer."}
+```
+
+- `result` is `Installed`, `Failed`, `NotAccepted`, `NotConfirmed`,
+  `Interrupted` or `Cancelled`, mapped as the table below says.
+- `stoppedAt` is `WaitingForSite`, `PreparingServer`, `StartingInstaller`,
+  `WritingDisk` or `FirstBoot`, the customer steps the [operation progress
+  enhancement](../operation-progress/README.md) maps from the operation's steps.
+  It is unset on `NotAccepted` and `Cancelled`. It chooses the words; it never
+  proves the disk effect.
+- `cause.reason` is one cause from the table below, unset on `Installed`.
+  `cause.side` is `NeedsYou` for a cause on the customer's side and
+  `ProviderSide` for every other side, and is unset when the side needs no
+  explaining, such as a customer who cancelled their own waiting install.
+  `cause.message` holds the cause's customer words.
+- `diskEffect` is `NothingSent`, `Unchanged`, `MayHaveChanged` or `Written`;
+  `Installed` reads `Written`. `diskProof` is copied from the operation.
+- `retry.safety` is `Safe` to offer Try again, and `AfterFix` or `Unsafe`
+  otherwise, with `retry.reason` saying why in customer words.
+- `next` is `TryAgain`, `Reinstall`, `ChooseImage`, `FixKeys`,
+  `InstallWithoutKeys`, `ReplaceWorkload`, `NewMachine`, `ContactSupport` or
+  `None`.
+- On an ended Installation, `Ready` and `Accepted` take `cause.reason` as their
+  reason and `cause.message` as their message. While it waits or runs, the
+  conditions keep the waiting and step reasons the operation progress
+  enhancement defines.
+- The same write sets `completedAt` on every final result, a refusal included,
+  so the [OS status](#os-status) can order a refused attempt against the
+  current install.
+- An Installation has no technical reason of its own. Staff open the operation.
+
+| Operation result | Installation `result` | Customer label |
+| --- | --- | --- |
+| `Succeeded` | `Installed` | Installed |
+| `Failed` | `Failed` | Install failed |
+| `Refused` | `NotAccepted` | Install not accepted |
+| `Unknown` | `NotConfirmed` | Install not confirmed |
+| `Interrupted` | `Interrupted` | Install interrupted |
+| `Stopped` | `Interrupted`, or `Cancelled` when the requester asked for the stop | Install interrupted, or Install cancelled |
+| `Cancelled` | `Cancelled` | Install cancelled |
+
+The Installation controller also ends an Installation itself, before any
+operation exists: a withdrawn image, invalid keys, a Machine that is gone, an
+expected predecessor that does not match, a workload not acknowledged, or an
+allocation that installs nothing. Those read `NotAccepted` with `NothingSent`.
+`NotAccepted` always means nothing was sent for this request. Where that cannot
+be shown, the result is `NotConfirmed` with `MayHaveChanged`: an Installation
+whose operation existed and is gone reads cause `Unknown`, and one refused as
+`NameTaken` that found an operation under its name it did not make reads cause
+`NameTaken`. A customer cannot cancel an Installation yet; Install cancelled
+comes from a stop or a withdrawal today.
+
+Disk unchanged is a promise. Only evidence of the run that the custody
+coordinator accepted proves it; the step reached and progress reports never do.
+When Fleet cannot tell, the disk reads May have changed and Try again gives way
+to Reinstall.
+
+| `diskEffect` | Customer words | When |
+| --- | --- | --- |
+| `NothingSent` | Nothing sent | Never admitted, or withdrawn before delivery. |
+| `Unchanged` | Disk unchanged | Delivered, and the evidence proves no installer wrote. |
+| `Written` | Disk written | The installer reported the disk written. |
+| `MayHaveChanged` | May have changed | Everything else. |
+
+Each cause has customer words, a side, a retry rule and a next request. Customer
+words name no site, server, BMC or controller. A cause marked `Safe` reads
+`Unsafe` with `Reinstall`, and a reason that says the disk may have changed,
+when the disk effect is `MayHaveChanged` or `Written`.
+
+| Cause | Side | Customer words | `retry.safety` | `next` |
+| --- | --- | --- | --- | --- |
+| `ImageUnavailable` | `NeedsYou` | This image isn't available any more. | `AfterFix` | `ChooseImage` |
+| `ImageIncompatible` | `NeedsYou` | This image can't start on this server. | `AfterFix` | `ChooseImage` |
+| `ImageTooLarge` | `NeedsYou` | This image is too large for this server's disk. | `AfterFix` | `ChooseImage` |
+| `NotEnoughMemory` | `NeedsYou` | This server doesn't have enough memory to install this image. | `AfterFix` | `ChooseImage` |
+| `ImageDefective` | `ProviderSide` | This image couldn't be installed. | `AfterFix` | `ChooseImage` |
+| `KeysInvalid` | `NeedsYou` | One of the SSH keys can't be used. | `AfterFix` | `FixKeys` |
+| `KeysNotSupported` | `ProviderSide` | SSH keys can't be delivered to this server yet. | `AfterFix` | `InstallWithoutKeys` |
+| `KeysNotApplied` | `ProviderSide` | The SSH keys couldn't be written or checked. | `Safe` | `TryAgain` |
+| `MachineGone` | `NeedsYou` | The machine this install was for no longer exists. | `Unsafe` | `NewMachine` |
+| `ServerTakenBack` | `ProviderSide` | Datum took the server back before the install started. | `Unsafe` | `NewMachine` |
+| `OvertakenByInstall` | `NeedsYou` | Another install on this machine came first. | `AfterFix` | `Reinstall` |
+| `NameTaken` | `NeedsYou` | Another install already uses this name. | `AfterFix` | `TryAgain` under a new name |
+| `WorkloadNotAcknowledged` | `NeedsYou` | This server runs a workload, and the request didn't say to replace it. | `AfterFix` | `ReplaceWorkload` |
+| `ServerNotSetUp`, `BootNetworkNotReady`, `BMCNotTrusted` | `ProviderSide` | This server isn't set up for installs right now. | `AfterFix` | `ContactSupport` |
+| `WrongServer` | `ProviderSide` | Datum couldn't confirm this is the right server. | `AfterFix` | `ContactSupport` |
+| `DiskNotReady` | `ProviderSide` | The server's disk wasn't ready for an install. | `AfterFix` | `ContactSupport` |
+| `FirmwareNotReady` | `ProviderSide` | The server's firmware isn't set up for this install. | `AfterFix` | `ContactSupport` |
+| `ServerBusy` | `ProviderSide` | Other work on the server was still running. | `Safe` | `TryAgain` |
+| `SiteUnavailable` | `ProviderSide` | The server's site wasn't ready. | `Safe` | `TryAgain` |
+| `NotStartedInTime` | `ProviderSide` | The install didn't start in time. | `Safe` | `TryAgain` |
+| `ServerUnreachable` | `ProviderSide` | Datum couldn't reach the server. | `Safe` | `TryAgain` |
+| `DownloadFailed` | `ProviderSide` | The server couldn't download the image. | `Safe` | `TryAgain` |
+| `InstallerNotStarted` | `ProviderSide` | The server didn't start the installer. | `Safe` | `TryAgain` |
+| `ConnectionLost` | `ProviderSide` | The server lost its connection during the install. | `Safe` | `TryAgain` |
+| `ServerPoweredOff` | `ProviderSide` | The server turned off before the install finished. | `Safe` | `TryAgain` |
+| `DiskWriteFailed` | `ProviderSide` | Writing the disk failed. | `Unsafe` | `Reinstall` |
+| `FirstBootNotConfirmed` | `ProviderSide` | The installed system didn't report from its first boot. | `Safe` | `TryAgain` |
+| `TimedOut` | `ProviderSide` | The install didn't finish in the time allowed. | `Safe` | `TryAgain` |
+| `Interrupted` | `ProviderSide` | The install was interrupted on Datum's side. | `Safe` | `TryAgain` |
+| `Stopped` | `NeedsYou` when the customer asked, otherwise `ProviderSide` | The install was stopped. | `Safe` | `TryAgain` |
+| `Unknown` | `ProviderSide` | The install didn't complete. | `Safe` | `TryAgain` |
+
+`TryAgain` is a new Installation with the same image, keys and expected
+predecessor. `Reinstall` is a new Installation whose expected predecessor is
+whatever the Machine runs when the request is made. `next` names the kind of
+request; clients fill in the Machine's current state when they build it. `None`
+follows success.
+
+The answer is fixed when the Installation ends and says what would help at that
+moment. A new request is checked again when it is made, and that check wins: an
+image withdrawn after a failure refuses the retry then. Clients offer Try again
+only on the Machine's latest attempt.
+
+![The cloud portal and datumctl read one outcome from the Installation and offer a retry only when it is safe; a new request is checked again when it is made](diagrams/retry-answer.svg)
+
+The cloud portal shows the label from `result`, `cause.message`, the side, the
+disk words, the step in `stoppedAt` marked red, and Try again only when
+`retry.safety` is `Safe`. A disabled Try again carries `retry.reason` in its
+tooltip. Install not confirmed and Install interrupted are grey. The portal keeps
+words only for the six result labels and the four disk effects. `datumctl metal`
+prints the same label, cause, side, disk and next request, and keeps only the
+work of building a command; the [OS installation CLI
+design](../metal-cli-os-installation/README.md) describes its output. An
+Installation without an outcome shows its `Ready` condition and suggests no
+request.
+
+The Installation controller is the only writer of the outcome, `Ready` and
+`Accepted`, from the operation's outcome or its own refusal. After that write only
+the login check runs, so the outcome does not change, and a restarted controller
+writes nothing new. The manager writes an outcome once on each Installation that
+ended before this change, from its operation where it still exists. Where the
+operation is gone, a `Ready` Installation reads `Installed` and `Written`, and a
+`Failed` one reads `NotConfirmed`, cause `Unknown`, `MayHaveChanged` and
+`Reinstall`. It never reads the removed `status.disk`. [Machine
+activity](../machine-activity/README.md) reads `result` for the History suffix;
+this design records no customer-facing Event of its own.
+
+##### Replaced installations
+
+Proposed. Today nothing marks a replaced install, so a Machine shows two Ready
+installs after a reinstall. Once a later install succeeds, the Installation
+controller moves the one it replaced to the final phase `Replaced`:
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: web-1-os-1
+  namespace: default
+status:
+  phase: Replaced
+  completedAt: "2026-12-02T09:14:05Z"
+  # The install that replaced this one, and its completedAt.
+  replacedBy: {name: web-1-os-2}
+  replacedAt: "2026-12-24T14:43:10Z"
+  conditions:
+    - {type: Ready, status: "False", reason: Replaced, message: "A later installation replaced this one."}
+```
+
+The controller marks an Installation `Replaced` when it is `Ready` and its
+operation is no longer custody's current installation for the allocation,
+because a later-fenced one succeeded. Admission uses the same record, so the two
+cannot disagree. It marks on success, never at the start: until the new install
+writes the disk the old OS is intact, and a reinstall that fails with the disk
+unchanged leaves it running. The same write removes `login`, because the OS it
+logged in to is gone. `completedAt`, `outcome` and `resolvedImage` never change.
+A `Replaced` Installation is never a valid predecessor.
+
+![A reinstall: the Machine shows the old OS while the new install waits and writes, and the old Installation reads Replaced only after the new one succeeds](diagrams/reinstall-replaced.svg)
+
+| Reinstall result | Machine OS status | Old Installation |
+| --- | --- | --- |
+| Succeeded | `Installed`, new image in `current` | `Replaced` |
+| Failed, disk unchanged | `Installed`, old image, `lastFailure` set | `Ready` |
+| Failed, disk may have changed | `Unknown`, `lastFailure` set | `Ready` until a later success |
+
+Every provider event wakes each of the consumer's Installations, so the old one
+is reconciled when the new operation succeeds. The pass that rechecks a final
+Installation's login also checks for replacement. If several succeeded installs
+are unmarked, such as after an outage, each is marked against the one current
+install, and `replacedBy` names that one. The controller names the new current
+install, then reports it Ready; the replaced one is marked on a later pass. It
+logs each `Replaced` mark with both Installations.
 
 #### Status contract
 
@@ -889,7 +1505,8 @@ Each resource defines its conditions:
 - **Machine:** `PowerRequestFulfilled` reports whether the latest `powerState` or
   `restartRequest` was carried out, and why it waits, was refused or failed. It
   is absent when the Machine asks for nothing (see
-  [the reasons](../../development/device-custody.md#why-a-power-request-waits)).
+  [the reasons](../../development/device-custody.md#why-a-power-request-waits)
+  today, and the proposed [reasons](#power-readings-and-settings)).
 - **Machine:** `Accepted` requires retained identity and validated inputs;
   `Bound` requires a committed allocation. `Ready` requires network and power
   handoff, plus verified installation when required. An allocation-only Machine
@@ -901,17 +1518,25 @@ Each resource defines its conditions:
   and platform handoff, not guest health. Managed consumers require QualifiedImage
   even when a delegated Installation is Ready. Verified
   failure or cancellation yields `Ready=False`; an uncertain outcome yields
-  `Unknown`.
+  `Unknown`. Proposed: an ended Installation's `Ready` and `Accepted` carry its
+  [cause](#how-an-installation-ended) as reason and message, and a
+  [`Replaced`](#replaced-installations) one reports `Ready=False` with reason
+  `Replaced`.
 
 Status omits unresolved results: a Machine has no requested-hardware snapshot
 before profile resolution, no placement or allocated-hardware snapshot before
 allocation, no accepted profile before admission, and no current Installation
 before verified success. The Machine omits `currentInstallationRef` before its
-first successful installation or while work or recovery makes the current result
-unknown.
+first successful installation. Proposed: while an attempt makes the OS unknown,
+`currentInstallationRef` keeps naming the last success and
+`status.operatingSystem.state` reads `Unknown`. The OS status is absent while
+the Machine holds no server, and the drive summary is absent without a pinned
+drive manifest.
 
-Power intent cannot establish observed power state. Missing or stale power
-evidence yields `Unknown` and blocks readiness when required. Network status
+Power intent cannot establish observed power state. Missing power evidence
+yields `Unknown` and blocks readiness when required. Proposed: a stale reading
+keeps its value and `observedAt` instead of turning `Unknown`, and every
+decision, readiness included, treats it as no reading. Network status
 appears after the resolver evaluates the allocation; unassigned addresses remain
 absent. Stale required network evidence yields `NetworkReady=Unknown` unless a
 known block establishes `False`. Retained addresses do not prove current
@@ -920,7 +1545,20 @@ assignment. An empty interface list yields `NetworkReady=True` with
 
 Allocation and completed installation results remain durable while runtime
 health, power, and Machine readiness change. Later work cannot rewrite a completed
-Installation's result.
+Installation's result. Proposed: a later install that succeeds moves it to
+`Replaced`. Its result fields stay; only the phase and `Ready` say the OS is no
+longer on the disk.
+
+Each proposed status field has one writer. Every other Machine status writer
+carries these fields forward unchanged, as it does `power` today.
+
+| Field | Only writer |
+| --- | --- |
+| Machine `status.operatingSystem` | The OS projector |
+| Machine `status.currentInstallationRef` | The Installation controller, unchanged |
+| Machine `status.power`, `PowerRequestFulfilled` | The power projector, guarded by the Machine power webhook |
+| Machine `status.storage`, `status.release.erase` | The Machine status reconciler |
+| Installation `status`, including `outcome` and `Replaced` | The Installation controller |
 
 The projector publishes `DependenciesPending`, `AuthorizationUnavailable`,
 `SourceUnavailable`, `ProfileUnsupported`, `ProviderUnavailable`, `QuotaPending`,
@@ -1255,6 +1893,65 @@ control plane, while [suspension admission][milo-suspension] permits deletes and
 updates to terminating objects. Fleet must participate in purge and enforce
 these effect rules even when its service principal bypasses ordinary admission.
 
+#### Erase progress during release
+
+Proposed. Today a releasing Machine shows only Releasing. While a release erases
+the server, the Machine's [OS status](#os-status) reads `Erasing`, the Machine
+gains `status.release.erase.step`, and each [drive](#drives) gains `erase`:
+
+```yaml
+status:
+  release:
+    erase:
+      # Preparing | StartingEraser | Erasing | Verifying. Removed when the erase ends.
+      step: Erasing
+  storage:
+    drives:
+      - name: disk-3
+        erase:
+          # Pending | Erasing | Erased | Failed
+          state: Erasing
+          # Whole percent erased. Unset while the drive verifies or reports none.
+          percent: 42
+          startedAt: "2026-12-28T15:02:11Z"
+          # Set once the drive reads Erased.
+          erasedAt: null
+```
+
+The portal shows each drive as "Waiting", "Erasing · 1h 12m so far" with its
+percentage, "Erased in 2h 3m", or "Erase failed". Both fields are shared with
+the staff portal design and must stay identical there. The Machine status
+reconciler copies them from the release wipe's per-drive progress, which the
+[operation progress enhancement](../operation-progress/README.md) defines, by
+the manifest name and only for the fence custody names. No serial number
+crosses to the Machine.
+
+![Per-drive erase progress travels from the installer through the site, the federation hub and the custody coordinator to the Machine, keyed by drive name](diagrams/erase-progress.svg)
+
+| Wipe drive state | Machine `erase.state` |
+| --- | --- |
+| `Waiting` | `Pending` |
+| `Erasing`, `Verifying` | `Erasing` |
+| `Complete` | `Erased` |
+
+| `status.release.erase.step` | Customer step | Wipe steps |
+| --- | --- | --- |
+| `Preparing` | Preparing the server | `Resuming`, `PoweringOff`, `ArmingBoot`, `PoweringOn` |
+| `StartingEraser` | Starting the eraser | `AwaitingInstaller`, `InstallerRunning` |
+| `Erasing` | Erasing disks | `BMCErasing`, `Erasing` |
+| `Verifying` | Verifying | `Verifying`, `CheckingEvidence` |
+
+A resumed step stays in its customer step, and `Undoing` shows as stopping under
+the failed step. Per-drive state is progress, never proof. Only the wipe's
+checked result proves erasure and closes the cleaning gate, so the release reads
+"Disks erased", and the Activity entry appears, only then, not when the last
+drive reports done. `Failed` is set only on the drive whose own erase the wipe's
+result names as failed, and keeps its entry after the failed erase. On a failed
+wipe every other drive's `erase` is removed; on a cancelled wipe every drive's
+is. A new fence clears the drive entries, and the Machine shows `Pending` until
+that fence's first report. A new site process loses its entries with its report,
+so the Machine keeps the last copied entries until the new process reports.
+
 #### Provider-project retirement
 
 Establish the guard before the provider holds preparation, quota, allocations,
@@ -1311,13 +2008,69 @@ record these decisions in the repository:
 Packaging and internal encoding remain open. The contracts must also support a
 future managed-node consumer.
 
+These questions about the proposed OS status, outcome, power and drive fields
+were decided on 2026-12-28:
+
+- **Words in the API or in the clients:** The API could write only cause codes
+  and let each client hold the words, which brings back a list per client.
+  Decided: the API writes the customer sentences and clients show them as
+  written. Translation can key on the cause code later.
+- **Whether the retry answer follows later changes:** The controller could watch
+  images and rewrite `retry`, but the outcome would then change after the end.
+  Decided: fix the answer at the end, let a new request's own check
+  refuse a retry that no longer fits, and offer Try again only on the Machine's
+  latest attempt.
+- **Several waiting installs:** Only the oldest is `attempt`. A second is refused
+  once the first runs, and then shows through `lastFailure`. Decided: keep
+  one `attempt` and add no count.
+- **An old install whose OS may be gone:** After a reinstall ends with the disk
+  possibly changed, the old Installation stays `Ready`. Decided: leave it
+  `Ready`; the Machine carries the uncertainty, and a later success marks it
+  `Replaced`.
+- **The last proven OS while unknown:** `current` is dropped in `Unknown`, though
+  some customers may want "was Debian 12". Decided: drop it, because
+  showing it invites the belief that it still runs.
+- **Undoing a shutdown from inside the OS:** With the setting `On`, a shutdown on
+  the server is undone within about 5 minutes. Decided: yes. One meaning
+  of the setting is easier to explain than an exception, the portal tells
+  customers to set Off to keep a server off, and `PowerReapplied` makes the change
+  visible.
+- **A forced restart:** A graceful restart of a hung OS fails, and the command
+  line's one-shot power cycle goes. Decided: add a forced choice to the
+  restart request later; until then customers use a raw Redfish session.
+- **Power reads for free servers:** Staff would see fresher power.
+  Decided: not now; the hourly pass suffices and keeps the write rate
+  bound to held servers.
+- **Clearing the power setting from the portal:** Decided: no portal
+  control. Customers who manage power with their own Redfish tools clear it
+  through the API.
+- **Bay numbering:** Redfish ordinals usually count from zero, and chassis labels
+  differ by vendor. Decided: show the ordinal as reported, and confirm it
+  against the chassis label on each server model in the lab before the portal
+  shows bays for that model. Until then, label by position.
+- **The enrolled-disk install path:** The configured target name and the site's
+  one enrolled disk agree by name only. Decided: mark the boot disk only
+  for a target by serial until the enrolled-disk path is checked the same way.
+- **Drives on allocation-only Machines:** They pin no manifest, so they get no
+  summary. Decided: show no drive rows in this slice, and decide later
+  whether to pin a drive list without cleaning rules.
+- **The boot override:** The command line's `power status` stops opening a
+  BMC session, so it no longer reads the boot override. Decided: the Machine
+  reports the server's boot override in its status, read with the power
+  reading, so the portal and the command line show the same value.
+- **Drive health interval while in use:** One hour may be slow for a drive about
+  to fail. Decided: keep the one-hour default, show `readAt`, and revisit
+  with Redfish event subscriptions. Leave wear out until a threshold is agreed;
+  a worn drive the BMC marks `Warning` already shows.
+
 ### Acceptance tests
 
 Run the [acceptance inventory](acceptance-tests.md) through real Milo tenancy,
 IAM, entitlement, and quota integrations with a persistent simulator. It covers
 competing consumers, restart and response loss, delayed workers, revocation,
-network handoff, and cleanup before reuse. These tests are required and have not
-been implemented.
+network handoff, and cleanup before reuse. It also covers the proposed OS
+status, Installation outcome, power readings and settings, and drive summary.
+These tests are required and have not been implemented.
 
 The [source review](source-review.md) records pinned integration evidence and
 provider comparisons; it does not establish deployed versions or qualified Fleet
@@ -1340,6 +2093,10 @@ release without Milo downtime or machine reprovisioning.
 
 No. MachineCapacity resources default to `Disabled`, and a Machine without `powerState` leaves its power unmanaged.
 Creating or importing records cannot trigger provisioning.
+
+The proposed power design does change one behavior: a Machine whose
+`powerState` is set has it applied again after drift and after a failed
+attempt, and a setting of `Off` powers the server off after an install.
 
 #### Can operators disable the feature after enabling it?
 
@@ -1379,7 +2136,13 @@ behavior.
 
 #### Does rollout deprecate or remove any features, APIs, fields, or flags?
 
-No. This enhancement introduces a new service contract.
+The service contract is new. The proposed status additions remove
+`Installation.status.disk` and its `Installed` value, the Machine's
+`status.allocatedHardware.hardware.disks`, and the `PowerChangedSince` reason,
+with nothing kept for compatibility. The command line's and the cloud portal's
+own OS, retry and reason rules are deleted with them, so clients roll out with
+the manager. A Machine status writer that does not carry the new fields forward
+would erase them, so the CRDs and the manager roll out together.
 
 ### Monitoring requirements
 
@@ -1392,6 +2155,10 @@ deletion.
 #### How can a consumer tell whether the feature works for its instance?
 
 Read Machine and Installation status using the [status contract](#status-contract).
+Proposed: `status.operatingSystem` says what the disk holds, `status.power`
+carries its reading time, `status.storage.healthReadAt` shows when drives were
+last read, and an ended Installation's `status.outcome` says what happened and
+what to do next.
 
 #### What service-level objectives are reasonable?
 
@@ -1487,6 +2254,19 @@ boundaries](#dependencies) also govern effects.
   unavailable.
 - **Restore conflicts:** Reconcile executor fencing tokens before resuming
   effects.
+- **OS status stuck after an install ended:** Check whether
+  `currentInstallationRef` and custody's current install agree; the OS projector
+  waits for them to. An `Unknown` OS clears only through a successful install;
+  check the `outcome.diskEffect` of each attempt after the current install.
+- **An Installation without an outcome:** The one-time outcome write for older
+  Installations has not run, or its operation is gone and it reads
+  `NotConfirmed`.
+- **Stale power on a held server:** Check the Device's BMC fault conditions and
+  discovery's failed power reads. A setting retried for hours with
+  `WaitingForProvider` or `Refused` needs the server's setup fixed.
+- **No bays, boot disk or drive health:** Check each drive's reported location
+  on the Device, that the allocation's install target resolves to one manifest
+  drive, and whether the BMC reports drive health.
 
 Audit logs must retain principals, project identities, allocation/operation names, decisions,
 transitions, and evidence references without secrets. Define log levels and verify
@@ -1539,6 +2319,10 @@ correctness violations.
   published. Assignments name no service. Installation and management
   capability policy is not on the offering yet, and the access check is the
   synthetic service's own decision, not caller-preserving admission.
+- 2026-12-28: Added the proposed Machine OS status, the Installation outcome
+  and `Replaced` phase, power readings with their time and lasting power
+  settings, and the Machine's drive summary with erase progress and drive
+  health.
 
 ## Drawbacks
 
@@ -1547,6 +2331,14 @@ can provision hardware. The admission-ordering requirement also needs changes or
 explicit contracts across several services. Profile publication adds provenance
 and permission checks to discovery. Strict cleanup can leave capacity unavailable
 for an extended period when evidence or management access fails.
+
+The proposed status fields add writers to the Machine, so each writer must carry
+the others' fields forward. The cause table must grow with every new failure
+reason, and a reason left out reads `Unknown` until it is added. Writing customer
+words in the API ties them to a manager release. Frequent power reads add BMC
+traffic and status writes for every held server, and enforcing a power setting
+sometimes undoes a change the customer made on purpose. Bays need checking per
+server model before they show.
 
 ## Alternatives
 
@@ -1565,6 +2357,18 @@ for an extended period when evidence or management access fails.
   control-plane recovery failures; qualify it after the shared contract works.
 - **Add the full inventory, image, and cluster APIs now:** Those APIs do not
   establish the allocation boundary and expand the first implementation.
+- **Keep deriving the OS, retry advice and reasons in each client:** The
+  portal and command line already disagree in edge cases, and every client would
+  need the provider's fence order to be right.
+- **Mark the old install Replaced when a reinstall starts:** A reinstall that
+  fails with the disk unchanged leaves the old OS running, so the mark would be
+  false.
+- **Derive the disk effect from the step reached:** Steps are progress and can be
+  lost on a restart, so they could promise an unchanged disk that was written.
+- **Mark a stale power reading Unknown:** It hides a value the customer can
+  still use, such as "Off · read 3h ago".
+- **Report an OK drive health:** A server that omits health would read as
+  healthy.
 - **Treat publication as project-wide source-use delegation:** Milo has no
   Project IAM subject. A future delegated principal needs a protected Project
   UID mapping and revocation contract.

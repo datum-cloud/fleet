@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="875" viewBox="0 0 1440 875" role="img" aria-labelledby="title description">
+<title id="title">How an install step reaches the Installation</title><desc id="description">The installer posts to the site, the site writes its step report and step list on the handoff, the coordinator copies them to the device operation, and the Installation controller copies five customer steps to the Installation that the portal reads.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
+<rect width="1440" height="875" fill="white"/>
+<rect x="15" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="120.0" y="53.0" class="heading" text-anchor="middle">Server and BMC</text>
+<path d="M 120 74 L 120 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="255" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="360.0" y="53.0" class="heading" text-anchor="middle">Site process</text>
+<path d="M 360 74 L 360 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="495" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="600" y="42" class="heading" text-anchor="middle">Federation hub</text>
+<text x="600" y="64" class="detail" text-anchor="middle">Handoff</text>
+<path d="M 600 74 L 600 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="735" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="840" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Custody coordinator</text>
+<text x="840" y="64" class="detail" text-anchor="middle">In the Fleet manager</text>
+<path d="M 840 74 L 840 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="975" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1080" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Project control plane</text>
+<text x="1080" y="64" class="detail" text-anchor="middle">Machine, Installation</text>
+<path d="M 1080 74 L 1080 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="1215" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1320.0" y="53.0" class="heading" text-anchor="middle">Cloud portal</text>
+<path d="M 1320 74 L 1320 775" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="240.0" y="110" class="label" text-anchor="middle">Power on into the installer</text>
+<path d="M 360 122 L 120 122" class="line"/>
+<text x="240.0" y="167" class="label" text-anchor="middle">Fetch files, post started</text>
+<text x="240.0" y="190" class="label" text-anchor="middle">every minute</text>
+<path d="M 120 202 L 360 202" class="line" stroke-dasharray="5 4"/>
+<text x="480.0" y="247" class="label" text-anchor="middle">Write step report</text>
+<text x="480.0" y="270" class="label" text-anchor="middle">and step list</text>
+<path d="M 360 282 L 600 282" class="line"/>
+<text x="720.0" y="327" class="label" text-anchor="middle">Copy handoff status</text>
+<path d="M 600 339 L 840 339" class="line" stroke-dasharray="5 4"/>
+<text x="858.0" y="384" class="label">Copy progress, merge steps</text>
+<text x="858.0" y="407" class="label">into the operation's status</text>
+<path d="M 840.0 419 L 852.0 419 L 852.0 441 L 844.0 441" class="line"/>
+<text x="960.0" y="481" class="label" text-anchor="middle">Installation controller</text>
+<text x="960.0" y="504" class="label" text-anchor="middle">copies the five customer steps</text>
+<path d="M 840 516 L 1080 516" class="line"/>
+<text x="1200.0" y="561" class="label" text-anchor="middle">Read steps and last report</text>
+<path d="M 1080 573 L 1320 573" class="line" stroke-dasharray="5 4"/>
+<text x="480.0" y="618" class="label" text-anchor="middle">Write result with</text>
+<text x="480.0" y="641" class="label" text-anchor="middle">the final step list</text>
+<path d="M 360 653 L 600 653" class="line"/>
+<text x="858.0" y="698" class="label">End the status and keep</text>
+<text x="858.0" y="721" class="label">the record in one write</text>
+<path d="M 840.0 733 L 852.0 733 L 852.0 755 L 844.0 755" class="line"/>
+<rect x="28" y="800" width="1384" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="720.0" y="832.0" class="label" text-anchor="middle">Progress is status, never proof. Only the checked result ends an install.</text>
+</svg>
