@@ -77,6 +77,35 @@ proposal's API names are provisional. Each piece below is marked
   publisher roles write images, only the publisher writes records, and only
   the publisher and the Fleet provider read records.
 
+## Image labels
+
+**Implemented and verified** against a real API server.
+
+- **On the definition.** `spec.definition.displayName` is the plain-text label
+  customers see, 1 to 63 characters with no control, format, line or
+  paragraph characters, and no space of any kind at either end.
+  `spec.definition.buildDate` is the day the provider built the release, as
+  `YYYY-MM-DD`. Both are part of the immutable definition.
+- **Required on new definitions only.** The schema keeps both optional, and a
+  CEL rule on `spec` with `optionalOldSelf` refuses a create whose definition
+  lacks either. A definition stored before the rule can still be withdrawn and
+  restored, but never gains a label: the provider publishes a new release.
+  There is no backfill, and no label is built from family and version.
+- **On the consumer copy.** Publication copies the whole definition to the
+  copy's `status.resolved`, so the label is there too.
+- **On the Installation.** When the allocator creates a DeviceInstallation it
+  records the admitted definition's label and build date as the
+  `fleet.datumapis.com/image-display-name` and
+  `fleet.datumapis.com/image-build-date` annotations, as it records the login
+  user. They are not operation inputs: the site does not read them and they are
+  not compared when the operation exists. Every status write of the
+  Installation's `status.resolvedImage` takes `displayName` and `buildDate`
+  from there, so they outlive the image. A recorded value the Installation's
+  schema would refuse is left out. An operation created before this, or for an
+  image without a label, gives neither, and the portals show the image's name.
+- **Rollout.** Apply the CRD before anything creates new definitions. After it,
+  a script or fixture that creates a definition without both fields is refused.
+
 ## What an HTTPS install image names
 
 A provider definition that a physical site can install sets

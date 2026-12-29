@@ -257,7 +257,7 @@ func (i *installer) publishHTTPSImage(name string) {
 	i.t.Helper()
 	i.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
 		Availability: fleetv1.ImageAvailable,
-		Definition: &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
+		Definition: &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
 			HTTPSInstall: &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}},
 	}})
 	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", name); err != nil {

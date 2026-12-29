@@ -82,7 +82,7 @@ func (f *fixture) with(consumer tenancy.Consumer) tenancy.Consumer {
 
 func (f *fixture) define(name, digest, availability string) *fleetv1.MachineImage {
 	image := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: providerNS, Name: name, UID: types.UID("uid-" + name + "-" + digest[len(digest)-4:])}, Spec: fleetv1.MachineImageSpec{
-		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, Digest: digest},
+		Definition:   &fleetv1.ImageDefinition{DisplayName: "Example Linux 1.2", BuildDate: "2026-12-15", Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, Digest: digest},
 		Availability: availability,
 	}}
 	if err := f.provider.Create(f.ctx, image); err != nil {
@@ -148,14 +148,14 @@ func TestResolvePinsThePublishedIncarnationAndDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if image.Name != imageName || image.Definition.Digest != digest {
+	if image.Name != imageName || image.Definition.Digest != digest || image.Definition.DisplayName != "Example Linux 1.2" || image.Definition.BuildDate != "2026-12-15" {
 		t.Fatalf("image = %+v", image)
 	}
 	local := &fleetv1.MachineImage{}
 	if err := f.consumer.Get(f.ctx, client.ObjectKey{Namespace: "default", Name: imageName}, local); err != nil {
 		t.Fatal(err)
 	}
-	if local.Status.Resolved == nil || local.Status.Resolved.Digest != digest {
+	if resolved := local.Status.Resolved; resolved == nil || resolved.Digest != digest || resolved.DisplayName != "Example Linux 1.2" || resolved.BuildDate != "2026-12-15" {
 		t.Fatalf("published status = %+v", local.Status)
 	}
 }
@@ -506,4 +506,26 @@ func TestResolveRefusesAnUnsupportedTenant(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+// TestImageLabelChecksMatchTheSchema covers the label checks the Installation
+// status relies on. They refuse what the CRD refuses.
+func TestImageLabelChecksMatchTheSchema(t *testing.T) {
+	for name, valid := range map[string]bool{
+		"Example Linux 1.2": true, "Exämple Linux": true, "a": true, strings.Repeat("ä", 63): true,
+		"": false, strings.Repeat("a", 64): false, " Example": false, "Example ": false, "Example\u00a0": false,
+		"Example\nLinux": false, "Example\tLinux": false, "Example\u202eLinux": false, "Example\u200bLinux": false, "Example\u2028Linux": false,
+	} {
+		if got := ValidDisplayName(name); got != valid {
+			t.Errorf("ValidDisplayName(%q) = %v, want %v", name, got, valid)
+		}
+	}
+	for date, valid := range map[string]bool{
+		"2026-12-15": true, "2024-02-29": true,
+		"": false, "2026-13-01": false, "2026-02-30": false, "2026-12-15T00:00:00Z": false, "15 Dec 2026": false, "2026-1-5": false,
+	} {
+		if got := ValidBuildDate(date); got != valid {
+			t.Errorf("ValidBuildDate(%q) = %v, want %v", date, got, valid)
+		}
+	}
 }

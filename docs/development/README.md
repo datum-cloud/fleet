@@ -106,7 +106,9 @@ has not run on a physical server.
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
-server's architecture and firmware mode. The manager can install a customer's
+server's architecture and firmware mode. A new definition must carry an
+[image label](machine-images.md#image-labels), which the Installation keeps
+after the image is gone. The manager can install a customer's
 [SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
 the customer portal does not offer keys yet. The CRD takes them only with
 `bootstrapConfigRef.name: ssh-authorized-keys`. The simulator uses the sealed

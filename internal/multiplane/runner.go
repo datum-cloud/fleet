@@ -543,7 +543,7 @@ func (r *Runner) InstallIndex(ctx context.Context, index int) error {
 		return fmt.Errorf("%w: the installation is %s", errPending, phase)
 	}
 	install.Status.Phase = "Ready"
-	install.Status.ResolvedImage = &fleet.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest}
+	install.Status.ResolvedImage = allocation.ResolvedImage(operation)
 	install.Status.Conditions = []metav1.Condition{condition("Ready", metav1.ConditionTrue, install.Generation, "LocalPXEVerifiedViaKarmada")}
 	if err := q.project.API.Status().Update(ctx, install); err != nil {
 		return err
