@@ -257,12 +257,12 @@ status:
     - {type: Accepted, status: "True"}
 ```
 
-`status.resolvedImage` reports the digest Fleet admitted. Its
-`displayName` and `buildDate`, which are implemented, are recorded at admission
-from the provider definition admitted, and every later write carries them
-forward, so they outlive the image. Both are absent for an image released without them, and the
-portals then show the image's name. Status never shows bootstrap data or its
-digest.
+`status.resolvedImage` reports the digest Fleet admitted. Its `displayName`
+and `buildDate`, which are implemented, are recorded at admission from the
+provider definition admitted, and every later write carries them forward, so
+they outlive the image. Both are absent for an image released without them,
+and the portals then show the image's name. Status never shows bootstrap data
+or its digest.
 
 #### DeviceInstallation inputs
 
@@ -509,6 +509,13 @@ Record these before production:
 
 ### Acceptance tests
 
+This test is implemented and passes against a real API server:
+
+- The schema refuses a new definition without `displayName` or `buildDate`,
+  and accepts an availability change on an older definition without them.
+  Both appear in the consumer copy's `status.resolved`, and in the
+  Installation's `resolvedImage` after the image is withdrawn and deleted.
+
 These tests are required and not implemented:
 
 - A customer installs a published image, and the installer verifies exactly
@@ -551,10 +558,6 @@ These tests are required and not implemented:
   rendered copy for an open admission of its own site.
 - After the operation ends, no copy of the payload remains in the provider
   project, the federation layer, the site, or the boot service.
-- Implemented: the schema refuses a new definition without `displayName` or
-  `buildDate`, and accepts an availability change on an older definition
-  without them. Both appear in the consumer copy's `status.resolved`, and in
-  the Installation's `resolvedImage` after the image is withdrawn.
 
 ## Production readiness review questionnaire
 
