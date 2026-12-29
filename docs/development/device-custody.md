@@ -1713,7 +1713,8 @@ records the answer as `outcome` on custody's `lastResult` (or
 write that ends the operation. An operation the coordinator ends without
 custody, because it was refused, cancelled or withdrawn before delivery,
 gets its outcome in the status write that ends it. The CRD refuses any change
-to a recorded `status.outcome`.
+to a recorded `status.outcome`, and the coordinator never rewrites an ended
+status that has one.
 
 - **Which kinds.** A kind's registry entry names an outcome family:
   `Install` for `DeviceInstallation`, `Wipe` for `DeviceWipe` and
@@ -1732,9 +1733,15 @@ to a recorded `status.outcome`.
   a `StepFailed` with an installer status by the installer code tables. An
   unplaced `StepFailed`, as from an older site, reads `Unknown`. Every
   declared reason and every installer code maps to a cause; a test fails
-  when one is added without one.
+  when one is added without one. `InvalidEvidence` reads the proof cause
+  only when the site claimed success; on a failure it keeps the site's cause,
+  or reads `Unknown`.
 - **Disk proofs.** `unsent` on the site result, or evidence whose
-  `window.opened` is false, is proof 1. A closed `window` with its config
+  `window.opened` is false, is proof 1. The site sets `unsent` only when the
+  begun record proved no process began the assignment, and the coordinator
+  ignores it when the evidence says the window opened or an installer ran. A
+  `window` that does not say whether it opened, and evidence the coordinator
+  refused, prove nothing. A closed `window` with its config
   never handed out and no installer status is proof 2, and a `failed`
   installer status with a before-write code is proof 3; both apply only to
   network boot. A `written` installer status gives `Written`. `Stale` always
@@ -1749,12 +1756,17 @@ to a recorded `status.outcome`.
   `Observe` read and forgets it when it sends a reset. The runner puts that
   reading on the result as `finalPower` when the run made it, so a run whose
   last command came after its last read, or whose BMC did not answer, reports
-  none. The coordinator copies it to custody and status. It changes no phase
-  and proves nothing.
+  none. The coordinator copies it to custody and status, and drops a reading
+  the schema would refuse. It changes no phase and proves nothing.
 - **Events.** Each end writes one Event on the operation and one on its
   Device before the status, with the outcome's result as the reason, the
   cause's staff words and the next step: `Normal` for `Succeeded`, `Warning`
   otherwise.
+- **Rollout order.** The CRDs and the manager roll out before the sites. An
+  older CRD prunes `outcome` and `finalPower`, and an older manager refuses
+  the new `installer` and `window` evidence as `InvalidEvidence`. An older
+  site sends none of the new fields, so its results never prove a disk
+  unchanged.
 - **The machine lifecycle.** `custody.CustomerWords` gives an install cause's
   customer sentence. The Installation does not read the outcome yet, and the
   installer failure prefix stays in the message until it does.

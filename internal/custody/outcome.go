@@ -379,6 +379,11 @@ func decideOutcome(end outcomeEnd) (*ops.Outcome, []weaker) {
 	}
 	var notes []weaker
 	installer, window := evidenceProofs(end.family, end.evidence)
+	// Evidence the coordinator refused proves nothing about the disk.
+	rejected := end.reason == ReasonInvalidEvidence
+	if rejected {
+		installer, window = nil, nil
+	}
 	if !end.networkBoot {
 		// Virtual media has no installer status and no fetch window.
 		installer = nil
@@ -401,10 +406,17 @@ func decideOutcome(end outcomeEnd) (*ops.Outcome, []weaker) {
 		return outcome, notes
 	}
 	cause := CauseForReason(end.family, end.reason)
+	// The proof causes read refused evidence for a success the site
+	// claimed. Refused evidence on a failure says only that the report
+	// could not be read, so the site's own cause, if any, places it.
+	failureRejected := rejected && (end.site == nil || end.site.Phase != ops.PhaseSucceeded)
+	if failureRejected {
+		cause = ops.CauseUnknown
+	}
 	if end.reason == ReasonStepFailed && installer != nil && installer.State == httpsboot.InstallerFailed && (end.family == OutcomeInstall || end.family == OutcomeWipe) {
 		cause = CauseForCode(end.family, installer.Code)
 	}
-	if end.site != nil && end.site.Cause != "" && !end.coordinatorReason() {
+	if end.site != nil && end.site.Cause != "" && (!end.coordinatorReason() || failureRejected) {
 		if slices.Contains(end.family.Causes(), end.site.Cause) {
 			cause = end.site.Cause
 		} else {
@@ -442,7 +454,7 @@ func decideOutcome(end outcomeEnd) (*ops.Outcome, []weaker) {
 		outcome.StoppedAt = stoppedAt(end)
 	}
 	if end.family.setsDisk() {
-		outcome.DiskEffect, outcome.DiskProof = diskEffect(end, outcome.Result, installer, window)
+		outcome.DiskEffect, outcome.DiskProof = diskEffect(end, outcome.Result, installer, window, rejected)
 		if claimed := causeClaimsNoWrite(cause); claimed && outcome.DiskEffect == ops.DiskMayHaveChanged {
 			notes = append(notes, weaker{what: "disk effect", siteSaid: string(cause), recorded: string(ops.DiskMayHaveChanged)})
 		}
@@ -518,7 +530,11 @@ func stoppedAt(end outcomeEnd) string {
 
 // diskEffect is what the operation did to the disk, from the evidence
 // custody accepted. Progress, messages and the cause never prove it.
-func diskEffect(end outcomeEnd, result ops.OutcomeResult, installer *ops.InstallerStatusEvidence, window *ops.BootWindowEvidence) (ops.DiskEffect, ops.DiskProof) {
+func diskEffect(end outcomeEnd, result ops.OutcomeResult, installer *ops.InstallerStatusEvidence, window *ops.BootWindowEvidence, rejected bool) (ops.DiskEffect, ops.DiskProof) {
+	// The site's unsent claim stands only when nothing it reported says the
+	// window opened or an installer ran, and its report was accepted.
+	unsent := end.site != nil && end.site.Unsent && !rejected &&
+		(window == nil || !window.Opened && !window.Closed && !window.ConfigHandedOut) && (installer == nil || installer.State == "")
 	switch {
 	case result == ops.ResultRefused, result == ops.ResultCancelled && end.reason != ReasonWithdrawn:
 		return ops.DiskNothingSent, ops.ProofNotAdmitted
@@ -529,7 +545,7 @@ func diskEffect(end outcomeEnd, result ops.OutcomeResult, installer *ops.Install
 	case end.reason == ReasonStale:
 		// An older site may lack the record that it began.
 		return ops.DiskMayHaveChanged, ops.ProofNone
-	case end.site != nil && end.site.Unsent, window != nil && !window.Opened:
+	case unsent, window != nil && !window.Opened:
 		return ops.DiskUnchanged, ops.ProofBootWindowNeverOpened
 	case window != nil && window.Closed && !window.ConfigHandedOut && (installer == nil || installer.State == ""):
 		return ops.DiskUnchanged, ops.ProofInstallerConfigNeverTaken
@@ -543,7 +559,11 @@ func diskEffect(end outcomeEnd, result ops.OutcomeResult, installer *ops.Install
 // read.
 type proofEvidence struct {
 	Installer *ops.InstallerStatusEvidence `json:"installer,omitempty"`
-	Window    *ops.BootWindowEvidence      `json:"window,omitempty"`
+	Window    *struct {
+		Opened          *bool `json:"opened"`
+		Closed          bool  `json:"closed"`
+		ConfigHandedOut bool  `json:"configHandedOut"`
+	} `json:"window,omitempty"`
 }
 
 func evidenceProofs(family OutcomeFamily, evidence []byte) (*ops.InstallerStatusEvidence, *ops.BootWindowEvidence) {
@@ -554,7 +574,12 @@ func evidenceProofs(family OutcomeFamily, evidence []byte) (*ops.InstallerStatus
 	if json.Unmarshal(evidence, &proofs) != nil {
 		return nil, nil
 	}
-	return proofs.Installer, proofs.Window
+	if proofs.Window == nil {
+		return proofs.Installer, nil
+	}
+	// A window that does not say whether it opened may have.
+	window := &ops.BootWindowEvidence{Opened: proofs.Window.Opened == nil || *proofs.Window.Opened, Closed: proofs.Window.Closed, ConfigHandedOut: proofs.Window.ConfigHandedOut}
+	return proofs.Installer, window
 }
 
 func burnInFailed(evidence []byte) bool {

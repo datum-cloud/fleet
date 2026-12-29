@@ -455,6 +455,12 @@ func admittedAt(operation ops.Operation, fence int64) bool {
 	return admission != nil && admission.Fence == fence
 }
 
+// finalStatus reports an ended status that a result of the phase must not
+// rewrite.
+func finalStatus(current *ops.OperationStatus, phase ops.Phase) bool {
+	return current.Phase.Ended() && (current.Phase != phase || current.Outcome != nil)
+}
+
 // admissionFence is the fence an operation records it was admitted at, or 0.
 func admissionFence(operation ops.Operation) int64 {
 	if admission := operation.OperationStatus().Admission; admission != nil {
@@ -476,16 +482,13 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 			return false, err
 		}
 		// An ended status is final. It differs from the result only when a
-		// racing refusal ended an operation that custody then withdrew.
-		if operation != nil && !(operation.OperationStatus().Phase.Ended() && operation.OperationStatus().Phase != result.Phase) {
+		// racing refusal or lost custody ended an operation before custody
+		// recorded its result. One with an outcome is never rewritten: the
+		// API server refuses a changed outcome, and a reason copied under
+		// the older outcome would contradict it.
+		if operation != nil && !finalStatus(operation.OperationStatus(), result.Phase) {
 			want := resultStatus(*result, operation.OperationStatus())
 			want.Steps = CloseSteps(want.Steps, endedStepState(*result), result.FinishedAt)
-			// An ended status's outcome never changes, and the API server
-			// refuses a change. It differs from custody's only when a racing
-			// refusal ended the operation first.
-			if current := operation.OperationStatus(); current.Phase.Ended() && current.Outcome != nil {
-				want.Outcome = current.Outcome
-			}
 			// A kind that reports steps records how it ended, before the
 			// status that says so, as a step's Event is.
 			if kind := c.Registry.Kind(result.Kind); kind != nil && (len(kind.Steps) != 0 || kind.Outcome != "") && !operation.OperationStatus().Phase.Ended() && !statusEqual(*operation.OperationStatus(), want) {
@@ -815,9 +818,10 @@ func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCusto
 // keeps. It is called before the holder changes, so it sees who held the
 // server while the operation ran.
 func (c *Coordinator) recordOutcome(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, result *ops.OperationResult, report *SiteResult) {
-	if report != nil && report.FinalPower != nil {
-		power := *report.FinalPower
-		result.FinalPower = &power
+	// The site bounds its reading too, but one the schema would refuse
+	// must not keep the result from custody.
+	if power := report.finalPower(); power != nil {
+		result.FinalPower = power
 	}
 	kind := c.Registry.Kind(active.Kind)
 	if kind == nil || kind.Outcome == "" {

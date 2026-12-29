@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/osinstall"
@@ -143,6 +146,16 @@ func TestOutcomeRules(t *testing.T) {
 			want{ops.ResultFailed, ops.CauseBootNetworkNotReady, ops.SideSite, ops.DiskUnchanged, ops.ProofBootWindowNeverOpened, ops.RetryAfterFix, ops.NextFixServer}},
 		{"proof 1: window never opened", failed(ReasonStepFailed, ops.CauseServerUnreachable, proofs(nil, &ops.BootWindowEvidence{})),
 			want{ops.ResultFailed, ops.CauseServerUnreachable, ops.SideServer, ops.DiskUnchanged, ops.ProofBootWindowNeverOpened, ops.RetrySafe, ops.NextResetBMC}},
+		{"unsent against an opened window is no proof", install(outcomeEnd{phase: ops.PhaseFailed, reason: ReasonStepFailed, evidence: proofs(nil, &ops.BootWindowEvidence{Opened: true, Closed: true, ConfigHandedOut: true}),
+			site: &SiteResult{Phase: ops.PhaseFailed, Reason: ReasonStepFailed, Unsent: true}}),
+			want{ops.ResultUnknown, ops.CauseUnknown, ops.SideDatum, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetryUnsafe, ops.NextReinstall}},
+		{"a window that does not say it opened may have", failed(ReasonStepFailed, ops.CauseServerUnreachable, []byte(`{"window":{}}`)),
+			want{ops.ResultFailed, ops.CauseServerUnreachable, ops.SideServer, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetryUnsafe, ops.NextReinstall}},
+		{"refused evidence on a failure keeps the site's cause and proves nothing", install(outcomeEnd{phase: ops.PhaseFailed, reason: ReasonInvalidEvidence, evidence: proofs(nil, &ops.BootWindowEvidence{}),
+			site: &SiteResult{Phase: ops.PhaseFailed, Reason: ReasonStepFailed, Cause: ops.CauseServerUnreachable, Unsent: true}}),
+			want{ops.ResultUnknown, ops.CauseServerUnreachable, ops.SideServer, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetryUnsafe, ops.NextReinstall}},
+		{"refused evidence on a failure with no cause is unknown", install(outcomeEnd{phase: ops.PhaseFailed, reason: ReasonInvalidEvidence, site: &SiteResult{Phase: ops.PhaseFailed, Reason: ReasonStepFailed}}),
+			want{ops.ResultUnknown, ops.CauseUnknown, ops.SideDatum, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetryUnsafe, ops.NextReinstall}},
 		{"proof 2: firmware booted its own disk", failed(ReasonStepFailed, ops.CauseInstallerNotStarted, proofs(installer("", ""), &ops.BootWindowEvidence{Opened: true, Closed: true})),
 			want{ops.ResultFailed, ops.CauseInstallerNotStarted, ops.SideServer, ops.DiskUnchanged, ops.ProofInstallerConfigNeverTaken, ops.RetrySafe, ops.NextRetry}},
 		{"proof 2 needs a readable window", failed(ReasonStepFailed, ops.CauseInstallerNotStarted, proofs(nil, nil)),
@@ -197,7 +210,7 @@ func TestOutcomeRules(t *testing.T) {
 		{"wipe after erase", outcomeEnd{family: OutcomeWipe, admitted: true, networkBoot: true, phase: ops.PhaseFailed, reason: ReasonStepFailed, site: &SiteResult{},
 			evidence: evidence(t, ops.WipeEvidence{Installer: installer("failed", osinstall.CodeEraseFailed), Window: &ops.BootWindowEvidence{Opened: true}})},
 			want{ops.ResultFailed, ops.CauseEraseFailed, ops.SideServer, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetrySafe, ops.NextWipe}},
-		{"wipe evidence not proven", outcomeEnd{family: OutcomeWipe, admitted: true, phase: ops.PhaseFailed, reason: ReasonInvalidEvidence, site: &SiteResult{}},
+		{"wipe evidence not proven", outcomeEnd{family: OutcomeWipe, admitted: true, phase: ops.PhaseFailed, reason: ReasonInvalidEvidence, site: &SiteResult{Phase: ops.PhaseSucceeded}},
 			want{ops.ResultUnknown, ops.CauseEraseNotProven, ops.SideDatum, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetrySafe, ops.NextWipe}},
 		{"burn-in failed verdict", outcomeEnd{family: OutcomeBurnIn, admitted: true, phase: ops.PhaseSucceeded, site: &SiteResult{},
 			evidence: evidence(t, ops.CommissioningEvidence{Result: ops.CommissioningFailed})},
@@ -265,5 +278,36 @@ func TestNextMessages(t *testing.T) {
 		if outcome.NextMessage != test.want {
 			t.Errorf("%s: next message %q, want %q", test.end.reason, outcome.NextMessage, test.want)
 		}
+	}
+}
+
+func TestAFinalPowerTheSchemaRefusesIsDropped(t *testing.T) {
+	at := metav1.NewTime(time.Unix(1700000000, 0))
+	for name, power := range map[string]*ops.PowerObservation{
+		"no state":     {ObservedAt: at},
+		"a long state": {State: ops.ObservedPowerState(strings.Repeat("O", 33)), ObservedAt: at},
+		"no time":      {State: ops.PowerStateOn},
+	} {
+		if got := (&SiteResult{FinalPower: power}).finalPower(); got != nil {
+			t.Errorf("%s: kept %+v", name, got)
+		}
+	}
+	if got := (&SiteResult{FinalPower: &ops.PowerObservation{State: ops.PowerStateOff, ObservedAt: at}}).finalPower(); got == nil || got.State != ops.PowerStateOff {
+		t.Fatalf("a valid reading = %+v", got)
+	}
+	if (*SiteResult)(nil).finalPower() != nil {
+		t.Fatal("no report kept a reading")
+	}
+}
+
+// TestAnEndedStatusWithAnOutcomeIsFinal: a later custody result never
+// rewrites it, even with the same phase and another reason.
+func TestAnEndedStatusWithAnOutcomeIsFinal(t *testing.T) {
+	ended := &ops.OperationStatus{Phase: ops.PhaseFailed, Outcome: &ops.Outcome{Result: ops.ResultInterrupted}}
+	if !finalStatus(ended, ops.PhaseFailed) || !finalStatus(&ops.OperationStatus{Phase: ops.PhaseFailed}, ops.PhaseSucceeded) {
+		t.Fatal("an ended status was rewritable")
+	}
+	if finalStatus(&ops.OperationStatus{Phase: ops.PhaseFailed}, ops.PhaseFailed) || finalStatus(&ops.OperationStatus{Phase: ops.PhaseAdmitted}, ops.PhaseFailed) {
+		t.Fatal("a status the result completes was final")
 	}
 }

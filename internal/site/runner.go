@@ -720,18 +720,19 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
 	prepared := ""
-	// work is the run's, and mayHaveBegun is set once an earlier site
-	// process may have sent something for the assignment. Neither applies
-	// to a stop.
+	// work is the run's, and unbegun is set only once the begun record
+	// proved that no site process began the assignment. A record in doubt,
+	// or any path that never read it, leaves it false: unsent is a proof,
+	// never a default. Neither applies to a stop.
 	var work *Work
-	mayHaveBegun, runStarted := false, r.now()
+	unbegun, runStarted := false, r.now()
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		message = joinNotes(message, prepared)
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
 		if work != nil {
 			result.StoppedAt = work.reached()
 			result.FinalPower = finalPower(work, runStarted)
-			result.Unsent = phase == ops.PhaseFailed && !mayHaveBegun && reason != ReasonStale && !r.journaled(assignment)
+			result.Unsent = phase == ops.PhaseFailed && unbegun && reason != ReasonStale && !r.journaled(assignment)
 		}
 		return r.Results.Put(assignment.Device, result)
 	}
@@ -849,9 +850,8 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			// to begin.
 			return fail(ReasonStale, "the operation's deadline passed before any site process began it; nothing was sent", nil)
 		}
-		lost = began
+		lost, unbegun = began, !began
 	}
-	mayHaveBegun = lost
 	// A kind that must not run twice is recovered, not run, when an earlier
 	// process began it, and when a run stopped here starts after the
 	// deadline. Any other kind runs again from its first step.

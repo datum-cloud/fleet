@@ -132,3 +132,17 @@ func TestAnUnobservedReplayIsInterrupted(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+// TestARecordInDoubtIsNeverUnsent: an earlier process may have run the
+// assignment, so the result never claims that nothing was sent.
+func TestARecordInDoubtIsNeverUnsent(t *testing.T) {
+	f := newFixture(t, testUUID)
+	f.runner.Begun = &orderedBeginnings{kind: f.kind, read: ErrRecordInDoubt}
+	result, err := f.runner.Run(context.Background(), f.assignment(1, "op-doubt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Phase != ops.PhaseFailed || result.Unsent || f.kind.sends.Load() != 0 {
+		t.Fatalf("result = %+v after %d sends", result, f.kind.sends.Load())
+	}
+}

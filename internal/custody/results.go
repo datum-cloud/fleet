@@ -502,3 +502,13 @@ func (c *Coordinator) CloseGate(ctx context.Context, deviceName, allocation stri
 		return nil
 	}))
 }
+
+// finalPower is the site's final power reading when it fits the schema, or
+// nil.
+func (r *SiteResult) finalPower() *ops.PowerObservation {
+	if r == nil || r.FinalPower == nil || r.FinalPower.State == "" || len(r.FinalPower.State) > 32 || r.FinalPower.ObservedAt.IsZero() {
+		return nil
+	}
+	power := *r.FinalPower
+	return &power
+}
