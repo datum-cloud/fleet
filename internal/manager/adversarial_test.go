@@ -168,6 +168,8 @@ var timeComparisons = map[string]bool{
 	"../staging/installation.go: installation.CreationTimestamp.After(deleted.Time)":                 true,
 	"../staging/installation.go: found.CreationTimestamp.After(installation.CreationTimestamp.Time)": true,
 	"../staging/login.go: grace.After(until)":                                                        true,
+	"osstatus.go: ended.After(currentEnd)":                                                           true,
+	"osstatus.go: attempt.endedAt.After(newest.endedAt)":                                             true,
 }
 
 // passedOnRetry is the one assignment to Requeue: the orphan check passes on,
