@@ -867,11 +867,13 @@ func (c *Courier) Collect(ctx context.Context) error {
 			stored.Result.Site = name
 			// The final step list is merged while the operation still runs,
 			// so the write that ends it closes the merged record. A list the
-			// coordinator drops changes nothing.
+			// coordinator drops changes nothing. A list it could not write
+			// holds the result for the next pass, which reads both again.
 			if len(stored.Steps) > 0 && !site.Progressing(stored.Result.Phase) {
 				list := custody.SiteSteps{Device: stored.Result.Device, Operation: stored.Result.Operation, Fence: stored.Result.Fence, Steps: stored.Steps}
 				if err := c.Coordinator.AcceptSteps(ctx, name, list); err != nil && !errors.Is(err, custody.ErrActivityRefused) && !apierrors.IsInvalid(err) {
 					failed = errors.Join(failed, fmt.Errorf("step list from %s for Device %s: %w", name, stored.Device, err))
+					continue
 				} else if err != nil {
 					log.FromContext(ctx).V(1).Info("final step list dropped", "site", name, "device", stored.Result.Device, "operation", stored.Result.Operation.Name, "reason", err.Error())
 				}

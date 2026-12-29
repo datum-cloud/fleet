@@ -776,6 +776,8 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 			case plannedOnly(plan, erase.Disks) != nil:
 				return status, plannedOnly(plan, erase.Disks)
 			case erase.State == httpsboot.EraseDone:
+				// The drives' last state, which a fast erase never showed.
+				work.Drives(drives.progress(work, plan, erase.Disks, core.now()))
 				return status, nil
 			case status.Closed || !status.ReportOpen:
 				return status, k.partly(work, plan, status, "the erase window closed before every drive was erased")
@@ -1000,11 +1002,19 @@ type driveTimes map[string][2]*time.Time
 // installer began. It is progress, never proof.
 func (t driveTimes) progress(work *site.Work, plan releasePlan, disks []httpsboot.ErasedDisk, now time.Time) []custody.SiteDrive {
 	out := make([]custody.SiteDrive, 0, len(disks)+len(plan.bmc))
-	for index, disk := range disks {
-		if index >= len(plan.host) {
-			break
+	// The installer names each disk by serial; the plan names the drive.
+	names := map[string]string{}
+	for index, disk := range plan.disks {
+		if index < len(plan.host) {
+			names[disk.Serial] = plan.host[index].Name
 		}
-		drive := custody.SiteDrive{Name: plan.host[index].Name, State: ops.DriveWaiting}
+	}
+	for _, disk := range disks {
+		name, ok := names[disk.Serial]
+		if !ok {
+			continue
+		}
+		drive := custody.SiteDrive{Name: name, State: ops.DriveWaiting}
 		if method, ok := erasedBy(disk); ok {
 			drive.Method = method
 		}

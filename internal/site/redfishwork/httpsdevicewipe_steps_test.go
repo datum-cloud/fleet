@@ -88,6 +88,26 @@ func TestAReleaseWipeReportsEachStepInOrder(t *testing.T) {
 	if last := reports[len(reports)-1]; last.Step != ops.StepCheckingEvidence || last.LastReportAt == nil {
 		t.Fatalf("the last report = %+v, want CheckingEvidence with the installer's last post", last)
 	}
+	// Each planned drive is named by the plan, matched by its serial, and
+	// reads Complete once the installer read it back.
+	var erased []site.Activity
+	for _, report := range reports {
+		if len(report.Drives) > 0 {
+			erased = append(erased, report)
+		}
+	}
+	if len(erased) == 0 {
+		t.Fatal("no report carried the drives")
+	}
+	drives := erased[len(erased)-1].Drives
+	if len(drives) != len(r.spec.Drives) {
+		t.Fatalf("drives = %+v, want one for each of %d planned", drives, len(r.spec.Drives))
+	}
+	for _, drive := range drives {
+		if !slices.ContainsFunc(r.spec.Drives, func(planned ops.PlannedDrive) bool { return planned.Name == drive.Name }) || drive.State != ops.DriveComplete || drive.StartedAt == nil || drive.CompletedAt == nil {
+			t.Fatalf("drive = %+v, want a planned drive Complete", drive)
+		}
+	}
 }
 
 // TestAFailedReleaseWipeReportsUndoing checks that a wipe the installer

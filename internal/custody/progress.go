@@ -226,7 +226,10 @@ func (c *Coordinator) AcceptActivity(ctx context.Context, site string, activity 
 // checks a progress report does, and returns ErrActivityRefused for a list
 // that fails them. The delivery pass calls it before it hands the result to
 // AcceptResult, so the result's write closes the merged record. Once the
-// operation ended, its status is final and the list is dropped.
+// operation ended, its status is final and the list is dropped. A write that
+// conflicts returns its error, so the pass holds the result and reads the
+// list again: the result's write would otherwise close a record that lacks
+// it.
 func (c *Coordinator) AcceptSteps(ctx context.Context, site string, list SiteSteps) error {
 	if len(list.Steps) == 0 {
 		return nil
@@ -245,7 +248,9 @@ func (c *Coordinator) AcceptSteps(ctx context.Context, site string, list SiteSte
 	if merged == 0 {
 		return nil
 	}
-	if _, err := c.writeStatus(ctx, operation, want); err != nil {
+	want.Message = BoundMessage(want.Message)
+	*operation.OperationStatus() = want
+	if err := c.Client.Status().Update(ctx, operation); err != nil {
 		return err
 	}
 	mergedSteps.WithLabelValues(kind.GVK.Kind).Add(float64(merged))
@@ -319,7 +324,8 @@ func validSteps(kind *Kind, steps []SiteStep, written time.Time) ([]SiteStep, er
 // dropped: an entry for a drive the plan does not name, one in an unknown
 // state, a repeat, and one whose state goes back from the one the status
 // holds at this fence, which keeps the held entry. A drive's start and
-// completion, once held, are kept.
+// completion, once held, are kept, and so is a held drive the report leaves
+// out, such as one from a site process that took the run over.
 func validDrives(operation ops.Operation, held *ops.OperationProgress, drives []SiteDrive) ([]ops.DriveProgress, int) {
 	wipe, ok := operation.(*ops.DeviceWipe)
 	if !ok {
@@ -367,6 +373,14 @@ func validDrives(operation ops.Operation, held *ops.OperationProgress, drives []
 			entry.StartedAt = nil
 		}
 		out = append(out, entry)
+	}
+	if held != nil {
+		for _, drive := range held.Drives {
+			if !seen[drive.Name] && planned[drive.Name] && len(out) < ops.MaxProgressDrives {
+				seen[drive.Name] = true
+				out = append(out, drive)
+			}
+		}
 	}
 	return out, dropped
 }

@@ -192,6 +192,15 @@ func TestAnOperationKeepsItsStepsAndSaysWhyItWaits(t *testing.T) {
 		if drive.State != ops.DriveComplete || !drive.StartedAt.Time.Equal(started.Truncate(time.Second)) || drive.CompletedAt == nil {
 			t.Fatalf("drive = %+v, want Complete with its first start kept", drive)
 		}
+		// A report that leaves the drive out, as a process that took the run
+		// over sends, keeps the held entry.
+		e.clock.Advance(time.Minute)
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, state, ops.StepResuming, 4)); err != nil {
+			t.Fatal(err)
+		}
+		if drives := e.status(wipe).Progress.Drives; len(drives) != 1 || drives[0].State != ops.DriveComplete {
+			t.Fatalf("drives = %+v, want the held entry kept", drives)
+		}
 		// Complete is progress, never proof: custody holds no gate change.
 		if gates := e.custody(state.Name).Spec.Holder.OpenGates; len(gates) == 0 {
 			t.Fatal("a drive's Complete closed the Cleaning gate")
