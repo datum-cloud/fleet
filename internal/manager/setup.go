@@ -162,6 +162,7 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 		route(&fleetv1.MachineClass{}, RouteClass, DependencyPredicate()),
 		route(&fleetv1.MachineProfile{}, RouteProfile, DependencyPredicate()),
 		route(&fleetv1.Installation{}, RouteInstallation, PrimaryPredicate()),
+		route(&fleetv1.Installation{}, RouteInstallationMachine, InstallationResultPredicate()),
 		route(&networkingv1.Network{}, RouteNetwork, DependencyPredicate()),
 		route(&networkingv1.NetworkInterfaceClaim{}, RouteInterfaceClaim, DependencyPredicate()),
 		route(&quotav1alpha1.ResourceClaim{}, RouteQuota, DependencyPredicate()),

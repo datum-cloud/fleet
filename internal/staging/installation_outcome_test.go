@@ -50,15 +50,16 @@ func TestTheInstallationResultFollowsTheOperation(t *testing.T) {
 		phase   ops.Phase
 		want    string
 	}{
-		"succeeded":           {&ops.Outcome{Result: ops.ResultSucceeded, DiskEffect: ops.DiskWritten, DiskProof: ops.ProofInstallerWritten}, ops.PhaseSucceeded, fleetv1.InstallResultInstalled},
-		"failed":              {&ops.Outcome{Result: ops.ResultFailed, Cause: &ops.OutcomeCause{Reason: ops.CauseInstallerNotStarted, Side: ops.SideServer}, DiskEffect: ops.DiskUnchanged}, ops.PhaseFailed, fleetv1.InstallResultFailed},
-		"refused":             {&ops.Outcome{Result: ops.ResultRefused, Cause: &ops.OutcomeCause{Reason: ops.CauseServerBusy}, DiskEffect: ops.DiskNothingSent}, ops.PhaseFailed, fleetv1.InstallResultNotAccepted},
-		"unknown":             {&ops.Outcome{Result: ops.ResultUnknown, Cause: &ops.OutcomeCause{Reason: ops.CauseTimedOut}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultNotConfirmed},
-		"interrupted":         {&ops.Outcome{Result: ops.ResultInterrupted, Cause: &ops.OutcomeCause{Reason: ops.CauseInterrupted}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultInterrupted},
-		"stopped by staff":    {&ops.Outcome{Result: ops.ResultStopped, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideDatum}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseCancelled, fleetv1.InstallResultInterrupted},
-		"stopped by customer": {&ops.Outcome{Result: ops.ResultStopped, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideCustomer}, DiskEffect: ops.DiskUnchanged}, ops.PhaseCancelled, fleetv1.InstallResultCancelled},
-		"cancelled":           {&ops.Outcome{Result: ops.ResultCancelled, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideDatum}, DiskEffect: ops.DiskNothingSent}, ops.PhaseCancelled, fleetv1.InstallResultCancelled},
-		"a newer result":      {&ops.Outcome{Result: "Newer", Cause: &ops.OutcomeCause{Reason: "NewerCause"}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultNotConfirmed},
+		"succeeded":            {&ops.Outcome{Result: ops.ResultSucceeded, DiskEffect: ops.DiskWritten, DiskProof: ops.ProofInstallerWritten}, ops.PhaseSucceeded, fleetv1.InstallResultInstalled},
+		"failed":               {&ops.Outcome{Result: ops.ResultFailed, Cause: &ops.OutcomeCause{Reason: ops.CauseInstallerNotStarted, Side: ops.SideServer}, DiskEffect: ops.DiskUnchanged}, ops.PhaseFailed, fleetv1.InstallResultFailed},
+		"refused":              {&ops.Outcome{Result: ops.ResultRefused, Cause: &ops.OutcomeCause{Reason: ops.CauseServerBusy}, DiskEffect: ops.DiskNothingSent}, ops.PhaseFailed, fleetv1.InstallResultNotAccepted},
+		"unknown":              {&ops.Outcome{Result: ops.ResultUnknown, Cause: &ops.OutcomeCause{Reason: ops.CauseTimedOut}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultNotConfirmed},
+		"interrupted":          {&ops.Outcome{Result: ops.ResultInterrupted, Cause: &ops.OutcomeCause{Reason: ops.CauseInterrupted}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultInterrupted},
+		"stopped by staff":     {&ops.Outcome{Result: ops.ResultStopped, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideDatum}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseCancelled, fleetv1.InstallResultInterrupted},
+		"stopped by customer":  {&ops.Outcome{Result: ops.ResultStopped, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideCustomer}, DiskEffect: ops.DiskUnchanged}, ops.PhaseCancelled, fleetv1.InstallResultCancelled},
+		"cancelled":            {&ops.Outcome{Result: ops.ResultCancelled, Cause: &ops.OutcomeCause{Reason: ops.CauseStopped, Side: ops.SideDatum}, DiskEffect: ops.DiskNothingSent}, ops.PhaseCancelled, fleetv1.InstallResultCancelled},
+		"a newer result":       {&ops.Outcome{Result: "Newer", Cause: &ops.OutcomeCause{Reason: "NewerCause"}, DiskEffect: ops.DiskMayHaveChanged}, ops.PhaseFailed, fleetv1.InstallResultNotConfirmed},
+		"success on a failure": {&ops.Outcome{Result: ops.ResultSucceeded, DiskEffect: ops.DiskWritten}, ops.PhaseFailed, fleetv1.InstallResultNotConfirmed},
 	} {
 		operation := &ops.DeviceInstallation{Status: ops.OperationStatus{Phase: tt.phase, Outcome: tt.outcome}}
 		got := operationOutcome(operation)
@@ -71,6 +72,10 @@ func TestTheInstallationResultFollowsTheOperation(t *testing.T) {
 		if (got.Result == fleetv1.InstallResultNotAccepted || got.Result == fleetv1.InstallResultCancelled) && got.StoppedAt != "" {
 			t.Errorf("%s: stopped at %q", name, got.StoppedAt)
 		}
+	}
+	// A refusal that does not say what it did to the disk sent nothing.
+	if got := operationOutcome(&ops.DeviceInstallation{Status: ops.OperationStatus{Phase: ops.PhaseFailed, Outcome: &ops.Outcome{Result: ops.ResultRefused, Cause: &ops.OutcomeCause{Reason: ops.CauseServerBusy}}}}); got.DiskEffect != string(ops.DiskNothingSent) {
+		t.Errorf("a refusal with no disk effect: %+v", got)
 	}
 	// An operation that ended before outcomes were recorded proves nothing.
 	if got := operationOutcome(&ops.DeviceInstallation{Status: ops.OperationStatus{Phase: ops.PhaseFailed, Reason: custody.ReasonStepFailed, AdmittedAt: &metav1.Time{}}}); got.Result != fleetv1.InstallResultNotConfirmed ||
@@ -188,16 +193,17 @@ func TestTheCustomerStepsFollowTheOperation(t *testing.T) {
 		want      []string
 		stoppedAt string
 	}{
-		"never admitted":        {ops.OperationStatus{Phase: ops.PhasePending}, nil, ""},
-		"admitted, no step":     {ops.OperationStatus{Phase: ops.PhaseAdmitted, AdmittedAt: &admitted}, []string{R, P, P, P, P}, ""},
-		"preparing":             {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot)}, []string{D, R, P, P, P}, ""},
-		"writing":               {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepAwaitingInstaller, ops.StepInstallerRunning, ops.StepWritingImage)}, []string{D, D, D, R, P}, ""},
-		"virtual media":         {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepWritingImage)}, []string{D, D, S, R, P}, ""},
-		"resumed first":         {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepResuming)}, []string{D, R, P, P, P}, ""},
-		"undoing":               {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepAwaitingInstaller, ops.StepUndoing)}, []string{D, D, X, P, P}, ""},
-		"failed starting":       {ops.OperationStatus{Phase: ops.PhaseFailed, AdmittedAt: &admitted, FinishedAt: &finished, Steps: failed, Outcome: &ops.Outcome{Result: ops.ResultFailed, StoppedAt: ops.StepAwaitingInstaller}}, []string{D, D, F, P, P}, fleetv1.InstallStepStartingInstaller},
-		"ended before any step": {ops.OperationStatus{Phase: ops.PhaseFailed, AdmittedAt: &admitted, FinishedAt: &finished, Outcome: &ops.Outcome{Result: ops.ResultUnknown}}, []string{U, P, P, P, P}, fleetv1.InstallStepWaitingForSite},
-		"succeeded, no records": {ops.OperationStatus{Phase: ops.PhaseSucceeded, AdmittedAt: &admitted, FinishedAt: &finished, Outcome: &ops.Outcome{Result: ops.ResultSucceeded}}, []string{D, D, D, D, D}, fleetv1.InstallStepFirstBoot},
+		"never admitted":          {ops.OperationStatus{Phase: ops.PhasePending}, nil, ""},
+		"admitted, no step":       {ops.OperationStatus{Phase: ops.PhaseAdmitted, AdmittedAt: &admitted}, []string{R, P, P, P, P}, ""},
+		"preparing":               {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot)}, []string{D, R, P, P, P}, ""},
+		"writing":                 {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepAwaitingInstaller, ops.StepInstallerRunning, ops.StepWritingImage)}, []string{D, D, D, R, P}, ""},
+		"virtual media":           {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepWritingImage)}, []string{D, D, S, R, P}, ""},
+		"resumed first":           {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepResuming)}, []string{D, R, P, P, P}, ""},
+		"undoing":                 {ops.OperationStatus{Phase: ops.PhaseDispatched, AdmittedAt: &admitted, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepAwaitingInstaller, ops.StepUndoing)}, []string{D, D, X, P, P}, ""},
+		"failed starting":         {ops.OperationStatus{Phase: ops.PhaseFailed, AdmittedAt: &admitted, FinishedAt: &finished, Steps: failed, Outcome: &ops.Outcome{Result: ops.ResultFailed, StoppedAt: ops.StepAwaitingInstaller}}, []string{D, D, F, P, P}, fleetv1.InstallStepStartingInstaller},
+		"ended before any step":   {ops.OperationStatus{Phase: ops.PhaseFailed, AdmittedAt: &admitted, FinishedAt: &finished, Outcome: &ops.Outcome{Result: ops.ResultUnknown}}, []string{U, P, P, P, P}, fleetv1.InstallStepWaitingForSite},
+		"succeeded, short record": {ops.OperationStatus{Phase: ops.PhaseSucceeded, AdmittedAt: &admitted, FinishedAt: &finished, Steps: steps(ops.StepPoweringOff, ops.StepArmingBoot, ops.StepPoweringOn, ops.StepWritingImage), Outcome: &ops.Outcome{Result: ops.ResultSucceeded}}, []string{D, D, S, D, D}, fleetv1.InstallStepFirstBoot},
+		"succeeded, no records":   {ops.OperationStatus{Phase: ops.PhaseSucceeded, AdmittedAt: &admitted, FinishedAt: &finished, Outcome: &ops.Outcome{Result: ops.ResultSucceeded}}, []string{D, D, D, D, D}, fleetv1.InstallStepFirstBoot},
 	} {
 		operation := &ops.DeviceInstallation{Status: tt.status}
 		operation.Status.Deadline = &deadline

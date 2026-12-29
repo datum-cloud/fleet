@@ -21,14 +21,17 @@ import (
 // OSProjector is the only writer of Machine status.operatingSystem. It reads
 // the Machine, the Machine's Installations, the customer's MachineImage for an
 // attempt not yet admitted, and, past the cache, the provider's
-// MachineAllocation and its installation operations. Every input already
-// wakes the Machine, so it lists nothing on a timer. It writes only a change,
-// with the Machine's resource version, and reads again on a conflict.
+// MachineAllocation and its installation operations. Provider events wake
+// every Machine, and a change of an Installation's phase, result or resolved
+// image wakes its Machine (RouteInstallationMachine), so it lists nothing on a
+// timer. It writes only a change, with the Machine's resource version, and
+// reads again on a conflict.
 //
 // It never derives success on its own: when custody's current installation
 // and the Machine's currentInstallationRef, which the Installation controller
-// writes, name different Installations, it writes nothing and waits for that
-// write.
+// writes, name different Installations, it writes nothing. The controller
+// names the Machine's current installation before the Installation reports
+// Ready, and that Ready write wakes the Machine again.
 type OSProjector struct {
 	Client client.Client
 	// Live reads the consumer project past the cache. Nil reads through

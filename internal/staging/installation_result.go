@@ -160,8 +160,13 @@ func operationOutcome(operation *ops.DeviceInstallation) *fleetv1.InstallationOu
 		}
 		return unconfirmedOutcome(stoppedAt)
 	}
-	if found.Result == ops.ResultSucceeded {
+	switch {
+	case operation.Status.Phase == ops.PhaseSucceeded:
+		// The phase is custody's checked result.
 		return installedOutcome(found.DiskProof)
+	case found.Result == ops.ResultSucceeded:
+		// An outcome that disagrees with the phase proves nothing.
+		return unconfirmedOutcome(stoppedAt)
 	}
 	cause, side := ops.CauseUnknown, ops.CauseSide("")
 	if found.Cause != nil {
@@ -185,7 +190,12 @@ func operationOutcome(operation *ops.DeviceInstallation) *fleetv1.InstallationOu
 		result = fleetv1.InstallResultCancelled
 	}
 	disk, proof := found.DiskEffect, found.DiskProof
-	if disk == "" {
+	switch {
+	case disk != "":
+	case found.Result == ops.ResultRefused:
+		// Custody refuses only what it never admitted.
+		disk, proof = ops.DiskNothingSent, ops.ProofNotAdmitted
+	default:
 		disk, proof = ops.DiskMayHaveChanged, ops.ProofNone
 	}
 	if result == fleetv1.InstallResultNotAccepted || result == fleetv1.InstallResultCancelled {
@@ -366,11 +376,13 @@ func installProgress(operation *ops.DeviceInstallation) *fleetv1.InstallationPro
 	if len(records) > 0 {
 		at = indexes[len(records)-1]
 	}
-	if ended {
+	switch {
+	case status.Phase == ops.PhaseSucceeded:
+		// A success passed every step, whatever its record kept.
+		at = len(steps) - 1
+	case ended:
 		if entry = stoppedEntry(operation); entry >= 0 {
 			at = indexes[entry]
-		} else if status.Phase == ops.PhaseSucceeded {
-			at = len(steps) - 1
 		}
 	}
 	for index := range steps {
@@ -396,13 +408,14 @@ func installProgress(operation *ops.DeviceInstallation) *fleetv1.InstallationPro
 		if !entered[index] {
 			continue
 		}
+		last := true
 		for next := index + 1; next <= at; next++ {
 			if entered[next] && steps[next].StartedAt != nil {
-				steps[index].EndedAt = steps[next].StartedAt
+				steps[index].EndedAt, last = steps[next].StartedAt, false
 				break
 			}
 		}
-		if index == at && ended {
+		if last && ended {
 			steps[index].EndedAt = wholeSecond(status.FinishedAt)
 		}
 	}

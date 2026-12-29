@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -326,5 +327,53 @@ func TestOSStatusOnAnAdoptedServer(t *testing.T) {
 	w.operation(over, 1, ops.PhaseFailed, ops.DiskMayHaveChanged, w.at(20))
 	if got := w.project(); state(got) != fleetv1.OSUnknown {
 		t.Fatalf("a failed install over a workload = %+v", got)
+	}
+}
+
+// TestAnInstallationsResultWakesItsMachine routes an Installation's result to
+// the Machine it is for, and a step report to nothing.
+func TestAnInstallationsResultWakesItsMachine(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := fleetv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "claim", UID: "left-claim"}}
+	other := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: "right", Name: "claim", UID: "right-claim"}}
+	installation := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: "left", Name: "install-1", UID: "install-uid"},
+		Spec: fleetv1.InstallationSpec{MachineRef: fleetv1.MachineReference{Name: "claim"}}}
+	mapper := Mappers{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(mine, other, installation).Build(), Project: testProject("milo", "project")}
+	routes := mapper.Route(RouteInstallationMachine)(context.Background(), installation)
+	if len(routes) != 1 {
+		t.Fatalf("routes = %v", routes)
+	}
+	requests, err := mapper.ResolveRoute(context.Background(), routes[0])
+	if err != nil || len(requests) != 1 || requests[0].UID != mine.UID {
+		t.Fatalf("requests = %v, %v", requests, err)
+	}
+	gone := installation.DeepCopyObject().(*fleetv1.Installation)
+	gone.Spec.MachineRef.Name = "absent"
+	if requests, err := mapper.ResolveRoute(context.Background(), mapper.Route(RouteInstallationMachine)(context.Background(), gone)[0]); err != nil || len(requests) != 0 {
+		t.Fatalf("a missing Machine: %v, %v", requests, err)
+	}
+
+	when := InstallationResultPredicate()
+	reported := installation.DeepCopyObject().(*fleetv1.Installation)
+	reported.Status.Progress = &fleetv1.InstallationProgress{Steps: []fleetv1.InstallationStep{{Name: fleetv1.InstallStepWritingDisk, State: fleetv1.InstallStepRunning}}}
+	if when.Update(event.UpdateEvent{ObjectOld: installation, ObjectNew: reported}) {
+		t.Fatal("a step report woke the Machine")
+	}
+	for name, change := range map[string]func(*fleetv1.Installation){
+		"phase": func(i *fleetv1.Installation) { i.Status.Phase = "Failed" },
+		"outcome": func(i *fleetv1.Installation) {
+			i.Status.Outcome = &fleetv1.InstallationOutcome{Result: fleetv1.InstallResultFailed}
+		},
+		"image":   func(i *fleetv1.Installation) { i.Status.ResolvedImage = &fleetv1.ResolvedImage{Name: "image"} },
+		"machine": func(i *fleetv1.Installation) { i.Status.MachineUID = "left-claim" },
+	} {
+		changed := reported.DeepCopyObject().(*fleetv1.Installation)
+		change(changed)
+		if !when.Update(event.UpdateEvent{ObjectOld: reported, ObjectNew: changed}) {
+			t.Errorf("a change of %s did not wake the Machine", name)
+		}
 	}
 }

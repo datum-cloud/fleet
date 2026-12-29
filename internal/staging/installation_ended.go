@@ -118,7 +118,9 @@ func (h InstallationHandler) replaced(ctx context.Context, installation *fleetv1
 		return true, manager.Outcome{RetryError: err}
 	}
 	current := history.Current
-	if current == nil || current.Name == mine.Name || fence(current) <= fence(mine) {
+	// replacedAt is when the replacing install finished, which custody
+	// records with its success.
+	if current == nil || current.Name == mine.Name || fence(current) <= fence(mine) || current.Status.FinishedAt == nil {
 		return false, manager.Outcome{}
 	}
 	by, err := h.installationName(ctx, installation.Namespace, current)

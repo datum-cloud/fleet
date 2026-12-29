@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -58,6 +59,21 @@ func (m Mappers) installationsByFieldE(ctx context.Context, field, value string)
 		result = append(result, m.RequestFor(ctx, &list.Items[i])...)
 	}
 	return uniqueRequests(result), nil
+}
+
+// machineNamedE is the Machine of this name in the namespace, or none when it
+// does not exist.
+func (m Mappers) machineNamedE(ctx context.Context, namespace, name string) ([]ProjectRequest, error) {
+	if m.Reader == nil || name == "" {
+		return nil, ErrEventWiringUnavailable
+	}
+	var machine fleetv1.Machine
+	if err := m.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &machine); apierrors.IsNotFound(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return m.RequestFor(ctx, &machine), nil
 }
 
 func (m Mappers) claimsByFieldE(ctx context.Context, field, value string) ([]ProjectRequest, error) {
