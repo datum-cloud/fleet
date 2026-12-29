@@ -582,17 +582,32 @@ func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAl
 // what the handoff's report already says. The handoff's creation time is the
 // report's series, so a recreated handoff, numbered from 1 again, orders
 // after the old one. The status write is conditional on the handoff read,
-// so two site processes cannot give two reports one number.
+// so two site processes cannot give two reports one number. Once the site
+// holds the result, the write that carries it carries the run's final step
+// list instead of a report.
 func (r *SiteReconciler) stepReport(handoff *MachineAllocationHandoff, assignment site.Assignment, observation *Observation) {
 	var current *Observation
 	if held := handoff.Status.Observation; held != nil && held.Cell == r.Cell && held.AssignmentDigest == observation.AssignmentDigest {
 		current = held
 		observation.StepSequence = held.StepSequence
 	}
-	if observation.Result != nil || answered(handoff) {
+	if answered(handoff) {
 		return
 	}
 	activity, found := r.Runner.Results.Activity(assignment.Device, assignment.Operation, assignment.Fence)
+	if observation.Result != nil {
+		// The final step list goes with the result, in the same write. A
+		// process that restarted since keeps the list the handoff holds.
+		switch {
+		case found && len(activity.Steps) > 0:
+			final := activity.SiteSteps(assignment)
+			observation.FinalSteps = &final
+		case current != nil && current.FinalSteps != nil:
+			kept := *current.FinalSteps
+			observation.FinalSteps = &kept
+		}
+		return
+	}
 	if !found {
 		return
 	}

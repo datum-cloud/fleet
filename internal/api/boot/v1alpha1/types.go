@@ -215,6 +215,9 @@ type InstallerStatus struct {
 	Conflict    *DiskConflict       `json:"conflict,omitempty"`
 	Wiped       []WipedDisk         `json:"wiped,omitempty"`
 	Overwritten []OverwrittenMember `json:"overwritten,omitempty"`
+	// LastStatusAt is when the latest accepted status arrived, a repeated
+	// started among them: the install's heartbeat.
+	LastStatusAt *metav1.Time `json:"lastStatusAt,omitempty"`
 }
 
 type OverwrittenMember struct {

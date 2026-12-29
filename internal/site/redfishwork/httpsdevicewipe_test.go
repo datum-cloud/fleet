@@ -811,7 +811,7 @@ func TestAReleaseWipeKeepsTheInstallersLastPostAcrossASiteRestart(t *testing.T) 
 		steps := r.recordSteps()
 		r.requireHeld(t, r.finish(t), "the installer reported nothing")
 		_, reports := steps()
-		first := slices.IndexFunc(reports, func(report site.Activity) bool { return report.Step == ops.WipeStepErasing })
+		first := slices.IndexFunc(reports, func(report site.Activity) bool { return report.Step == ops.StepErasing })
 		if first < 0 {
 			t.Fatalf("the resumed run reported no erase step: %+v", reports)
 		}

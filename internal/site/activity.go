@@ -2,6 +2,7 @@ package site
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,24 +24,59 @@ type Activity struct {
 	LastReportAt  *time.Time
 	// ReportedAt is when the worker last changed the report.
 	ReportedAt time.Time
+	// ServerSilent says the server reports nothing in this step, although
+	// the kind's step list expects it to.
+	ServerSilent bool
+	// Steps is every step this process began for the run, oldest first:
+	// the first and the latest, up to ops.MaxOperationSteps.
+	Steps []custody.SiteStep
+	// Drives is each planned drive's erase, for a wipe.
+	Drives []custody.SiteDrive
 }
 
 // SiteActivity is the activity as a report for the coordinator. The handoff
 // that carries it adds its series and sequence.
 func (a Activity) SiteActivity(assignment Assignment) custody.SiteActivity {
 	return custody.SiteActivity{Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence, Step: a.Step,
-		StepStartedAt: a.StepStartedAt, StepDeadline: a.StepDeadline, LastReportAt: a.LastReportAt, ReportedAt: a.ReportedAt}
+		StepStartedAt: a.StepStartedAt, StepDeadline: a.StepDeadline, LastReportAt: a.LastReportAt, ReportedAt: a.ReportedAt,
+		ServerSilent: a.ServerSilent, Steps: slices.Clone(a.Steps), Drives: slices.Clone(a.Drives)}
+}
+
+// SiteSteps is the run's step list, as the site writes it with its result.
+func (a Activity) SiteSteps(assignment Assignment) custody.SiteSteps {
+	return custody.SiteSteps{Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence, Steps: slices.Clone(a.Steps)}
+}
+
+func (a Activity) clone() Activity {
+	a.StepDeadline, a.LastReportAt = cloneTime(a.StepDeadline), cloneTime(a.LastReportAt)
+	a.Steps, a.Drives = slices.Clone(a.Steps), slices.Clone(a.Drives)
+	return a
 }
 
 // SameReport reports whether two reports say the same thing, apart from
 // when they were written and their place in order. Times compare to the
 // second, as status keeps them.
 func SameReport(a, b custody.SiteActivity) bool {
-	same := func(x, y *time.Time) bool {
-		return (x == nil) == (y == nil) && (x == nil || x.Truncate(time.Second).Equal(y.Truncate(time.Second)))
-	}
 	return a.Device == b.Device && a.Operation == b.Operation && a.Fence == b.Fence && a.Step == b.Step &&
-		a.StepStartedAt.Truncate(time.Second).Equal(b.StepStartedAt.Truncate(time.Second)) && same(a.StepDeadline, b.StepDeadline) && same(a.LastReportAt, b.LastReportAt)
+		secondEqual(a.StepStartedAt, b.StepStartedAt) && sameSecond(a.StepDeadline, b.StepDeadline) && sameSecond(a.LastReportAt, b.LastReportAt) &&
+		a.ServerSilent == b.ServerSilent && SameSteps(a.Steps, b.Steps) && slices.EqualFunc(a.Drives, b.Drives, sameDrive)
+}
+
+// SameSteps reports whether two step lists name the same steps, with the
+// same starts to the second.
+func SameSteps(a, b []custody.SiteStep) bool {
+	return slices.EqualFunc(a, b, func(x, y custody.SiteStep) bool { return x.Step == y.Step && secondEqual(x.StartedAt, y.StartedAt) })
+}
+
+func sameDrive(a, b custody.SiteDrive) bool {
+	return a.Name == b.Name && a.State == b.State && a.Method == b.Method && a.ErasedPercent == b.ErasedPercent && a.VerifiedPercent == b.VerifiedPercent &&
+		sameSecond(a.StartedAt, b.StartedAt) && sameSecond(a.CompletedAt, b.CompletedAt)
+}
+
+func secondEqual(a, b time.Time) bool { return a.Truncate(time.Second).Equal(b.Truncate(time.Second)) }
+
+func sameSecond(x, y *time.Time) bool {
+	return (x == nil) == (y == nil) && (x == nil || secondEqual(*x, *y))
 }
 
 // activities holds one report per Device: that of its latest assignment,
@@ -116,37 +152,60 @@ type activity struct {
 
 // Report records that the run began a step. deadline is when the step must
 // end by, or nil. A step the run is already on changes nothing, unless its
-// deadline changes.
+// deadline changes, which keeps the step's start.
 func (w *Work) Report(step string, deadline *time.Time) {
-	w.report(step, deadline, false)
+	w.report(step, deadline, false, false)
+}
+
+// ReportSilent records that the run began a step in which the server
+// reports nothing, although the kind's step list expects reports in it, as
+// under a delivery method whose installer posts nothing. The step does not
+// stall.
+func (w *Work) ReportSilent(step string, deadline *time.Time) {
+	w.report(step, deadline, false, true)
 }
 
 // Undoing records that the run failed and is undoing its work. No
 // journaled step replaces it.
 func (w *Work) Undoing(step string) {
-	w.report(step, nil, true)
+	w.report(step, nil, true, false)
 }
 
-func (w *Work) report(step string, deadline *time.Time, sticky bool) {
+func (w *Work) report(step string, deadline *time.Time, sticky, silent bool) {
 	a := w.activity
 	if a == nil || a.report == nil {
 		return
 	}
 	a.mu.Lock()
-	if a.current.Step == step && sameTime(a.current.StepDeadline, deadline) {
+	if a.current.Step == step && sameTime(a.current.StepDeadline, deadline) && a.current.ServerSilent == silent {
 		a.mu.Unlock()
 		return
 	}
 	now := w.now()
-	a.current.Step, a.current.StepStartedAt, a.current.ReportedAt = step, now, now
+	if a.current.Step != step {
+		a.current.Step, a.current.StepStartedAt = step, now
+		a.current.Steps = appendStep(a.current.Steps, custody.SiteStep{Step: step, StartedAt: now})
+	}
+	a.current.ReportedAt = now
 	a.current.StepDeadline = cloneTime(deadline)
+	a.current.ServerSilent = silent
 	a.current.LastReportAt = cloneTime(a.heard)
 	a.pending = false
 	a.sticky = a.sticky || sticky
 	a.published = now
-	report := a.current
+	report := a.current.clone()
 	a.mu.Unlock()
 	a.report(report)
+}
+
+// appendStep adds a step to the list, which keeps its first entry and the
+// latest ones under ops.MaxOperationSteps, as the coordinator's record does.
+func appendStep(steps []custody.SiteStep, step custody.SiteStep) []custody.SiteStep {
+	steps = append(steps, step)
+	if over := len(steps) - ops.MaxOperationSteps; over > 0 {
+		steps = slices.Delete(steps, 1, 1+over)
+	}
+	return steps
 }
 
 // stepped reports the step a journaled step begins, if the kind names one.
@@ -182,6 +241,40 @@ func (w *Work) Heard(at time.Time) {
 		a.heard = &heard
 		a.pending = true
 	}
+	w.flush(a)
+}
+
+// Drives records each planned drive's erase, as the worker read it in its
+// reads of the boot endpoint or the BMC. The report is written at once when
+// a drive changes state, and otherwise at most once every HeardEvery, as
+// for Heard.
+func (w *Work) Drives(drives []custody.SiteDrive) {
+	a := w.activity
+	if a == nil || a.report == nil {
+		return
+	}
+	a.mu.Lock()
+	if slices.EqualFunc(a.current.Drives, drives, sameDrive) {
+		// Nothing new: a change held back by the minute is written once it
+		// passes.
+		w.flush(a)
+		return
+	}
+	changed := len(a.current.Drives) != len(drives) || slices.ContainsFunc(drives, func(drive custody.SiteDrive) bool {
+		index := slices.IndexFunc(a.current.Drives, func(held custody.SiteDrive) bool { return held.Name == drive.Name })
+		return index < 0 || a.current.Drives[index].State != drive.State
+	})
+	a.current.Drives = slices.Clone(drives)
+	a.pending = true
+	if changed {
+		a.published = time.Time{}
+	}
+	w.flush(a)
+}
+
+// flush writes a pending report, at most once every HeardEvery. It unlocks
+// a.mu.
+func (w *Work) flush(a *activity) {
 	now := w.now()
 	if !a.pending || a.current.Step == "" || now.Sub(a.published) < HeardEvery {
 		a.mu.Unlock()
@@ -189,7 +282,7 @@ func (w *Work) Heard(at time.Time) {
 	}
 	a.pending = false
 	a.current.LastReportAt, a.current.ReportedAt, a.published = cloneTime(a.heard), now, now
-	report := a.current
+	report := a.current.clone()
 	a.mu.Unlock()
 	a.report(report)
 }

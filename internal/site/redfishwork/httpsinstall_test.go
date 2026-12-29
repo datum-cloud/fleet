@@ -381,7 +381,12 @@ func (e *fakeEndpoint) Window(_ context.Context, key string) (answer httpsboot.W
 	if e.olderStatus {
 		copied.ConfigTaken = nil
 	} else if copied.ConfigTaken == nil {
-		copied.ConfigTaken = &status.Served.Config
+		// A copy, so a reader never shares the stored window.
+		taken := status.Served.Config
+		copied.ConfigTaken = &taken
+	} else {
+		taken := *copied.ConfigTaken
+		copied.ConfigTaken = &taken
 	}
 	if copied.Served.Loader && e.servedLoader != "" {
 		copied.Served.LoaderDigest, copied.BootRootSHA256, copied.BootAddress = e.servedLoader, e.servedRoot, e.servedAddress

@@ -101,9 +101,12 @@ type Window struct {
 	ReportPhase string
 	Served      Served
 	Installer   InstallerStatus
-	Report      *ReceivedReport
-	Duplicates  int
-	Rejected    int
+	// InstallerLastStatusAt is when the endpoint last took an installer
+	// status, a repeated started among them: the install's heartbeat.
+	InstallerLastStatusAt *time.Time
+	Report                *ReceivedReport
+	Duplicates            int
+	Rejected              int
 	// BurnIn is set for a burn-in window only.
 	BurnIn *BurnInStatus
 	// Erase is set for an erase window only.
@@ -278,6 +281,7 @@ func (s WindowSelector) Matches(w Window) bool {
 // Clone returns a copy that shares nothing with w.
 func (w Window) Clone() Window {
 	w.MACs = slices.Clone(w.MACs)
+	w.InstallerLastStatusAt = cloneTime(w.InstallerLastStatusAt)
 	if w.Report != nil {
 		report := *w.Report
 		w.Report = &report

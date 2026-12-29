@@ -64,7 +64,11 @@ type Installer struct {
 	// BootEntriesWithin bounds how long a finished erase works on the
 	// firmware's boot entries. Zero is bootEntriesWithin.
 	BootEntriesWithin time.Duration
+	// StartedEvery is how often the install posts started again while it
+	// runs. Zero is httpsboot.InstallerStartedEvery.
+	StartedEvery time.Duration
 
+	beat            *heartbeat
 	rootMounted     bool
 	bootstrapSeeded bool
 	written         writtenDisk
@@ -149,7 +153,11 @@ func (in *Installer) Install(ctx context.Context, cmdline string) error {
 	if err := in.postStatus(ctx, client, config.Status.URL, httpsboot.InstallerStatus{State: httpsboot.InstallerStarted}, shortRetry); err != nil {
 		return refuse(CodeStatusUnreachable, err)
 	}
-	if err := in.install(ctx, config, bootMAC); err != nil {
+	in.beat = in.startHeartbeat(ctx, client, config.Status.URL)
+	err = in.install(ctx, config, bootMAC)
+	// The heartbeat ends before the final status, so no started follows it.
+	in.beat.stop()
+	if err != nil {
 		code := RefusalCode(err)
 		in.logf("operation %s: failed %s: %v", config.Operation, code, err)
 		if postErr := in.postDetailed(ctx, client, config.Status.URL, failedStatuses(code, RefusalConflict(err)), shortRetry); postErr != nil {
@@ -259,6 +267,7 @@ func (in *Installer) install(ctx context.Context, config httpsboot.InstallConfig
 	}
 	in.overwritten = overwritten(stale)
 	in.written = writtenDisk{target: target, image: image}
+	in.beat.bootData()
 	if err := in.seed(ctx, config, bootMAC, userData, target, image); err != nil {
 		return in.disarmAfter(ctx, err)
 	}

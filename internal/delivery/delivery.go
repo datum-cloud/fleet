@@ -99,10 +99,10 @@ func init() {
 	metrics.Registry.MustRegister(unplacedDevices, sweepHeld, waitingForSite, oldestWaitingForSite, lastPass, droppedSteps)
 }
 
-var droppedSteps = prometheus.NewCounter(prometheus.CounterOpts{
+var droppedSteps = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "fleet_delivery_step_reports_dropped_total",
-	Help: "Step reports the coordinator dropped: for no running operation, from another site, stale, or malformed. Each report is counted once, however often the site sends it. A report the status already holds is not counted.",
-})
+	Help: "Step reports the coordinator dropped, by kind: for no running operation, from another site, stale, or malformed. Each report is counted once, however often the site sends it. A report the status already holds is not counted.",
+}, []string{"kind"})
 
 // StepReporter is a Site that carries each running operation's step report.
 // A site that is not one reports no steps.
@@ -578,12 +578,17 @@ type Courier struct {
 	// dropped is the last step report dropped for each site and Device, so
 	// a report the site keeps sending is counted and logged once.
 	dropped map[string]string
+	// failing is, by Device, when deliveries of its running fence began to
+	// fail. Now is the courier's clock, time.Now when unset.
+	failing   map[string]failingDelivery
+	failingMu sync.Mutex
+	Now       func() time.Time
 }
 
 // Deliver sends a Device's active operation to the site it was admitted at,
 // once its admission is copied to the operation's status. When the Device was
 // recorded again since the admission, only a stop is sent.
-func (c *Courier) Deliver(ctx context.Context, name string) error {
+func (c *Courier) Deliver(ctx context.Context, name string) (err error) {
 	state := &ops.DeviceCustody{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, state); apierrors.IsNotFound(err) {
 		return nil
@@ -611,6 +616,12 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		c.delivered = append(c.delivered, running)
 		return nil
 	}
+	// A run the site has not started yet says why it waits. Only a kind
+	// that reports steps waits so: its first step clears the reason.
+	var checking, unconfigured bool
+	if active.Stop == nil && len(kind.Steps) != 0 && status.Progress == nil {
+		defer func() { c.decideWaiting(ctx, name, *active, err, checking, unconfigured) }()
+	}
 	assignment, err := Assignment(state, operation)
 	if err != nil {
 		return err
@@ -637,6 +648,7 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	}
 	if installation, ok := operation.(*ops.DeviceInstallation); ok && installation.Spec.HTTPSInstall != nil {
 		if refusal := c.Coordinator.CheckHTTPSInstallDispatch(ctx, device, installation); refusal != nil {
+			checking = true
 			if refusal.Detail != "" {
 				return fmt.Errorf("%w: %s", refusal, refusal.Detail)
 			}
@@ -645,6 +657,7 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 	}
 	serving, err := c.Sites.runs(device, active)
 	if err != nil || serving == "" && active.Stop == nil {
+		unconfigured = true
 		return err
 	}
 	to := []string{serving}
@@ -661,6 +674,59 @@ func (c *Courier) Deliver(ctx context.Context, name string) error {
 		}
 	}
 	return err
+}
+
+// waitingFailures is how long deliveries of one fence may fail before the
+// run reads SiteUnavailable. One failed pass changes nothing.
+const waitingFailures = time.Minute
+
+// failingDelivery is when deliveries of a Device's fence began to fail.
+type failingDelivery struct {
+	fence int64
+	since time.Time
+}
+
+// decideWaiting records why an admitted run the site has not started waits:
+// ServerCheck while the repeated check before a customer install cannot
+// decide, SiteUnavailable while its site is not configured or deliveries
+// have failed for waitingFailures, and WaitingForSite once a delivery
+// succeeds. The first failure's time is kept in memory only, so a restarted
+// coordinator starts again from WaitingForSite. It decides a reason, never a
+// phase, and a reason it cannot record is logged and left for the next pass.
+func (c *Courier) decideWaiting(ctx context.Context, name string, active ops.ActiveOperation, delivered error, checking, unconfigured bool) {
+	now := time.Now()
+	if c.Now != nil {
+		now = c.Now()
+	}
+	if c.Coordinator == nil {
+		return
+	}
+	c.failingMu.Lock()
+	defer c.failingMu.Unlock()
+	if c.failing == nil {
+		c.failing = map[string]failingDelivery{}
+	}
+	first, ok := c.failing[name]
+	if !ok || first.fence != active.Fence {
+		first = failingDelivery{fence: active.Fence, since: now}
+	}
+	reason, since := ops.WaitingForSite, now
+	switch {
+	case delivered == nil && !checking && !unconfigured:
+		delete(c.failing, name)
+	case checking:
+		c.failing[name] = first
+		reason, since = ops.WaitingServerCheck, first.since
+	case unconfigured || now.Sub(first.since) >= waitingFailures:
+		c.failing[name] = first
+		reason, since = ops.WaitingSiteUnavailable, first.since
+	default:
+		c.failing[name] = first
+		return
+	}
+	if err := c.Coordinator.SetWaiting(ctx, name, active.OperationReference, active.Fence, reason, since); err != nil {
+		log.FromContext(ctx).Info("the waiting reason could not be recorded", "device", name, "operation", active.Name, "fence", active.Fence, "reason", string(reason), "error", err.Error())
+	}
 }
 
 // carriesPublicUserData refuses to hand a run that sets public user-data to a
@@ -799,6 +865,19 @@ func (c *Courier) Collect(ctx context.Context) error {
 			// The site names itself; the coordinator records the site it
 			// asked.
 			stored.Result.Site = name
+			// The final step list is merged while the operation still runs,
+			// so the write that ends it closes the merged record. A list the
+			// coordinator drops changes nothing. A list it could not write
+			// holds the result for the next pass, which reads both again.
+			if len(stored.Steps) > 0 && !site.Progressing(stored.Result.Phase) {
+				list := custody.SiteSteps{Device: stored.Result.Device, Operation: stored.Result.Operation, Fence: stored.Result.Fence, Steps: stored.Steps}
+				if err := c.Coordinator.AcceptSteps(ctx, name, list); err != nil && !errors.Is(err, custody.ErrActivityRefused) && !apierrors.IsInvalid(err) {
+					failed = errors.Join(failed, fmt.Errorf("step list from %s for Device %s: %w", name, stored.Device, err))
+					continue
+				} else if err != nil {
+					log.FromContext(ctx).V(1).Info("final step list dropped", "site", name, "device", stored.Result.Device, "operation", stored.Result.Operation.Name, "reason", err.Error())
+				}
+			}
 			if err := c.Coordinator.AcceptResult(ctx, stored.Result); err != nil && !errors.Is(err, custody.ErrStaleFence) {
 				failed = errors.Join(failed, err)
 				continue
@@ -855,7 +934,7 @@ func (c *Courier) collectSteps(ctx context.Context, name string, reports []custo
 				continue
 			}
 			c.dropped[prefix+report.Device] = key
-			droppedSteps.Inc()
+			droppedSteps.WithLabelValues(report.Operation.Kind).Inc()
 			log.FromContext(ctx).V(1).Info("step report dropped", "site", name, "device", report.Device, "operation", report.Operation.Name, "step", report.Step, "sequence", report.Sequence, "reason", err.Error())
 		default:
 			failed = errors.Join(failed, fmt.Errorf("step report from %s for Device %s: %w", name, report.Device, err))

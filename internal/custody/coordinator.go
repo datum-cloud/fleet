@@ -479,6 +479,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		// racing refusal ended an operation that custody then withdrew.
 		if operation != nil && !(operation.OperationStatus().Phase.Ended() && operation.OperationStatus().Phase != result.Phase) {
 			want := resultStatus(*result, operation.OperationStatus())
+			want.Steps = CloseSteps(want.Steps, endedStepState(*result), result.FinishedAt)
 			// A kind that reports steps records how it ended, before the
 			// status that says so, as a step's Event is.
 			if kind := c.Registry.Kind(result.Kind); kind != nil && len(kind.Steps) != 0 && !operation.OperationStatus().Phase.Ended() && !statusEqual(*operation.OperationStatus(), want) {
@@ -534,8 +535,15 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// handoff, and only AcceptActivity changes it. It is kept while the
 	// operation runs, and resultStatus drops it once the operation ends. A
 	// new fence starts without it: a step belongs to the run that reported it.
-	if copiedAtFence(operation.OperationStatus(), *active) {
-		want.Progress = operation.OperationStatus().Progress
+	// The kept step record and the waiting reason have no copy in custody
+	// either, and the record outlives a new fence.
+	current := operation.OperationStatus()
+	if copiedAtFence(current, *active) {
+		want.Progress = current.Progress
+	}
+	want.Steps, want.OmittedSteps = carriedSteps(current, *active)
+	if kind := c.Registry.Kind(active.Kind); kind != nil && len(kind.Steps) != 0 {
+		want.Waiting = admittedWaiting(current, *active, want.Progress)
 	}
 	if sites, ok := c.Sites.(ConfiguredSites); ok && active.Stop != nil && active.Site != "" && !sites.Configured(active.Site) {
 		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
@@ -596,6 +604,8 @@ func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.
 	// Keep what admission recorded.
 	status.Admission, status.AdmittedAt, status.Deadline, status.InputDigest, status.Snapshot = current.Admission, current.AdmittedAt, current.Deadline, current.InputDigest, current.Snapshot
 	status.ResolvedBootstrap = current.ResolvedBootstrap
+	// The kept step record stays; the caller closes its open entry.
+	status.Steps, status.OmittedSteps = current.Steps, current.OmittedSteps
 	return status
 }
 
@@ -658,11 +668,38 @@ func statusEqual(left, right ops.OperationStatus) bool {
 					*value = &truncated
 				}
 			}
+			progress.Drives = slices.Clone(progress.Drives)
+			for index := range progress.Drives {
+				drive := &progress.Drives[index]
+				drive.StartedAt, drive.CompletedAt = secondPointer(drive.StartedAt), secondPointer(drive.CompletedAt)
+			}
 			status.Progress = &progress
+		}
+		status.Steps = slices.Clone(status.Steps)
+		for index := range status.Steps {
+			step := &status.Steps[index]
+			step.StartedAt, step.EndedAt = second(step.StartedAt), secondPointer(step.EndedAt)
+		}
+		if status.Waiting != nil {
+			waiting := *status.Waiting
+			waiting.Since = second(waiting.Since)
+			status.Waiting = &waiting
 		}
 		return status
 	}
 	return reflect.DeepEqual(normalize(left), normalize(right))
+}
+
+func second(at metav1.Time) metav1.Time {
+	return metav1.NewTime(at.UTC().Truncate(time.Second))
+}
+
+func secondPointer(at *metav1.Time) *metav1.Time {
+	if at == nil {
+		return nil
+	}
+	truncated := second(*at)
+	return &truncated
 }
 
 // expireActive fails an active operation whose deadline has passed. Its
@@ -980,6 +1017,9 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 		// run.
 		if current.AdmittedAt != nil {
 			want.Admission, want.AdmittedAt = current.Admission, current.AdmittedAt
+			// It may have run, so it keeps the steps it took, and nobody saw
+			// the last one end.
+			want.Steps, want.OmittedSteps = CloseSteps(current.Steps, ops.StepUnknown, finished), current.OmittedSteps
 		}
 		if d.bootstrap != nil {
 			record := d.bootstrap.Record
@@ -995,6 +1035,7 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 			want.Reason, want.Message = d.reason, d.message
 		}
 		want.Admission = current.Admission
+		want.Waiting = pendingWaiting(current, d.reason, c.now())
 		want.Conditions = slices.Clone(current.Conditions)
 		meta.SetStatusCondition(&want.Conditions, metav1.Condition{Type: ops.ConditionWaiting, Status: metav1.ConditionTrue, ObservedGeneration: operation.GetGeneration(),
 			LastTransitionTime: metav1.NewTime(c.now()), Reason: d.reason, Message: BoundMessage(d.message)})

@@ -384,6 +384,7 @@ func (c Config) window(ctx context.Context, work *site.Work, media *mediaClient,
 			CapabilitySHA256: digest(medium.Capability), TokenSHA256: window.TokenSHA256, ConfigMedium: medium.Data,
 			FetchExpires: window.FetchExpires, ReportExpires: window.ReportExpires, ReportFrom: c.reportFrom(), ReportAddress: plan.reportAddress})
 	}
+	work.Report(ops.StepArmingBoot, nil)
 	if err := work.Step(ctx, site.Step{Name: "media-window", Send: open, Idempotent: true}); err != nil {
 		return mediaWindow{}, err
 	}
@@ -423,6 +424,7 @@ func (c Config) runMedia(ctx context.Context, work *site.Work, spec ops.DeviceIn
 		// delivery as it is, and one a newer fence stopped cannot send
 		// anything.
 		if err != nil && (ctx.Err() == nil || site.DeadlinePassed(ctx)) {
+			work.Undoing(ops.StepUndoing)
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 			defer cancel()
 			c.undoMedia(undo, work, media)
@@ -436,6 +438,8 @@ func (c Config) runMedia(ctx context.Context, work *site.Work, spec ops.DeviceIn
 		}
 		// The installer reports nothing itself: it powers the server off.
 		// What it installed is proven only by the installed OS's report.
+		// So the step that writes the image cannot stall.
+		work.ReportSilent(ops.StepWritingImage, nil)
 		if err := c.awaitOff(ctx, work, mediaBootTarget, window.ReportExpires); err != nil {
 			return nil, err
 		}
@@ -452,6 +456,7 @@ func (c Config) runMedia(ctx context.Context, work *site.Work, spec ops.DeviceIn
 		}
 		steps = append(steps, ops.StepEvidence{Name: "first-boot-report", CompletedAt: metaNow(c.now())})
 	}
+	work.Report(ops.StepCheckingEvidence, nil)
 	if err := c.releaseMedia(ctx, work, media); err != nil {
 		return nil, err
 	}
@@ -469,6 +474,7 @@ type insertPayload struct {
 // empty, inserts both media and reads both URLs back, then arms a one-time
 // boot from media and powers the server on once.
 func (c Config) prepareMedia(ctx context.Context, work *site.Work, media *mediaClient, window mediaWindow, origin string) error {
+	work.Report(ops.StepArmingBoot, nil)
 	if !work.Journaled("media-insert-boot") {
 		if err := c.ejectAll(ctx, work, "media-clear-"); err != nil {
 			return err
@@ -534,6 +540,7 @@ func (c Config) prepareMedia(ctx context.Context, work *site.Work, media *mediaC
 		}
 	}
 	requested := work.Journaled("media-installer-power-on")
+	work.Report(ops.StepPoweringOff, nil)
 	if err := work.Step(ctx, site.Step{Name: "media-installer-power-off", Send: func(ctx context.Context) error { return c.powerOff(ctx, work) }, Idempotent: true}); err != nil {
 		return err
 	}
@@ -541,11 +548,13 @@ func (c Config) prepareMedia(ctx context.Context, work *site.Work, media *mediaC
 		// The BMC must still be able to fetch when it boots.
 		return errors.New("the media fetch window ended before the boot")
 	}
+	work.Report(ops.StepArmingBoot, nil)
 	if err := work.Step(ctx, site.Step{Name: "media-installer-arm", Send: func(ctx context.Context) error { return conn(work).SetBootOnce(ctx, mediaBootTarget) }, Idempotent: true}); err != nil {
 		return err
 	}
 	// Power on is sent once. After a lost response any sign that the boot
 	// began counts, and no sign fails the step.
+	work.Report(ops.StepPoweringOn, nil)
 	return work.Step(ctx, site.Step{
 		Name:    "media-installer-power-on",
 		Payload: powerOn{RequestedAt: c.now().UTC()},
@@ -614,6 +623,7 @@ func (c Config) awaitOff(ctx context.Context, work *site.Work, target string, un
 // never succeed.
 func (c Config) bootReport(ctx context.Context, work *site.Work, media *mediaClient, window mediaWindow, downloads []ops.DownloadInput) error {
 	key := Key(work.Key())
+	work.Report(ops.StepRestartingToDisk, nil)
 	if err := work.Step(ctx, site.Step{Name: "disk-power-off", Send: func(ctx context.Context) error { return c.powerOff(ctx, work) }, Idempotent: true}); err != nil {
 		return err
 	}
@@ -630,6 +640,8 @@ func (c Config) bootReport(ctx context.Context, work *site.Work, media *mediaCli
 	}); err != nil {
 		return err
 	}
+	reportExpires := window.ReportExpires
+	work.Report(ops.StepAwaitingFirstBoot, &reportExpires)
 	poll, _, _, _ := c.durations()
 	for {
 		status, err := media.window(ctx, key)

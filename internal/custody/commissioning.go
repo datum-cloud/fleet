@@ -173,6 +173,7 @@ func DeviceCommissioningKind() Kind {
 			return SpecDigest(operation.(*ops.DeviceCommissioning).Spec)
 		},
 		Naming:   GeneratedName,
+		Steps:    ops.CommissioningSteps,
 		Deadline: CommissioningOverhead,
 		DeadlineFor: func(operation ops.Operation) time.Duration {
 			burnIn := operation.(*ops.DeviceCommissioning).Spec.Plan.Content.BurnIn

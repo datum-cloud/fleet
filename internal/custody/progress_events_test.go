@@ -98,9 +98,9 @@ func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
 	}
 
 	pass := WithEventBudget(e.ctx)
-	report(pass, 0, ops.WipeStepErasing, 1)
+	report(pass, 0, ops.StepErasing, 1)
 	tried(2, "the pass's first change")
-	report(pass, 1, ops.WipeStepErasing, 1)
+	report(pass, 1, ops.StepErasing, 1)
 
 	// A result whose status write conflicts is copied again in the pass.
 	ended := states[2].DeepCopy()
@@ -120,7 +120,7 @@ func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
 		t.Fatalf("the skip was logged %d times, want once:\n%s", got, logged)
 	}
 
-	report(WithEventBudget(e.ctx), 0, ops.WipeStepVerifying, 2)
+	report(WithEventBudget(e.ctx), 0, ops.StepVerifying, 2)
 	tried(2, "the next pass")
 	if ctx.Err() != nil {
 		t.Fatal("the Events held the caller until its own deadline")

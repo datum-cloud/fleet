@@ -176,6 +176,8 @@ spec:
                   state: {type: string, enum: [Started, Written, Failed]}
                   code: {type: string, pattern: '^[a-z-]{1,32}$'}
                   bootstrap: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
+                  # When the latest accepted status arrived: the heartbeat.
+                  lastStatusAt: {type: string, format: date-time}
                   conflict:
                     type: object
                     required: [target, device]

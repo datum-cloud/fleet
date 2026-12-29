@@ -174,7 +174,9 @@ alert on these states:
 | `fleet_delivery_devices_unplaced{reason="Unreadable"}` | Devices whose placement could not be read in the last pass. |
 | `fleet_delivery_payload_sweep_held` | 1 when the last pass deleted no payload, because it could not reconcile or deliver a Device. |
 | `fleet_delivery_operations_waiting_for_site` | Operations that are `Pending` with reason `DeviceUnplaced`: installs, wipes, power changes and other work that starts once a cell serves the Device. An operation queued behind one of them on the same Device is not counted. |
-| `fleet_delivery_step_reports_dropped_total` | Wipe step reports the coordinator refused: for an operation no longer active, an older fence, another site, an unknown step, or older than the report it holds. A steady rise while a wipe runs means its progress is not shown. See [wipe progress](../development/device-custody.md#wipe-progress). |
+| `fleet_delivery_step_reports_dropped_total` | Step reports the coordinator refused, by kind: for an operation no longer active, an older fence, another site, an unknown step, or older than the report it holds. A steady rise while an operation runs means its progress is not shown. See [wipe progress](../development/device-custody.md#wipe-progress). |
+| `fleet_custody_step_entries_merged_total` | Entries the coordinator added to an operation's kept step record, by kind. See [install and burn-in progress](../development/device-custody.md#install-and-burn-in-progress). |
+| `fleet_custody_drive_entries_dropped_total` | Drive erase entries the coordinator dropped from a wipe's report, by kind. A rise means some drive's erase is not shown. |
 | `fleet_delivery_oldest_waiting_for_site_timestamp_seconds` | Unix time since which the oldest of those could have been admitted, or 0 when none waits: its creation, or the end of the last operation on its Device if that is later. |
 
 Both waiting gauges read 0 once the Devices are placed or the operations end,
