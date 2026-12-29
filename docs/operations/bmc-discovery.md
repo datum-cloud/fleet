@@ -649,6 +649,13 @@ boot override. The Machine's power projector reads it beside the full read.
   full pass judges it, so they cannot lock the account out.
 - A server that an allocation starts to hold gets its first read at once.
 
+Turn it on wherever Machines are served. A Machine counts a reading older
+than ten minutes as no reading, and the hourly pass alone leaves most of each
+hour without one, so a power setting would then wait for a reading for most
+of the hour. Each power read writes Device status, which wakes the power
+projector for every Machine of the consumer project, so the manager's work
+grows with allocated servers times Machines every `powerReadInterval`.
+
 ## What is read
 
 Service root, then every Manager and every ComputerSystem (up to 16 of each),

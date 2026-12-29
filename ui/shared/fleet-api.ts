@@ -299,7 +299,16 @@ export interface Machine {
     storage?: { drives: MachineDrive[] };
     currentInstallationRef?: LocalReference;
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
-    power?: { state: PowerState | 'Unknown' };
+    /**
+     * The server's power. A reading older than ten minutes keeps its state but
+     * counts as no reading; pendingSince is when the setting started to differ.
+     */
+    power?: {
+      state: PowerState | 'Unknown';
+      observedAt?: string;
+      pendingSince?: string;
+      bootOverride?: { enabled: 'Disabled' | 'Once' | 'Continuous'; target?: string };
+    };
     /** RequestResolved, Accepted, Bound, NetworkReady and Ready. */
     conditions?: Condition[];
   };

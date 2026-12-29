@@ -328,14 +328,20 @@ func isAttempt(operation *ops.DevicePowerOperation, generation int64, action ops
 }
 
 // retryAt is when the attempt after last may start: a minute after it ended
-// for the first failure that waits, doubling for each one in this
-// generation, to at most an hour. No counter is stored, so deleted
-// operations restart the wait at a minute.
+// for the first failure that waits, doubling for each one since the last
+// attempt of this generation that succeeded, to at most an hour. No counter
+// is stored, so deleted operations restart the wait at a minute.
 func retryAt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction, last *ops.DevicePowerOperation) time.Time {
+	var succeeded time.Time
+	for _, operation := range operations {
+		if isAttempt(operation, generation, action) && operation.Status.Phase == ops.PhaseSucceeded && endedAt(operation).After(succeeded) {
+			succeeded = endedAt(operation)
+		}
+	}
 	failures := 0
 	for _, operation := range operations {
 		if isAttempt(operation, generation, action) && operation.Status.Phase.Ended() && operation.Status.Phase != ops.PhaseSucceeded &&
-			SettingRetry(operation.Status.Reason) == RetryAfterWait {
+			SettingRetry(operation.Status.Reason) == RetryAfterWait && endedAt(operation).After(succeeded) {
 			failures++
 		}
 	}

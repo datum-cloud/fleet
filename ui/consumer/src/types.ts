@@ -9,6 +9,7 @@ import type {
   NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
 import { toServerHardware, type ServerHardware } from './hardware';
+import { currentPower } from '../../shared/power';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   ADOPTED_REASONS,
@@ -156,7 +157,7 @@ export function toMachine(raw: RawMachine): Machine {
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
     // What was last read of a server says nothing once the Machine has none.
-    powerObserved: hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) ? raw.status?.power?.state : undefined,
+    powerObserved: hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) ? currentPower(raw.status?.power) : undefined,
     cpu: cpu.filter(Boolean).join(' · ') || undefined,
     memory: requested?.memory?.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
