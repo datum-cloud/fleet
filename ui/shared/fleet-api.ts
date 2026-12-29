@@ -57,6 +57,7 @@ export interface LabelSelector {
 }
 
 // ---- Observed hardware (MachineCapacity status and Machine allocatedHardware) ----
+// A Machine's allocatedHardware carries no disks; its status.storage lists them.
 
 export interface Hardware {
   firmware?: { bootMode?: string };
@@ -66,6 +67,16 @@ export interface Hardware {
   gpus?: { name: string; vendor?: string; model?: string; memory?: string }[];
   disks?: { name: string; capacity?: string; media?: string; interface?: string }[];
   interfaces?: { name: string; type?: string; speed?: string }[];
+}
+
+/** One drive of a Machine's server. Nothing on it names the physical drive. */
+export interface MachineDrive {
+  /** disk-0, disk-1 and so on; not for display. */
+  name: string;
+  sizeBytes?: number;
+  type?: 'NVMe' | 'SSD' | 'HDD';
+  /** The drive an install writes. At most one drive has it. */
+  boot?: boolean;
 }
 
 // ---- MachineClass (cluster-scoped, consumer projects only) ----
@@ -284,6 +295,8 @@ export interface Machine {
     requestedHardware?: RequestedHardware;
     /** What was actually assigned; absent until bound. */
     allocatedHardware?: { observedAt?: string; hardware: Hardware };
+    /** One row per drive of the allocation's drive manifest; absent without one. */
+    storage?: { drives: MachineDrive[] };
     currentInstallationRef?: LocalReference;
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
     power?: { state: PowerState | 'Unknown' };

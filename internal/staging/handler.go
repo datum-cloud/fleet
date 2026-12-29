@@ -285,7 +285,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
-		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
+		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
+		Storage:            allocation.Storage(record.Spec),
 		Network:            networkStatus,
 		Conditions: []metav1.Condition{
 			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
@@ -595,7 +596,8 @@ func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
-		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
+		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
+		Storage:            allocation.Storage(record.Spec),
 		Conditions:         append(conditions, ready),
 	}
 	status = preserveRequest(claim.Status, status)

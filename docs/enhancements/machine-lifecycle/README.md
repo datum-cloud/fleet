@@ -618,8 +618,8 @@ status:
   allocatedHardware:
     observedAt: "2026-10-27T12:00:00Z"
     # Selected fields from the same hardware shape shown on Machine.
-    # The complete response includes GPUs and interfaces. Proposed: disks
-    # move to status.storage, and the snapshot stops carrying them.
+    # The complete response includes GPUs and interfaces. Disks are in
+    # status.storage; the snapshot does not carry them.
     hardware:
       cpu:
         architecture: amd64
@@ -643,7 +643,8 @@ status:
       # The label and build come from the image catalog at admission.
       image: {name: qualified-linux-20261015, displayName: Qualified Linux, buildDate: "2026-10-15"}
       installedAt: "2026-10-27T12:00:00Z"
-  # Proposed. One row per drive of the allocation's drive manifest.
+  # One row per drive of the allocation's drive manifest. Bays and
+  # healthReadAt are proposed.
   storage:
     healthReadAt: "2026-10-27T12:00:00Z"
     drives:
@@ -1034,7 +1035,13 @@ activity](../machine-activity/README.md) decides which become History lines.
 
 ##### Drives
 
-Proposed. `status.storage` is the one drive summary. The cloud portal, the
+Implemented: `status.storage.drives[]` with `name`, `sizeBytes`, `type` and
+`boot`, and the removal of the disks from `status.allocatedHardware`. Proposed:
+`bay`, health and `healthReadAt`, and erase progress. Until bays are checked on
+a server model, no drive has one, and drives are listed boot disk first, then in
+manifest order.
+
+`status.storage` is the one drive summary. The cloud portal, the
 install dialog and the command line read it. It replaces
 `status.allocatedHardware.hardware.disks`, which the Machine stops carrying;
 MachineCapacity keeps its disk list. The Machine status reconciler is its only
@@ -2323,6 +2330,9 @@ correctness violations.
   and `Replaced` phase, power readings with their time and lasting power
   settings, and the Machine's drive summary with erase progress and drive
   health.
+- 2026-12-29: Implemented the drive summary's names, sizes, types and boot
+  disk, and removed the disks from the Machine's allocated hardware. Bays,
+  health and erase progress remain proposed.
 
 ## Drawbacks
 

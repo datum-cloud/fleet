@@ -2,6 +2,8 @@ package staging
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
@@ -63,6 +66,11 @@ func TestAReservedMachineBindsAnAdoptedServerAndReportsAdopted(t *testing.T) {
 	}
 	if hardware := got.Status.AllocatedHardware; hardware == nil || hardware.Hardware.CPU.Cores != 24 || hardware.Hardware.Memory.Capacity != "128Gi" {
 		t.Fatalf("allocated hardware = %+v", hardware)
+	}
+	// An adopted allocation pins the manifest but no install target here, so
+	// its drives are listed and none is the boot drive.
+	if storage := got.Status.Storage; storage == nil || !reflect.DeepEqual(storage, allocation.Storage(record.Spec)) || len(storage.Drives) != len(record.Spec.Drives) || slices.ContainsFunc(storage.Drives, func(d fleetv1.MachineDrive) bool { return d.Boot }) != (len(record.Spec.TargetDisks) == 1) {
+		t.Fatalf("adopted storage = %+v, targets %v", got.Status.Storage, record.Spec.TargetDisks)
 	}
 	s.requireNoNewOperations(device.Name, before)
 

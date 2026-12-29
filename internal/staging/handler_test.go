@@ -56,8 +56,12 @@ func TestOneMachineAllocatesExclusivelyThenReusesAfterRelease(t *testing.T) {
 	}
 	// Allocated hardware is the allocation's, and status.power belongs to
 	// the power projector alone.
-	if got.Status.AllocatedHardware == nil || !reflect.DeepEqual(got.Status.AllocatedHardware.Hardware, firstAllocation.Spec.Hardware) || got.Status.AllocatedHardware.Hardware.CPU.Cores != 24 {
+	// The disks are in the drive summary, one row per manifest drive.
+	if got.Status.AllocatedHardware == nil || !reflect.DeepEqual(got.Status.AllocatedHardware.Hardware, allocation.MachineHardware(firstAllocation.Spec)) || got.Status.AllocatedHardware.Hardware.CPU.Cores != 24 || got.Status.AllocatedHardware.Hardware.Disks != nil {
 		t.Fatalf("allocated hardware = %#v, allocation %#v", got.Status.AllocatedHardware, firstAllocation.Spec.Hardware)
+	}
+	if storage := got.Status.Storage; storage == nil || len(firstAllocation.Spec.Drives) == 0 || !reflect.DeepEqual(storage, allocation.Storage(firstAllocation.Spec)) || len(storage.Drives) != len(firstAllocation.Spec.Drives) || !storage.Drives[0].Boot {
+		t.Fatalf("storage = %#v, manifest %#v, targets %v", got.Status.Storage, firstAllocation.Spec.Drives, firstAllocation.Spec.TargetDisks)
 	}
 	if got.Status.Power != nil {
 		t.Fatalf("handler wrote status.power = %#v", got.Status.Power)

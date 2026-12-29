@@ -451,9 +451,43 @@ type ExternalAddressAssignment struct {
 type Placement struct {
 	LocationRef LocalReference `json:"locationRef"`
 }
+
+// AllocatedHardwareStatus is the hardware of the Machine's server when Fleet
+// allocated it. Its hardware carries no disks: status.storage lists the
+// server's drives.
 type AllocatedHardwareStatus struct {
 	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
 	Hardware   Hardware     `json:"hardware"`
+}
+
+// MachineStorage is the Machine's drive summary: every drive of its
+// allocation's drive manifest and no other. A drive added to the server after
+// allocation is not listed.
+type MachineStorage struct {
+	Drives []MachineDrive `json:"drives"`
+}
+
+// Machine drive types.
+const (
+	DriveNVMe = "NVMe"
+	DriveSSD  = "SSD"
+	DriveHDD  = "HDD"
+)
+
+// MachineDrive is one drive of the Machine's server. No field names the
+// physical drive: no serial number, model, firmware or location label.
+type MachineDrive struct {
+	// Name is the drive's manifest name, disk-0, disk-1 and so on. It is
+	// stable for the Machine's life and names nothing physical.
+	Name string `json:"name"`
+	// SizeBytes is the drive's capacity. Zero means it was not reported.
+	SizeBytes int64 `json:"sizeBytes,omitempty"`
+	// Type is NVMe when the drive's protocol is NVMe, and otherwise SSD or
+	// HDD from its media. It is empty when neither is known.
+	Type string `json:"type,omitempty"`
+	// Boot marks the drive an install writes: the allocation's one install
+	// target, resolved by serial number. At most one drive has it.
+	Boot bool `json:"boot,omitempty"`
 }
 type NetworkStatus struct {
 	Revision   string                   `json:"revision,omitempty"`
@@ -530,15 +564,18 @@ const (
 )
 
 type MachineStatus struct {
-	Phase                  string                   `json:"phase,omitempty"`
-	Placement              *Placement               `json:"placement,omitempty"`
-	AcceptedProfileRef     *LocalReference          `json:"acceptedProfileRef,omitempty"`
-	RequestedHardware      *RequestedHardwareStatus `json:"requestedHardware,omitempty"`
-	AllocatedHardware      *AllocatedHardwareStatus `json:"allocatedHardware,omitempty"`
-	CurrentInstallationRef *LocalReference          `json:"currentInstallationRef,omitempty"`
-	Network                *NetworkStatus           `json:"network,omitempty"`
-	Power                  *PowerStatus             `json:"power,omitempty"`
-	Conditions             []metav1.Condition       `json:"conditions,omitempty"`
+	Phase              string                   `json:"phase,omitempty"`
+	Placement          *Placement               `json:"placement,omitempty"`
+	AcceptedProfileRef *LocalReference          `json:"acceptedProfileRef,omitempty"`
+	RequestedHardware  *RequestedHardwareStatus `json:"requestedHardware,omitempty"`
+	AllocatedHardware  *AllocatedHardwareStatus `json:"allocatedHardware,omitempty"`
+	// Storage is the drive summary. It is absent unless the allocation
+	// pins a drive manifest, which an allocation-only Machine does not.
+	Storage                *MachineStorage    `json:"storage,omitempty"`
+	CurrentInstallationRef *LocalReference    `json:"currentInstallationRef,omitempty"`
+	Network                *NetworkStatus     `json:"network,omitempty"`
+	Power                  *PowerStatus       `json:"power,omitempty"`
+	Conditions             []metav1.Condition `json:"conditions,omitempty"`
 }
 type Machine struct {
 	metav1.TypeMeta   `json:",inline"`

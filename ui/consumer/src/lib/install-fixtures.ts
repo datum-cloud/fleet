@@ -1,6 +1,6 @@
 import { ApiError } from './api-error';
 import type { Condition } from '../../../shared/conditions';
-import { MACHINE_FINALIZER, type Hardware } from '../../../shared/fleet-api';
+import { MACHINE_FINALIZER, type Hardware, type MachineDrive } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK,
@@ -192,16 +192,15 @@ const CURRENT: Record<string, string> = {
   'os-two-at-once': 'os-two-at-once-a1',
 };
 
-// The parts as a server's controller reports them: names padded or generic, no
-// media or interface for a drive, and no speed for a port.
-const DRIVES = { small: '937692504Ki', large: '3750738264Ki' };
-const drives = (...sizes: (keyof typeof DRIVES)[]) =>
-  sizes.map((size, index) => ({ name: `NVMe_Device${index}_NSID1`, capacity: DRIVES[size] }));
+// The parts as a server's controller reports them: names padded or generic,
+// and no speed for a port. The drives are the Machine's drive summary.
+const DRIVES = { small: 960197124096, large: 3840755982336 };
+const drives = (...sizes: (keyof typeof DRIVES)[]): MachineDrive[] =>
+  sizes.map((size, index) => ({ name: `disk-${index}`, sizeBytes: DRIVES[size], type: 'NVMe', ...(index === 0 && { boot: true }) }));
 const many = (count: number, size: keyof typeof DRIVES) => Array.from({ length: count }, () => size);
-const serverHardware = (disks = drives('small', 'small', ...many(4, 'large'))): Hardware => ({
+const serverHardware = (): Hardware => ({
   cpu: { architecture: 'amd64', model: 'AMD EPYC 9745 128-Core Processor                ', cores: 128 },
   memory: { capacity: '1152Gi' },
-  disks,
   interfaces: ['port-1', 'port-2', 'port-3', 'port-4'].map((name) => ({ name })),
 });
 
@@ -214,6 +213,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       ...bound,
       conditions: (bound.conditions ?? []).map((c) => ({ ...c, lastTransitionTime: ago(6 * DAY - 1) })),
       allocatedHardware: { observedAt: ago(4), hardware: serverHardware() },
+      storage: { drives: drives('small', 'small', ...many(4, 'large')) },
       power: { state: 'On' },
       ...(CURRENT[name] && { currentInstallationRef: { name: CURRENT[name] } }),
       ...status,
@@ -223,11 +223,13 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     conditions: (bound.conditions ?? []).map((c) => ({ lastTransitionTime: ago(6 * DAY - 1), ...(changed.find(({ type }) => type === c.type) ?? c) })),
   });
   const withDrives = (...sizes: (keyof typeof DRIVES)[]) => ({
-    allocatedHardware: { observedAt: ago(4), hardware: serverHardware(drives(...sizes)) },
+    allocatedHardware: { observedAt: ago(4), hardware: serverHardware() },
+    storage: { drives: drives(...sizes) },
   });
   const withoutServer = (reason: string) => ({
     ...withConditions({ type: 'Bound', status: 'False', reason }, { type: 'Ready', status: 'False', reason }),
     allocatedHardware: undefined,
+    storage: undefined,
     power: undefined,
   });
   return [
@@ -274,6 +276,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('release-unproven-installed', { deletionTimestamp: ago(3) }, withConditions({ type: 'Ready', status: 'False', reason: 'ReleaseUnproven' })),
     machine('rejected', {}, {
       allocatedHardware: undefined,
+      storage: undefined,
       power: undefined,
       conditions: [{ type: 'Accepted', status: 'False', reason: 'QuotaDenied', lastTransitionTime: ago(6 * DAY - 1) }],
     }),

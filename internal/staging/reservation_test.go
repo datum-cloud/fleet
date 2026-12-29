@@ -53,6 +53,10 @@ func TestAReservedServerIsBoundAndGivenBackWithoutHardwareWork(t *testing.T) {
 	if err != nil || record == nil || !record.Spec.AllocationOnly || record.Spec.DeviceRef.Name != device.Name {
 		t.Fatalf("allocation = %+v, %v", record, err)
 	}
+	// An allocation-only Machine pins no drive manifest, so it lists no drives.
+	if got.Status.Storage != nil || got.Status.AllocatedHardware == nil {
+		t.Fatalf("allocation-only Machine storage = %+v, hardware %+v", got.Status.Storage, got.Status.AllocatedHardware)
+	}
 
 	if err := s.public.Delete(s.ctx, got); err != nil {
 		t.Fatal(err)

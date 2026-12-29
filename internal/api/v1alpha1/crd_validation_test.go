@@ -10,6 +10,7 @@ import (
 	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
@@ -813,5 +814,47 @@ func TestAnImageLoginUserIsALinuxUserName(t *testing.T) {
 		if errs := validateObject(t, crd, image(user), nil); len(errs) == 0 {
 			t.Errorf("%q was accepted", user)
 		}
+	}
+}
+
+func storageDrive(name string, boot bool) map[string]any {
+	drive := map[string]any{"name": name, "sizeBytes": int64(960197124096), "type": "NVMe"}
+	if boot {
+		drive["boot"] = true
+	}
+	return drive
+}
+
+// The drive summary holds at most one boot drive, and keeps no field that
+// names the physical drive.
+func TestMachineStorageSchema(t *testing.T) {
+	crd := loadCRDs(t)["machines.metal.datumapis.com"]
+	valid := machineWithStatus(map[string]any{"storage": map[string]any{"drives": []any{storageDrive("disk-0", true), storageDrive("disk-1", false)}}})
+	if errs := validateObject(t, crd, valid, nil); len(errs) > 0 {
+		t.Fatalf("valid storage rejected: %v", errs.ToAggregate())
+	}
+	badType := storageDrive("disk-1", false)
+	badType["type"] = "Tape"
+	for name, drives := range map[string][]any{
+		"two boot drives": {storageDrive("disk-0", true), storageDrive("disk-1", true)},
+		"physical name":   {storageDrive("nvme0n1", false)},
+		"unknown type":    {badType},
+	} {
+		if errs := validateObject(t, crd, machineWithStatus(map[string]any{"storage": map[string]any{"drives": drives}}), nil); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+
+	leaky := storageDrive("disk-0", true)
+	leaky["serialNumber"], leaky["model"], leaky["bayLabel"] = "SYNTH0000000001", "EXAMPLE-MODEL", "Front 0"
+	object := machineWithStatus(map[string]any{"storage": map[string]any{"drives": []any{leaky}}})
+	structural, err := structuralschema.NewStructural(internalSchema(t, crd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruning.Prune(object, structural, true)
+	kept := object["status"].(map[string]any)["storage"].(map[string]any)["drives"].([]any)[0].(map[string]any)
+	if len(kept) != 4 || kept["serialNumber"] != nil || kept["model"] != nil || kept["bayLabel"] != nil {
+		t.Fatalf("pruned drive = %v", kept)
 	}
 }

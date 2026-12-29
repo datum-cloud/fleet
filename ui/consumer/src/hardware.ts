@@ -1,13 +1,15 @@
 // A server's hardware as the machine page shows it. Every part and field may be
 // missing, because Fleet reports what the server's own controller says.
 
-import type { Hardware } from '../../shared/fleet-api';
+import type { Hardware, MachineDrive } from '../../shared/fleet-api';
 
 export interface Drive {
   /** Absent when not reported or not readable. */
   bytes?: number;
-  media?: string;
-  interface?: string;
+  /** NVMe, SSD or HDD; absent when not reported. */
+  type?: MachineDrive['type'];
+  /** The drive an install writes. */
+  boot?: boolean;
 }
 
 export interface ServerHardware {
@@ -64,13 +66,17 @@ export function cpuName(model: string | undefined): string | undefined {
   );
 }
 
-// Only what is said: the interface, or without one the drive's own name.
-const saysNvme = ({ name, interface: bus }: { name?: string; interface?: string }) => /nvme/i.test(bus || name || '');
+const toDrive = ({ sizeBytes, type, boot }: Partial<MachineDrive>): Drive => ({
+  bytes: typeof sizeBytes === 'number' && sizeBytes > 0 ? sizeBytes : undefined,
+  ...(type && { type }),
+  ...(boot && { boot: true }),
+});
 
-export function toServerHardware(hw: Hardware | undefined): ServerHardware | undefined {
+/** The server's hardware, with its drives from the Machine's drive summary. */
+export function toServerHardware(hw: Hardware | undefined, storage?: Partial<MachineDrive>[]): ServerHardware | undefined {
   if (!hw) return undefined;
   const { cpu, memory } = hw;
-  const disks = hw.disks ?? [];
+  const drives = (storage ?? []).map(toDrive);
   const count = (value: number | null | undefined) => (typeof value === 'number' && value > 0 ? value : undefined);
   const gpus = new Map<string, number>();
   for (const { vendor, model, memory: size } of hw.gpus ?? []) {
@@ -83,8 +89,8 @@ export function toServerHardware(hw: Hardware | undefined): ServerHardware | und
     cpuModel: cpuName(cpu?.model),
     memory: formatMemorySize(memory?.capacity),
     gpus: [...gpus].map(([text, number]) => `${number} × ${text}`),
-    drives: disks.map(({ capacity, media, interface: bus }) => ({ bytes: parseBytes(capacity), media: media || undefined, interface: bus || undefined })),
-    nvme: disks.length > 0 && disks.every(saysNvme),
+    drives,
+    nvme: drives.length > 0 && drives.every((drive) => drive.type === 'NVMe'),
     ports: hw.interfaces?.length ?? 0,
   };
   const known = [hardware.cores, hardware.cpuModel, hardware.architecture, hardware.memory];
@@ -98,11 +104,11 @@ export function totalStorage(drives: Drive[]): string | undefined {
   return formatDrive(total, total < 10e12 ? 2 : 1);
 }
 
-/** "2 × 960 GB, 4 × 3.84 TB", with the media and interface when reported. */
+/** "2 × 960 GB, 4 × 3.84 TB HDD". NVMe is left out: the drive count says it. */
 export function driveSummary(drives: Drive[], unknownSize: string): string {
   const groups = new Map<string, number>();
-  for (const { bytes, media, interface: bus } of drives) {
-    const text = [bytes ? formatDrive(bytes) : unknownSize, bus, media].filter(Boolean).join(' ');
+  for (const { bytes, type } of drives) {
+    const text = [bytes ? formatDrive(bytes) : unknownSize, type === 'NVMe' ? undefined : type].filter(Boolean).join(' ');
     groups.set(text, (groups.get(text) ?? 0) + 1);
   }
   return [...groups].map(([text, number]) => `${number} × ${text}`).join(', ');
