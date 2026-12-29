@@ -110,7 +110,7 @@ func (i *installer) loggedIn(name string) (*fleetv1.Machine, *fleetv1.Installati
 func (i *installer) wantLogin(installation *fleetv1.Installation, want *fleetv1.InstallationLogin) {
 	i.t.Helper()
 	got := i.current(installation)
-	if got.Status.Phase != InstallationReady || got.Status.Disk != fleetv1.DiskInstalled {
+	if got.Status.Phase != InstallationReady || diskOf(got) != diskWritten {
 		i.t.Fatalf("status = %+v", got.Status)
 	}
 	if login := got.Status.Login; (login == nil) != (want == nil) || (login != nil && *login != *want) {

@@ -465,14 +465,14 @@ func (r Runner) projectPending(ctx context.Context, c claim, profile *fleetv1.Ma
 	return r.writeStatus(ctx, c.claim, profile, status)
 }
 
-// writeStatus keeps status.power, which only the manager's power projector
-// writes.
+// writeStatus keeps status.power and status.operatingSystem, which only the
+// manager's projectors write.
 func (r Runner) writeStatus(ctx context.Context, machine *fleetv1.Machine, profile *fleetv1.MachineProfile, status fleetv1.MachineStatus) error {
 	status, err := withRequestedHardware(machine, profile, status)
 	if err != nil {
 		return err
 	}
-	status.Power = machine.Status.Power
+	status.Power, status.OperatingSystem = machine.Status.Power, machine.Status.OperatingSystem
 	machine.Status = status
 	return r.Client.Status().Update(ctx, machine)
 }

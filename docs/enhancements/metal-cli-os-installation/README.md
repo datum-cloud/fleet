@@ -611,15 +611,17 @@ finds the first request and creates nothing.
 ```text
 $ datumctl metal installations wait worker-01-a41f0b37 --timeout 30m
 Waiting for Installation worker-01-a41f0b37. Ctrl-C stops waiting; the install continues.
-Pending: The installation is waiting for the server.
-Under way: The installation was accepted. Progress is not shown; it may already be running.
+Waiting: Waiting for earlier work on this server to finish.
+Under way: Waiting for the site to start the install.
 Ready: installed debian-13-2-amd64, sha256:3f1c…9a07, at 2026-11-02 15:41 UTC.
 No login: this Installation set no SSH keys.
 ```
 
 `wait` reads the Installation until it finishes. On stderr it reports each
 change of phase or reason with the service's own sentence, so an Installation
-that stays pending says what it waits for. The result, the `Ready` and login
+that stays pending says what it waits for. A reason from the shared waiting
+set reads `Waiting`, and `WaitingForSite`, once the install was accepted,
+reads `Under way`. The result, the `Ready` and login
 lines, goes to stdout. It exits 0 when the Installation is
 ready, 1 when it failed or does not exist, 3 when the time runs out or the
 Installation is deleted while waiting, and 130 when interrupted. Deleting an

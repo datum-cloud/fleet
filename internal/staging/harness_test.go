@@ -421,3 +421,46 @@ func examplePolicy(namespace string) *ops.CleaningPolicy {
 			Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}},
 	}}
 }
+
+// What an ended Installation did to the disk, as status.outcome.diskEffect says.
+const (
+	diskWritten        = "Written"
+	diskMayHaveChanged = "MayHaveChanged"
+)
+
+// diskOf is an Installation's disk effect, or "" before an outcome.
+func diskOf(installation *fleetv1.Installation) string {
+	if outcome := installation.Status.Outcome; outcome != nil {
+		return outcome.DiskEffect
+	}
+	return ""
+}
+
+// untouched reports whether an ended Installation is proven to have left the
+// disk as it was: nothing was sent, or nothing was written.
+func untouched(installation *fleetv1.Installation) bool {
+	disk := diskOf(installation)
+	return disk == "NothingSent" || disk == "Unchanged"
+}
+
+// endedStatus is an ended install operation's status as the custody
+// coordinator writes it: the reason for staff, and the outcome it places that
+// reason in. An admitted operation may have changed the disk; one never
+// admitted sent nothing.
+func endedStatus(phase ops.Phase, reason string, admitted bool) ops.OperationStatus {
+	at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	cause := custody.CauseForReason(custody.OutcomeInstall, reason)
+	rule, _ := custody.CauseRuleFor(cause)
+	outcome := &ops.Outcome{Result: ops.ResultFailed, Cause: &ops.OutcomeCause{Reason: cause, Side: rule.Side, Message: rule.StaffWords}, DiskEffect: ops.DiskMayHaveChanged,
+		Retry: &ops.OutcomeRetry{Safety: ops.RetryUnsafe}, Next: ops.NextReinstall, NextMessage: rule.StaffWords}
+	status := ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &at, Outcome: outcome}
+	switch {
+	case !admitted:
+		outcome.Result, outcome.DiskEffect, outcome.DiskProof = ops.ResultRefused, ops.DiskNothingSent, ops.ProofNotAdmitted
+	case phase == ops.PhaseCancelled:
+		outcome.Result, status.AdmittedAt = ops.ResultInterrupted, &at
+	default:
+		status.AdmittedAt = &at
+	}
+	return status
+}

@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
 	"go.datum.net/fleet/internal/sshkeys"
@@ -28,6 +29,8 @@ import (
 const (
 	phaseReady  = "Ready"
 	phaseFailed = "Failed"
+	// phaseReplaced is final: a later install succeeded.
+	phaseReplaced = "Replaced"
 )
 
 const (
@@ -47,7 +50,7 @@ const overWorkload = fleetv1.PredecessorExistingWorkload
 
 // finished reports whether the service wrote an Installation's result.
 func finished(installation *fleetv1.Installation) bool {
-	return installation.Status.Phase == phaseReady || installation.Status.Phase == phaseFailed
+	return installation.Status.Phase == phaseReady || installation.Status.Phase == phaseFailed || installation.Status.Phase == phaseReplaced
 }
 
 // belongs reports whether an Installation is the Machine's: the service
@@ -63,9 +66,21 @@ func belongs(installation *fleetv1.Installation, machine *fleetv1.Machine) bool 
 }
 
 // mayHaveWritten reports whether a failed Installation may have written the
-// disk. A result without a disk value is treated as if it may have.
+// disk. A result without an outcome is treated as if it may have.
 func mayHaveWritten(installation *fleetv1.Installation) bool {
-	return installation.Status.Phase == phaseFailed && installation.Status.Disk != fleetv1.DiskUnchanged
+	if installation.Status.Phase != phaseFailed {
+		return false
+	}
+	outcome := installation.Status.Outcome
+	return outcome == nil || outcome.DiskEffect != "NothingSent" && outcome.DiskEffect != "Unchanged"
+}
+
+// diskEffect is what an ended Installation did to the disk, or "".
+func diskEffect(installation *fleetv1.Installation) string {
+	if outcome := installation.Status.Outcome; outcome != nil {
+		return outcome.DiskEffect
+	}
+	return ""
 }
 
 // predecessorOf is the name of the Installation this one replaces, or None.
@@ -297,7 +312,7 @@ func printInstallationTable(w io.Writer, h *history, items []fleetv1.Installatio
 		installation := &items[index]
 		created := installation.CreationTimestamp
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", installation.Name, installation.Spec.MachineRef.Name, installation.Spec.ImageRef.Name,
-			orDash(installation.Status.Phase), orDash(installation.Status.Disk), tableTime(&created), tableTime(installation.Status.CompletedAt), h.currentMark(installation))
+			orDash(installation.Status.Phase), orDash(diskEffect(installation)), tableTime(&created), tableTime(installation.Status.CompletedAt), h.currentMark(installation))
 	}
 	return tw.Flush()
 }
@@ -419,7 +434,7 @@ func describe(w io.Writer, h *history, installation *fleetv1.Installation) {
 	}
 	fmt.Fprintf(tw, "Replaces:\t%s\n", replaces)
 	fmt.Fprintf(tw, "Phase:\t%s\n", orDash(installation.Status.Phase))
-	fmt.Fprintf(tw, "Disk:\t%s\n", orDash(installation.Status.Disk))
+	fmt.Fprintf(tw, "Disk:\t%s\n", orDash(diskEffect(installation)))
 	created := installation.CreationTimestamp
 	fmt.Fprintf(tw, "Created:\t%s\n", longTime(&created))
 	fmt.Fprintf(tw, "Completed:\t%s\n", longTime(installation.Status.CompletedAt))
@@ -756,16 +771,20 @@ func waitFor(ctx context.Context, c client.Client, namespace, name string, initi
 }
 
 // progressLine is the phase and the service's sentence. The phase Installing
-// begins at admission, so until the service says that the server is installing,
-// the line says only that the install is under way.
+// begins once the server job exists, so while the job waits the line says
+// Waiting, and from admission until the site's first step it says only that
+// the install is under way.
 func progressLine(installation *fleetv1.Installation) string {
 	if installation.Status.Phase == "" {
 		return "Not yet seen by the service."
 	}
 	line := installation.Status.Phase
 	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil && ready.Message != "" {
-		if ready.Reason == "InstallationAdmitted" {
+		switch reason := ops.WaitingReason(ready.Reason); {
+		case reason == ops.WaitingForSite:
 			line = "Under way"
+		case ops.WaitingMessages[reason] != "":
+			line = "Waiting"
 		}
 		line += ": " + ready.Message
 	}

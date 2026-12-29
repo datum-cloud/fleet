@@ -5,7 +5,7 @@
 import { findCondition } from '../../shared/conditions';
 import {
   BOOTSTRAP_NOCLOUD,
-  INSTALLATION_DISK,
+  INSTALLATION_DISK_EFFECT,
   type ExpectedPredecessor,
   type Installation,
   type MachineImage,
@@ -51,6 +51,8 @@ export interface Install {
   startUnknown: boolean;
   deleting: boolean;
   reason?: string;
+  /** The ended install's cause, in Fleet's customer words. */
+  cause?: string;
   createdAt?: string;
   /** When Fleet created the server job. */
   startedAt?: string;
@@ -61,9 +63,13 @@ export interface Install {
   login?: Login;
 }
 
-// The reasons that end the second of two installs asked for at about the same
+// The cause that ends the second of two installs asked for at about the same
 // time. Fleet refuses it before it runs.
-const SECOND_REASONS = new Set(['PredecessorMismatch', 'PredecessorUnknown']);
+const SECOND_REASONS = new Set(['OvertakenByInstall']);
+
+// The waiting reasons of an install Fleet has not started. WaitingForSite is
+// admitted, and may be running.
+const WAITING_REASONS = new Set(['PredecessorInstalling', 'ServerBusy', 'ServerCheck', 'SiteUnavailable', 'AddressUnavailable', 'Delayed']);
 
 const LINUX_USER = /^[a-z_][a-z0-9_-]{0,31}$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/;
@@ -90,11 +96,11 @@ export function toInstall(raw: Installation): Install {
   const ready = findCondition(conditions, 'Ready');
   const reason = ready?.reason ?? accepted?.reason;
   const phase: Install['phase'] =
-    status.phase === 'Ready'
+    status.phase === 'Ready' || status.phase === 'Replaced'
       ? 'installed'
       : status.phase === 'Failed'
         ? 'failed'
-        : status.phase === 'Installing' && reason !== 'AwaitingAdmission'
+        : status.phase === 'Installing' && !WAITING_REASONS.has(reason ?? '')
           ? 'installing'
           : 'waiting';
   const refused = accepted?.status === 'False' || SECOND_REASONS.has(reason ?? '');
@@ -111,9 +117,10 @@ export function toInstall(raw: Installation): Install {
     phase,
     // A phase this page does not know may have a job.
     hasJob: !!status.resolvedImage || (!!status.phase && status.phase !== 'Pending'),
-    startUnknown: phase === 'installing' && ready?.reason === 'InstallationAdmitted',
+    startUnknown: phase === 'installing' && ready?.reason === 'WaitingForSite',
     deleting: !!raw.metadata.deletionTimestamp,
     reason,
+    cause: status.outcome?.cause?.message,
     createdAt: raw.metadata.creationTimestamp,
     startedAt: accepted?.status === 'True' ? accepted.lastTransitionTime : undefined,
     // A refusal has no completedAt.
@@ -122,8 +129,9 @@ export function toInstall(raw: Installation): Install {
     // image means a server job existed, and InstallationConflict that one Fleet
     // did not expect does.
     touchedDisk:
-      status.disk !== INSTALLATION_DISK.unchanged &&
-      !(refused && !status.disk && !status.resolvedImage && reason !== 'InstallationConflict'),
+      status.outcome?.diskEffect !== INSTALLATION_DISK_EFFECT.nothingSent &&
+      status.outcome?.diskEffect !== INSTALLATION_DISK_EFFECT.unchanged &&
+      !(refused && !status.outcome && !status.resolvedImage && reason !== 'InstallationConflict'),
     lastRunUID: status.lastRunUID,
     login: phase === 'installed' ? toLogin(status.login) : undefined,
   };
@@ -268,11 +276,9 @@ export function osView(machine: OsMachine, installs: Install[]): OsView {
   // lastRunUID can name an install that ran and whose record was deleted since.
   const known = new Set(mine.map((install) => install.uid));
   const failures = since.filter((install) => !isSecond(install));
-  const touched =
-    since.some(({ touchedDisk, lastRunUID }) => touchedDisk || (!!lastRunUID && lastRunUID !== 'None' && !known.has(lastRunUID))) ||
-    // Fleet gives this reason only after a run that may have changed the server.
-    // Without a failure to show for it, that run's record was deleted.
-    (failures.length === 0 && since.some(({ reason }) => reason === 'PredecessorUnknown'));
+  const touched = since.some(
+    ({ touchedDisk, lastRunUID }) => touchedDisk || (!!lastRunUID && lastRunUID !== 'None' && !known.has(lastRunUID)),
+  );
   if (failures.length > 0) {
     return {
       state: {
@@ -344,10 +350,10 @@ export const waitReason = (install: Install) => INSTALL_WAIT_WORDS[install.reaso
 // install that may have changed the disk.
 const NOTHING_INSTALLED_REASONS = new Set(['SSHLoginUnavailable', SERVER_TAKEN_BACK_REASON]);
 export const saysNothingInstalled = ({ reason = '', touchedDisk }: Install) => NOTHING_INSTALLED_REASONS.has(reason) && !touchedDisk;
-function failureCause({ reason = '', touchedDisk }: Install): string {
+function failureCause({ reason = '', cause, touchedDisk }: Install): string {
   if (touchedDisk && reason === SERVER_TAKEN_BACK_REASON) return INSTALL_WORDS.takenBackUnrecorded;
   if (touchedDisk && NOTHING_INSTALLED_REASONS.has(reason)) return INSTALL_FAILURE_DEFAULT;
-  return INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
+  return cause ?? INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
 }
 
 /** Why an install failed, and what to do about it while the page offers installs, or where else to do it. */

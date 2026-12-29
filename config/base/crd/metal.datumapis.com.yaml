@@ -508,6 +508,36 @@ spec:
                 type: object
                 required: [name]
                 properties: {name: {type: string}}
+              operatingSystem:
+                type: object
+                description: What is on the Machine's disk, and the install that waits or runs. The OS projector is its only writer. Absent while the Machine holds no server.
+                required: [state]
+                properties:
+                  state: {type: string, enum: [NotInstalled, ExistingSystem, Waiting, Installing, Reinstalling, Installed, Unknown, Erasing]}
+                  current:
+                    type: object
+                    description: The last OS an install proved on the disk.
+                    required: [installationRef]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                      installedAt: {type: string, format: date-time}
+                  attempt:
+                    type: object
+                    description: The install that waits or runs.
+                    required: [installationRef]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                  lastFailure:
+                    type: object
+                    description: The newest attempt after the current install that ended without success and was not cancelled.
+                    required: [installationRef, outcome]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                      outcome: {type: string, enum: [Failed, NotAccepted, NotConfirmed, Interrupted]}
+                      endedAt: {type: string, format: date-time}
               network:
                 type: object
                 properties:
@@ -1026,11 +1056,56 @@ spec:
                 properties:
                   user: {type: string, minLength: 1, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]*$', description: The image's login user.}
                   address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: "The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes. Fleet removes the login before it releases the server, because another server may get the address next. When the provider takes the server back, the removal can come shortly after."}
-              disk:
-                type: string
-                description: What this Installation did to the install disk. MayHaveChanged means that Fleet cannot rule out a change.
-                enum: [Unchanged, MayHaveChanged, Installed]
               completedAt: {type: string, format: date-time}
+              outcome:
+                type: object
+                description: How the Installation ended, in customer words. Written once, with the result.
+                required: [result, diskEffect, retry, next]
+                properties:
+                  result: {type: string, enum: [Installed, Failed, NotAccepted, NotConfirmed, Interrupted, Cancelled]}
+                  stoppedAt: {type: string, enum: [WaitingForSite, PreparingServer, StartingInstaller, WritingDisk, FirstBoot]}
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason: {type: string, minLength: 1, maxLength: 64}
+                      side: {type: string, enum: [NeedsYou, ProviderSide]}
+                      message: {type: string, minLength: 1, maxLength: 256}
+                  diskEffect: {type: string, enum: [NothingSent, Unchanged, MayHaveChanged, Written]}
+                  diskProof: {type: string, maxLength: 64}
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety: {type: string, enum: [Safe, AfterFix, Unsafe]}
+                      reason: {type: string, maxLength: 256}
+                  next: {type: string, enum: [TryAgain, Reinstall, ChooseImage, FixKeys, InstallWithoutKeys, ReplaceWorkload, NewMachine, ContactSupport, None]}
+              progress:
+                type: object
+                description: The install's five customer steps, from admission on.
+                required: [steps]
+                properties:
+                  steps:
+                    type: array
+                    maxItems: 5
+                    items:
+                      type: object
+                      required: [name, state]
+                      properties:
+                        name: {type: string, enum: [WaitingForSite, PreparingServer, StartingInstaller, WritingDisk, FirstBoot]}
+                        state: {type: string, enum: [Pending, Running, Stopping, Done, Skipped, Failed, Cancelled, Unknown]}
+                        startedAt: {type: string, format: date-time}
+                        endedAt: {type: string, format: date-time}
+                  lastReportAt: {type: string, format: date-time}
+                  reportExpected: {type: boolean}
+                  stepDeadline: {type: string, format: date-time}
+                  deadline: {type: string, format: date-time}
+              replacedBy:
+                type: object
+                description: The later Installation that succeeded and replaced this one.
+                required: [name]
+                properties: {name: {type: string, minLength: 1}}
+              replacedAt: {type: string, format: date-time}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}

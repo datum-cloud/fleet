@@ -3,7 +3,7 @@ import type { Condition } from '../../../shared/conditions';
 import { MACHINE_FINALIZER, type Hardware, type MachineDrive } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
-  INSTALLATION_DISK,
+  INSTALLATION_DISK_EFFECT,
   SSH_KEYS_BOOTSTRAP,
   type Installation,
   type MachineImage,
@@ -50,7 +50,7 @@ type Status = NonNullable<Installation['status']>;
 
 const MESSAGE = 'Operator text about device-example that no customer may read.';
 const conditions = (accepted: Condition['status'], ready: Condition['status'], reason: string, time: string): Condition[] => [
-  { type: 'Accepted', status: accepted, reason: accepted === 'True' ? 'InstallationAdmitted' : reason, message: MESSAGE, lastTransitionTime: time },
+  { type: 'Accepted', status: accepted, reason: accepted === 'True' ? 'OperationAdmitted' : reason, message: MESSAGE, lastTransitionTime: time },
   { type: 'Ready', status: ready, reason, message: MESSAGE, lastTransitionTime: time },
 ];
 
@@ -60,12 +60,12 @@ export const STATUS = {
   queued: (time: string): Status => ({
     phase: 'Installing',
     resolvedImage: { name: 'debian-12', digest: DIGEST },
-    conditions: conditions('True', 'False', 'AwaitingAdmission', time),
+    conditions: conditions('Unknown', 'False', 'ServerBusy', time),
   }),
   admitted: (time: string): Status => ({
     phase: 'Installing',
     resolvedImage: { name: 'debian-12', digest: DIGEST },
-    conditions: conditions('True', 'False', 'InstallationAdmitted', time),
+    conditions: conditions('True', 'False', 'WaitingForSite', time),
   }),
   installing: (time: string): Status => ({
     phase: 'Installing',
@@ -76,7 +76,7 @@ export const STATUS = {
     phase: 'Ready',
     resolvedImage: { name: 'debian-12', digest: DIGEST },
     completedAt: time,
-    disk: INSTALLATION_DISK.installed,
+    outcome: { result: 'Installed', stoppedAt: 'FirstBoot', diskEffect: INSTALLATION_DISK_EFFECT.written, retry: { safety: 'Safe' }, next: 'None' },
     login,
     conditions: conditions('True', 'True', 'FirstBootVerified', time),
   }),
@@ -85,7 +85,7 @@ export const STATUS = {
     phase: 'Failed',
     resolvedImage: { name: 'debian-12', digest: DIGEST },
     completedAt: time,
-    disk,
+    outcome: disk ? { result: 'Failed', diskEffect: disk, retry: { safety: 'Safe' }, next: 'TryAgain' } : undefined,
     conditions: conditions('True', 'False', reason, time),
   }),
   /** Refused before a job existed. Fleet writes no completedAt for it. */
@@ -139,7 +139,7 @@ export function fixtureInstallList(): Installation[] {
   return [
     fixtureInstall('train-03', 'train-03-a1', ago(13), STATUS.installing(ago(12))),
     fixtureInstall('os-waiting', 'os-waiting-a1', ago(2), STATUS.waiting('AddressUnavailable', ago(2))),
-    fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('MachineNotBound', ago(25))),
+    fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('Delayed', ago(25))),
     fixtureInstall('os-queued', 'os-queued-a1', ago(4), STATUS.queued(ago(3))),
     fixtureInstall('os-installed', 'os-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('release-blocked-installed', 'release-blocked-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
@@ -151,14 +151,14 @@ export function fixtureInstallList(): Installation[] {
       ...replaces('os-reinstalled-a1'),
       imageRef: { name: 'ubuntu-24-04' },
     }),
-    fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed('StepFailed', ago(40), INSTALLATION_DISK.mayHaveChanged)),
+    fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed('StepFailed', ago(40), INSTALLATION_DISK_EFFECT.mayHaveChanged)),
     fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused('ImageWithdrawn', ago(59))),
     fixtureInstall('os-reinstall-failed', 'os-reinstall-failed-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall(
       'os-reinstall-failed',
       'os-reinstall-failed-a2',
       ago(60),
-      STATUS.failed('DeviceUnplaced', ago(50), INSTALLATION_DISK.unchanged),
+      STATUS.failed('DeviceUnplaced', ago(50), INSTALLATION_DISK_EFFECT.unchanged),
       replaces('os-reinstall-failed-a1')
     ),
     fixtureInstall('os-reinstall-lost', 'os-reinstall-lost-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
@@ -170,11 +170,11 @@ export function fixtureInstallList(): Installation[] {
       replaces('os-reinstall-lost-a1')
     ),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
-    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('PredecessorMismatch', ago(70))),
-    fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), STATUS.refused('PredecessorUnknown', ago(59))),
+    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('OvertakenByInstall', ago(70))),
+    fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), { ...STATUS.refused('OvertakenByInstall', ago(59)), lastRunUID: 'uid-deleted' }),
     fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), {
       ...STATUS.refused('ServerTakenBack', ago(59)),
-      disk: INSTALLATION_DISK.unchanged,
+      outcome: { result: 'NotAccepted', diskEffect: INSTALLATION_DISK_EFFECT.nothingSent, retry: { safety: 'Unsafe' }, next: 'NewMachine' },
     }),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(10), STATUS.installing(ago(9))),
   ].map(acceptedEarlier);
@@ -319,7 +319,7 @@ export function installStore({
       const machine = spec.machineRef.name;
       const now = new Date().toISOString();
       const bound = hasServer(machine);
-      all().push(fixtureInstall(machine, name, now, STATUS.waiting(bound ? 'AddressUnavailable' : 'MachineNotBound', now), spec));
+      all().push(fixtureInstall(machine, name, now, STATUS.waiting(bound ? 'AddressUnavailable' : 'Delayed', now), spec));
       if (!bound) return;
       advance(name, () => STATUS.installing(new Date().toISOString()), WAITING_MS, () =>
         advance(name, () => STATUS.installed(new Date().toISOString(), loginFor(spec.imageRef.name)), INSTALLING_MS, () => onInstalled(machine, name))

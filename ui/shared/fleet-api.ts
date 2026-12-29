@@ -315,6 +315,8 @@ export interface Machine {
     /** How a deleted Machine's release stands; erase is absent unless an erase reports a step. */
     release?: { erase?: { step: EraseStep } };
     currentInstallationRef?: LocalReference;
+    /** What is on the disk, and the install that waits or runs. Absent while the Machine holds no server. */
+    operatingSystem?: MachineOperatingSystem;
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
     /**
      * The server's power. A reading older than ten minutes keeps its state but
@@ -329,6 +331,33 @@ export interface Machine {
     /** RequestResolved, Accepted, Bound, NetworkReady and Ready. */
     conditions?: Condition[];
   };
+}
+
+/** An image as the catalog labelled it when the install was admitted. */
+export interface MachineOSImage {
+  name: string;
+  displayName?: string;
+  buildDate?: string;
+}
+
+/** Machine status.operatingSystem. The OS projector is its only writer. */
+export interface MachineOperatingSystem {
+  state:
+    | 'NotInstalled'
+    | 'ExistingSystem'
+    | 'Waiting'
+    | 'Installing'
+    | 'Reinstalling'
+    | 'Installed'
+    | 'Unknown'
+    | 'Erasing'
+    | (string & {});
+  /** The last OS an install proved on the disk. */
+  current?: { installationRef: LocalReference; image?: MachineOSImage; installedAt?: string };
+  /** The install that waits or runs. */
+  attempt?: { installationRef: LocalReference; image?: MachineOSImage };
+  /** The newest attempt after current that ended without success and was not cancelled. A marker, never a state. */
+  lastFailure?: { installationRef: LocalReference; image?: MachineOSImage; outcome: string; endedAt?: string };
 }
 
 /** Held on a Machine until Fleet's release and cleanup complete. */

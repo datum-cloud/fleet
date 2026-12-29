@@ -152,7 +152,7 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 	// it. The keys stay, and its refusal is stored.
 	older := installation("keys")
 	older.ResourceVersion, older.Spec.SSHAuthorizedKeys = get("keys").ResourceVersion, nil
-	older.Status = InstallationStatus{Phase: "Failed", Disk: DiskUnchanged}
+	older.Status = InstallationStatus{Phase: "Failed"}
 	if err := api.Status().Update(ctx, older); err != nil {
 		t.Fatal(err)
 	}
@@ -160,13 +160,16 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 		t.Fatalf("stored %+v", stored)
 	}
 
-	for _, disk := range []string{DiskUnchanged, DiskMayHaveChanged, DiskInstalled} {
+	for _, disk := range []string{"NothingSent", "Unchanged", "MayHaveChanged", "Written"} {
 		current := get("keys")
-		current.Status = InstallationStatus{Phase: "Ready", Disk: disk, Login: &InstallationLogin{User: "debian", Address: "2001:db8::22"}}
+		outcome := &InstallationOutcome{Result: InstallResultFailed, StoppedAt: InstallStepWritingDisk, DiskEffect: disk, DiskProof: "None",
+			Cause: &InstallationCause{Reason: "Interrupted", Side: InstallSideProviderSide, Message: "The install was interrupted on Datum's side."},
+			Retry: InstallationRetry{Safety: "Unsafe", Reason: "The disk may have changed. Reinstall to replace what's on it."}, Next: InstallNextReinstall}
+		current.Status = InstallationStatus{Phase: "Ready", Outcome: outcome, Login: &InstallationLogin{User: "debian", Address: "2001:db8::22"}}
 		if err := api.Status().Update(ctx, current); err != nil {
 			t.Fatalf("%s: %v", disk, err)
 		}
-		if status := get("keys").Status; status.Disk != disk || status.Login == nil || *status.Login != (InstallationLogin{User: "debian", Address: "2001:db8::22"}) {
+		if status := get("keys").Status; status.Outcome == nil || *status.Outcome.Cause != *outcome.Cause || status.Outcome.DiskEffect != disk || status.Login == nil || *status.Login != (InstallationLogin{User: "debian", Address: "2001:db8::22"}) {
 			t.Fatalf("stored %+v", status)
 		}
 	}
@@ -179,8 +182,11 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 		t.Fatalf("stored login %+v", login)
 	}
 	for name, status := range map[string]InstallationStatus{
-		"a disk value of its own":  {Disk: "Unknown"},
-		"a disk value in lower":    {Disk: "installed"},
+		"a disk effect of its own": {Outcome: &InstallationOutcome{Result: InstallResultFailed, DiskEffect: "Unknown", Retry: InstallationRetry{Safety: "Safe"}, Next: InstallNextTryAgain}},
+		"a result of its own":      {Outcome: &InstallationOutcome{Result: "Succeeded", DiskEffect: "Written", Retry: InstallationRetry{Safety: "Safe"}, Next: InstallNextNone}},
+		"a staff next request":     {Outcome: &InstallationOutcome{Result: InstallResultFailed, DiskEffect: "Unchanged", Retry: InstallationRetry{Safety: "Safe"}, Next: "ResetBMC"}},
+		"a customer step of none":  {Progress: &InstallationProgress{Steps: []InstallationStep{{Name: "WritingImage", State: InstallStepRunning}}}},
+		"a step state of its own":  {Progress: &InstallationProgress{Steps: []InstallationStep{{Name: InstallStepWritingDisk, State: "Stalled"}}}},
 		"a login with no user":     {Login: &InstallationLogin{Address: "192.0.2.10"}},
 		"a login user too long":    {Login: &InstallationLogin{User: strings.Repeat("a", 33), Address: "192.0.2.10"}},
 		"a login user for a shell": {Login: &InstallationLogin{User: "a;b", Address: "192.0.2.10"}},

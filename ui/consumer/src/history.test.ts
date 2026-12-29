@@ -53,19 +53,20 @@ describe('the history', () => {
   it('never says that an install started, nor that a second one failed', () => {
     const list = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine(), [toInstall(fixtureInstall('m', 'a', t(5), status))], images).slice(0, -3);
     expect(list(STATUS.waiting('AddressUnavailable', t(6)))).toEqual(['Debian 12 requested']);
-    expect(list(STATUS.queued(t(6)))).toEqual(['Debian 12 install accepted', 'Debian 12 requested']);
+    expect(list(STATUS.queued(t(6)))).toEqual(['Debian 12 requested']);
+    expect(list(STATUS.admitted(t(6)))).toEqual(['Debian 12 install accepted', 'Debian 12 requested']);
     // Fleet took it on, and it ended before it began on the server.
     const expired = { ...STATUS.failed('Expired', t(9)), conditions: STATUS.failed('Expired', t(6)).conditions };
     expect(list(expired)).toEqual(['Debian 12 install failed', 'Debian 12 install accepted', 'Debian 12 requested']);
     expect(list(STATUS.refused('ImageWithdrawn', t(6)))).toEqual(['Debian 12 install failed', 'Debian 12 requested']);
-    expect(list(STATUS.refused('PredecessorMismatch', t(6)))).toEqual(["Debian 12 install didn't run", 'Debian 12 requested']);
+    expect(list(STATUS.refused('OvertakenByInstall', t(6)))).toEqual(["Debian 12 install didn't run", 'Debian 12 requested']);
   });
 
   it('says that the server was taken back, and that the install did not run only when that is known', () => {
     const ended = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine('False'), [toInstall(fixtureInstall('m', 'a', t(5), status))], images)[0];
     const refused = STATUS.refused('ServerTakenBack', t(6));
     expect(ended(refused)).toBe("Debian 12 install didn't run because the server was taken back");
-    expect(ended({ ...refused, disk: 'MayHaveChanged' })).toBe('Debian 12 install has no recorded result. The server was taken back.');
+    expect(ended({ ...refused, outcome: { result: 'NotConfirmed', diskEffect: 'MayHaveChanged', retry: { safety: 'Unsafe' }, next: 'NewMachine' } })).toBe('Debian 12 install has no recorded result. The server was taken back.');
   });
 
   it('leaves out an event without a time', () => {

@@ -45,14 +45,14 @@ describe('which install the card shows', () => {
   });
 
   it('puts the running install before one that waits, whichever was asked for first', () => {
-    const waits = install('b', 1, STATUS.waiting('InstallationInProgress', T(1)));
+    const waits = install('b', 1, STATUS.waiting('PredecessorInstalling', T(1)));
     const runs = install('c', 2, STATUS.installing(T(2)));
     const { state, second } = view(machine(), waits, runs);
     expect(brief(state)).toEqual(['installing', 'c']);
     expect(second).toBe('waiting');
   });
 
-  it.each(['PredecessorMismatch', 'PredecessorUnknown'])('notes the second of two at once (%s), never as failed', (reason) => {
+  it.each(['OvertakenByInstall'])('notes the second of two at once (%s), never as failed', (reason) => {
     for (const status of [STATUS.refused(reason, T(5)), STATUS.failed(reason, T(5))]) {
       const { state, second } = view(machine('a'), A, install('b', 1, status));
       expect(brief(state)).toEqual(['installed', 'a']);
@@ -62,7 +62,7 @@ describe('which install the card shows', () => {
 
   // Such as one from a dialog opened before the last install ended.
   it('notes a second one refused while the first still waits or runs', () => {
-    const refused = install('c', 11, STATUS.refused('PredecessorMismatch', T(11)));
+    const refused = install('c', 11, STATUS.refused('OvertakenByInstall', T(11)));
     for (const status of [STATUS.installing(T(10)), STATUS.waiting('AddressUnavailable', T(10))]) {
       const { state, second } = view(machine('a'), A, install('b', 10, status, 'a'), refused);
       expect(brief(state)[1]).toBe('b');
@@ -75,7 +75,7 @@ describe('which install the card shows', () => {
   });
 
   it('puts one with a server job before an older one without', () => {
-    const waits = install('b', 1, STATUS.waiting('InstallationInProgress', T(1)));
+    const waits = install('b', 1, STATUS.waiting('PredecessorInstalling', T(1)));
     expect(brief(view(machine(), waits, install('c', 2, STATUS.queued(T(2)))).state)).toEqual(['waiting', 'c']);
   });
 
@@ -83,14 +83,14 @@ describe('which install the card shows', () => {
     const { state, second } = view(
       machine(),
       install('a', 1, STATUS.failed('StepFailed', T(5))),
-      install('b', 2, STATUS.refused('PredecessorUnknown', T(5)))
+      install('b', 2, STATUS.refused('OvertakenByInstall', T(5)))
     );
     expect(brief(state)).toEqual(['failed', 'a']);
     expect(second).toBe('refused');
   });
 
   it('drops the note once a later install ends', () => {
-    const second = install('b', 1, STATUS.refused('PredecessorMismatch', T(5)));
+    const second = install('b', 1, STATUS.refused('OvertakenByInstall', T(5)));
     const later = install('c', 10, STATUS.installed(T(20), LOGIN), 'a');
     expect(view(machine('c'), A, second, later).second).toBeUndefined();
   });
@@ -105,7 +105,7 @@ describe('which install the card shows', () => {
   });
 
   it('takes an install without a machine UID by name when it is not older than the machine', () => {
-    const waiting = install('a', 0, { ...STATUS.waiting('MachineNotBound', T(0)), machineUID: undefined });
+    const waiting = install('a', 0, { ...STATUS.waiting('Delayed', T(0)), machineUID: undefined });
     expect(brief(view(machine(), waiting).state)).toEqual(['waiting', 'a']);
   });
 
@@ -145,7 +145,7 @@ describe('after a failed reinstall', () => {
   it('hides it when Fleet names a run whose record was deleted', () => {
     const refused = install('c', 20, { ...STATUS.refused('ImageWithdrawn', T(21)), lastRunUID: 'uid-deleted' }, 'a');
     expect(failed(view(machine('a'), A, refused).state)).toMatchObject({ touched: true, previous: undefined });
-    const second = install('d', 20, { ...STATUS.refused('PredecessorUnknown', T(21)), lastRunUID: 'uid-deleted' }, 'a');
+    const second = install('d', 20, { ...STATUS.refused('OvertakenByInstall', T(21)), lastRunUID: 'uid-deleted' }, 'a');
     expect(view(machine('a'), A, second).state).toMatchObject({ kind: 'installed', install: { login: undefined } });
   });
 
@@ -170,26 +170,28 @@ describe('after a failed reinstall', () => {
 describe('whether the disk was left alone', () => {
   const refused = STATUS.refused('ImageWithdrawn', T(2));
   const resolvedImage = { name: 'debian-12', digest: 'sha256:0' };
+  const outcome = (diskEffect: string) => ({ outcome: { result: 'NotAccepted', diskEffect, retry: { safety: 'Safe' }, next: 'TryAgain' } });
   it.each([
     ['a refusal', refused, false],
-    ['a refusal that says Unchanged', { ...refused, disk: 'Unchanged', resolvedImage }, false],
-    ['a refusal that says otherwise', { ...refused, disk: 'MayHaveChanged' }, true],
-    ['a refusal with a value this page does not know', { ...refused, disk: 'SomethingNew' }, true],
+    ['a refusal that says NothingSent', { ...refused, ...outcome('NothingSent') }, false],
+    ['a refusal that says Unchanged', { ...refused, ...outcome('Unchanged'), resolvedImage }, false],
+    ['a refusal that says otherwise', { ...refused, ...outcome('MayHaveChanged') }, true],
+    ['a refusal with a value this page does not know', { ...refused, ...outcome('SomethingNew') }, true],
     ['a refusal after a server job existed', { ...refused, resolvedImage }, true],
     ['a refusal for a conflict', STATUS.refused('InstallationConflict', T(2)), true],
     ['a failure', STATUS.failed('StepFailed', T(2)), true],
   ])('%s', (_, status, touched) => expect(toInstall(install('a', 1, status)).touchedDisk).toBe(touched));
 
   it.each([
-    ['PredecessorUnknown, whose run was deleted', STATUS.refused('PredecessorUnknown', T(2)), 'disk-changed'],
-    ['a mismatch that names a deleted run', { ...STATUS.refused('PredecessorMismatch', T(2)), lastRunUID: 'uid-deleted' }, 'disk-changed'],
-    ['a mismatch after nothing', { ...STATUS.refused('PredecessorMismatch', T(2)), lastRunUID: 'None' }, 'none'],
+    ['an unknown predecessor, whose run was deleted', { ...STATUS.refused('OvertakenByInstall', T(2)), lastRunUID: 'uid-deleted' }, 'disk-changed'],
+    ['a mismatch that names a deleted run', { ...STATUS.refused('OvertakenByInstall', T(2)), lastRunUID: 'uid-deleted' }, 'disk-changed'],
+    ['a mismatch after nothing', { ...STATUS.refused('OvertakenByInstall', T(2)), lastRunUID: 'None' }, 'none'],
   ])('is not claimed when the only record is a second refused with %s', (_, status, kind) => {
     expect(view(machine(), install('b', 1, status))).toEqual({ state: { kind }, second: 'refused', settling: false });
   });
 
-  it('hides the login after a PredecessorUnknown whose run was deleted', () => {
-    const second = install('b', 10, STATUS.refused('PredecessorUnknown', T(11)), 'a');
+  it('hides the login after a second whose earlier run was deleted', () => {
+    const second = install('b', 10, { ...STATUS.refused('OvertakenByInstall', T(11)), lastRunUID: 'uid-deleted' }, 'a');
     expect(view(machine('a'), A, second).state).toMatchObject({ kind: 'installed', install: { name: 'a', login: undefined } });
   });
 });
@@ -228,7 +230,7 @@ describe('what the page offers', () => {
     const can = (status: NonNullable<Installation['status']> | undefined) => canCancel(toInstall({ ...install('a', 1, {}), status }));
     expect(can(undefined)).toBe(true);
     expect(can(STATUS.waiting('AddressUnavailable', T(1)))).toBe(true);
-    expect(can({ ...STATUS.waiting('MachineNotBound', T(1)), resolvedImage: { name: 'x', digest: 'y' } })).toBe(false);
+    expect(can({ ...STATUS.waiting('Delayed', T(1)), resolvedImage: { name: 'x', digest: 'y' } })).toBe(false);
     expect(can(STATUS.queued(T(1)))).toBe(false);
     expect(can(STATUS.installing(T(1)))).toBe(false);
     expect(can({ phase: 'SomethingNew' })).toBe(false);
@@ -284,7 +286,7 @@ describe('what the page offers', () => {
     for (const installs of [[], [A], [install('b', 10, STATUS.failed('StepFailed', T(20)))]]) {
       expect(view(unbound, ...installs).state).toEqual({ kind: 'no-server' });
     }
-    expect(brief(view(unbound, install('b', 10, STATUS.waiting('MachineNotBound', T(10)))).state)).toEqual(['waiting', 'b']);
+    expect(brief(view(unbound, install('b', 10, STATUS.waiting('Delayed', T(10)))).state)).toEqual(['waiting', 'b']);
     // Being released, it keeps its last state, unless it lost the server: then the login may lead to someone else's.
     expect(view({ ...machine(undefined, { conditions: unbound.conditions }), deletingSince: T(30) }).state).toEqual({ kind: 'no-server' });
     const released = view({ ...unbound, deletingSince: T(30) }, A).state;

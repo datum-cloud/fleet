@@ -911,7 +911,8 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 
 // preserveRequest carries forward the fields other writers own: the
 // projectors' requested-hardware snapshot with its RequestResolved
-// condition, power and the power request's condition, and the installation handler's current installation.
+// condition, power and the power request's condition, the OS projector's OS
+// status, and the installation handler's current installation.
 // This handler replaces Machine status wholesale and must never drop or
 // rewrite them. It also keeps the transition time of every condition whose
 // status is unchanged, so a write caused by any other change does not move
@@ -920,6 +921,7 @@ func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus 
 	next.RequestedHardware = current.RequestedHardware
 	next.Power = current.Power
 	next.CurrentInstallationRef = current.CurrentInstallationRef
+	next.OperatingSystem = current.OperatingSystem
 	if resolved := apiMeta.FindStatusCondition(current.Conditions, controller.ConditionRequestResolved); resolved != nil {
 		next.Conditions = append(next.Conditions, *resolved)
 	}
@@ -1011,7 +1013,11 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		if template.ServePower {
 			power.Requests = template.Allocator
 		}
-		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power)
+		// The OS projector reads the Machine's Installations and the
+		// allocation's installation operations, and is the only writer of
+		// the Machine's OS status.
+		system := manager.OSProjector{Client: binding.Client, Live: binding.Live, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power, system)
 		if template.ServeSessions {
 			handlers.Session = SessionHandler{Handler: handler, Gateways: template.Gateways}
 		}

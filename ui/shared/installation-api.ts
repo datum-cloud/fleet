@@ -9,17 +9,63 @@
 import type { Condition } from './conditions';
 import type { LocalReference, ObjectMeta, TypedLocalReference } from './fleet-api';
 
-export type InstallationPhase = 'Pending' | 'Installing' | 'Ready' | 'Failed';
+/** Ready, Failed and Replaced are final. Replaced: a later install succeeded, so this one's OS is no longer on the disk. */
+export type InstallationPhase = 'Pending' | 'Installing' | 'Ready' | 'Failed' | 'Replaced';
 
 /** ExistingWorkload lets an install erase a workload Fleet did not install. The portal reads it and never sends it. */
 export type ExpectedPredecessor = { type: 'None' } | { type: 'Installation'; name: string } | { type: 'ExistingWorkload' };
 
-/** What an ended install did to the disk. */
-export const INSTALLATION_DISK = {
+/** What an ended install did to the disk (status.outcome.diskEffect). */
+export const INSTALLATION_DISK_EFFECT = {
+  nothingSent: 'NothingSent',
   unchanged: 'Unchanged',
   mayHaveChanged: 'MayHaveChanged',
-  installed: 'Installed',
+  written: 'Written',
 } as const;
+
+/** How an install ended (status.outcome.result). */
+export type InstallationResult = 'Installed' | 'Failed' | 'NotAccepted' | 'NotConfirmed' | 'Interrupted' | 'Cancelled';
+
+/** The five customer steps of an install, in order. */
+export type InstallationStepName = 'WaitingForSite' | 'PreparingServer' | 'StartingInstaller' | 'WritingDisk' | 'FirstBoot';
+
+export type InstallationStepState = 'Pending' | 'Running' | 'Stopping' | 'Done' | 'Skipped' | 'Failed' | 'Cancelled' | 'Unknown';
+
+/** The request a customer can make next. Clients fill in the Machine's state when they build it. */
+export type InstallationNext =
+  | 'TryAgain'
+  | 'Reinstall'
+  | 'ChooseImage'
+  | 'FixKeys'
+  | 'InstallWithoutKeys'
+  | 'ReplaceWorkload'
+  | 'NewMachine'
+  | 'ContactSupport'
+  | 'None';
+
+/** How an Installation ended, in customer words. Written once, with the result. */
+export interface InstallationOutcome {
+  result: InstallationResult | (string & {});
+  /** Unset on NotAccepted and Cancelled. */
+  stoppedAt?: InstallationStepName | (string & {});
+  /** Unset on Installed. Side is unset when it needs no explaining. */
+  cause?: { reason: string; side?: 'NeedsYou' | 'ProviderSide' | (string & {}); message: string };
+  /** One of INSTALLATION_DISK_EFFECT. */
+  diskEffect: string;
+  diskProof?: string;
+  /** Offer Try again only when Safe; reason says why not, in customer words. */
+  retry: { safety: 'Safe' | 'AfterFix' | 'Unsafe' | (string & {}); reason?: string };
+  next: InstallationNext | (string & {});
+}
+
+/** The install's customer steps, from admission on. */
+export interface InstallationProgress {
+  steps: { name: InstallationStepName | (string & {}); state: InstallationStepState | (string & {}); startedAt?: string; endedAt?: string }[];
+  lastReportAt?: string;
+  reportExpected?: boolean;
+  stepDeadline?: string;
+  deadline?: string;
+}
 
 /** The one spec.bootstrapConfigRef.name Fleet takes. The CRD wants it with SSH keys, and refuses it without. */
 export const SSH_KEYS_BOOTSTRAP = 'ssh-authorized-keys';
@@ -34,7 +80,7 @@ export interface InstallationSpec {
   sshAuthorizedKeys?: string[];
 }
 
-/** One install request. Its spec never changes, and Ready and Failed are final. */
+/** One install request. Its spec never changes, and Ready, Failed and Replaced are final. */
 export interface Installation {
   apiVersion?: string;
   kind?: string;
@@ -49,12 +95,16 @@ export interface Installation {
     /** The last install that may have changed the server when Fleet first saw this one, or None. */
     lastRunUID?: string;
     /** Set once a server job exists. */
-    resolvedImage?: { name: string; digest: string };
+    resolvedImage?: { name: string; digest: string; displayName?: string; buildDate?: string };
+    /** Set on every final result, a refusal included. */
     completedAt?: string;
+    outcome?: InstallationOutcome;
+    progress?: InstallationProgress;
+    /** Only with the phase Replaced: the later install, and when it completed. */
+    replacedBy?: LocalReference;
+    replacedAt?: string;
     /** How to sign in to the installed system. Without an address, Fleet couldn't confirm one. */
     login?: { user?: string; address?: string };
-    /** One of INSTALLATION_DISK. */
-    disk?: string;
     /** Accepted and Ready. */
     conditions?: Condition[];
   };
