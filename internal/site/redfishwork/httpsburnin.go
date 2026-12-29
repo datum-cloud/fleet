@@ -84,7 +84,7 @@ func (HTTPSBurnIn) ReportedStep(journaled string) (string, bool) {
 
 var burnInFlow = bootFlow{record: stepBurnInRecord, window: custody.HTTPSBurnInWindow, enrollRoot: custody.HTTPSBurnInEnrollRoot, powerOff: custody.HTTPSBurnInPowerOff,
 	arm: custody.HTTPSBurnInArm, powerOn: custody.HTTPSBurnInPowerOn, restore: custody.HTTPSBurnInRestore, close: custody.HTTPSBurnInClose,
-	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, firmware: firmwareStepsOf("netburnin"), noun: "burn-in", purpose: "a burn-in commissioning", armOn: true}
+	windowRecord: burnInWindowRecord, enrollRecord: burnInEnrollRecord, firmware: firmwareStepsOf("netburnin"), noun: "burn-in", purpose: "a burn-in commissioning", armOn: true, notStarted: ops.CauseBurnInNotStarted}
 
 // burnInStatusStale is how old the image's last status may be while the
 // worker waits for the verdict. The image reports every

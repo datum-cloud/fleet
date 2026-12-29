@@ -66,6 +66,10 @@ func (in *Observation) deepCopy() *Observation {
 	if in.Result != nil {
 		result := *in.Result
 		result.Evidence = slices.Clone(in.Result.Evidence)
+		if in.Result.FinalPower != nil {
+			power := *in.Result.FinalPower
+			result.FinalPower = &power
+		}
 		out.Result = &result
 	}
 	if in.Progress != nil {

@@ -252,6 +252,65 @@ spec:
                   finishedAt:
                     type: string
                     format: date-time
+                  # How the operation ended, decided once by the coordinator. It never
+                  # changes after.
+                  outcome:
+                    type: object
+                    required: [result, next]
+                    properties:
+                      result:
+                        type: string
+                        enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                      stoppedAt:
+                        type: string
+                        maxLength: 63
+                      cause:
+                        type: object
+                        required: [reason, message]
+                        properties:
+                          reason:
+                            type: string
+                            maxLength: 63
+                          side:
+                            type: string
+                            enum: [Customer, Datum, Site, Server]
+                          message:
+                            type: string
+                            maxLength: 512
+                      diskEffect:
+                        type: string
+                        enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                      diskProof:
+                        type: string
+                        enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                      retry:
+                        type: object
+                        required: [safety]
+                        properties:
+                          safety:
+                            type: string
+                            enum: [Safe, AfterFix, Unsafe]
+                          reason:
+                            type: string
+                            maxLength: 256
+                      next:
+                        type: string
+                        enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                      nextMessage:
+                        type: string
+                        maxLength: 256
+                  # The site's read of the server's power after the operation's last
+                  # command. A reading, never evidence.
+                  finalPower:
+                    type: object
+                    required: [state, observedAt]
+                    properties:
+                      state:
+                        type: string
+                        maxLength: 32
+                      observedAt:
+                        type: string
+                        format: date-time
                   evidence:
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
@@ -295,6 +354,65 @@ spec:
                   finishedAt:
                     type: string
                     format: date-time
+                  # How the operation ended, decided once by the coordinator. It never
+                  # changes after.
+                  outcome:
+                    type: object
+                    required: [result, next]
+                    properties:
+                      result:
+                        type: string
+                        enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                      stoppedAt:
+                        type: string
+                        maxLength: 63
+                      cause:
+                        type: object
+                        required: [reason, message]
+                        properties:
+                          reason:
+                            type: string
+                            maxLength: 63
+                          side:
+                            type: string
+                            enum: [Customer, Datum, Site, Server]
+                          message:
+                            type: string
+                            maxLength: 512
+                      diskEffect:
+                        type: string
+                        enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                      diskProof:
+                        type: string
+                        enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                      retry:
+                        type: object
+                        required: [safety]
+                        properties:
+                          safety:
+                            type: string
+                            enum: [Safe, AfterFix, Unsafe]
+                          reason:
+                            type: string
+                            maxLength: 256
+                      next:
+                        type: string
+                        enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                      nextMessage:
+                        type: string
+                        maxLength: 256
+                  # The site's read of the server's power after the operation's last
+                  # command. A reading, never evidence.
+                  finalPower:
+                    type: object
+                    required: [state, observedAt]
+                    properties:
+                      state:
+                        type: string
+                        maxLength: 32
+                      observedAt:
+                        type: string
+                        format: date-time
                   evidence:
                     type: object
                     x-kubernetes-preserve-unknown-fields: true
@@ -792,6 +910,65 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # How the operation ended, decided once by the coordinator. It never
+              # changes after.
+              outcome:
+                type: object
+                required: [result, next]
+                properties:
+                  result:
+                    type: string
+                    enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                  stoppedAt:
+                    type: string
+                    maxLength: 63
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 63
+                      side:
+                        type: string
+                        enum: [Customer, Datum, Site, Server]
+                      message:
+                        type: string
+                        maxLength: 512
+                  diskEffect:
+                    type: string
+                    enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                  diskProof:
+                    type: string
+                    enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety:
+                        type: string
+                        enum: [Safe, AfterFix, Unsafe]
+                      reason:
+                        type: string
+                        maxLength: 256
+                  next:
+                    type: string
+                    enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                  nextMessage:
+                    type: string
+                    maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -912,6 +1089,8 @@ spec:
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
+            - rule: '!has(oldSelf.outcome) || (has(self.outcome) && self.outcome == oldSelf.outcome)'
+              message: an operation's outcome never changes once recorded
         required:
         - spec
 ---
@@ -1246,6 +1425,65 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # How the operation ended, decided once by the coordinator. It never
+              # changes after.
+              outcome:
+                type: object
+                required: [result, next]
+                properties:
+                  result:
+                    type: string
+                    enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                  stoppedAt:
+                    type: string
+                    maxLength: 63
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 63
+                      side:
+                        type: string
+                        enum: [Customer, Datum, Site, Server]
+                      message:
+                        type: string
+                        maxLength: 512
+                  diskEffect:
+                    type: string
+                    enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                  diskProof:
+                    type: string
+                    enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety:
+                        type: string
+                        enum: [Safe, AfterFix, Unsafe]
+                      reason:
+                        type: string
+                        maxLength: 256
+                  next:
+                    type: string
+                    enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                  nextMessage:
+                    type: string
+                    maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -1369,6 +1607,8 @@ spec:
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
+            - rule: '!has(oldSelf.outcome) || (has(self.outcome) && self.outcome == oldSelf.outcome)'
+              message: an operation's outcome never changes once recorded
         required:
         - spec
 ---
@@ -1614,6 +1854,18 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 properties:
@@ -1906,6 +2158,18 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 properties:
@@ -2275,6 +2539,65 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # How the operation ended, decided once by the coordinator. It never
+              # changes after.
+              outcome:
+                type: object
+                required: [result, next]
+                properties:
+                  result:
+                    type: string
+                    enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                  stoppedAt:
+                    type: string
+                    maxLength: 63
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 63
+                      side:
+                        type: string
+                        enum: [Customer, Datum, Site, Server]
+                      message:
+                        type: string
+                        maxLength: 512
+                  diskEffect:
+                    type: string
+                    enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                  diskProof:
+                    type: string
+                    enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety:
+                        type: string
+                        enum: [Safe, AfterFix, Unsafe]
+                      reason:
+                        type: string
+                        maxLength: 256
+                  next:
+                    type: string
+                    enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                  nextMessage:
+                    type: string
+                    maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -2361,6 +2684,8 @@ spec:
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
+            - rule: '!has(oldSelf.outcome) || (has(self.outcome) && self.outcome == oldSelf.outcome)'
+              message: an operation's outcome never changes once recorded
         required:
         - spec
 ---
@@ -2867,6 +3192,65 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # How the operation ended, decided once by the coordinator. It never
+              # changes after.
+              outcome:
+                type: object
+                required: [result, next]
+                properties:
+                  result:
+                    type: string
+                    enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                  stoppedAt:
+                    type: string
+                    maxLength: 63
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 63
+                      side:
+                        type: string
+                        enum: [Customer, Datum, Site, Server]
+                      message:
+                        type: string
+                        maxLength: 512
+                  diskEffect:
+                    type: string
+                    enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                  diskProof:
+                    type: string
+                    enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety:
+                        type: string
+                        enum: [Safe, AfterFix, Unsafe]
+                      reason:
+                        type: string
+                        maxLength: 256
+                  next:
+                    type: string
+                    enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                  nextMessage:
+                    type: string
+                    maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 properties:
@@ -2966,6 +3350,8 @@ spec:
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
+            - rule: '!has(oldSelf.outcome) || (has(self.outcome) && self.outcome == oldSelf.outcome)'
+              message: an operation's outcome never changes once recorded
         required:
         - spec
 ---
@@ -3186,6 +3572,65 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              # How the operation ended, decided once by the coordinator. It never
+              # changes after.
+              outcome:
+                type: object
+                required: [result, next]
+                properties:
+                  result:
+                    type: string
+                    enum: [Succeeded, Failed, Refused, Interrupted, Unknown, Stopped, Cancelled]
+                  stoppedAt:
+                    type: string
+                    maxLength: 63
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason:
+                        type: string
+                        maxLength: 63
+                      side:
+                        type: string
+                        enum: [Customer, Datum, Site, Server]
+                      message:
+                        type: string
+                        maxLength: 512
+                  diskEffect:
+                    type: string
+                    enum: [NothingSent, Unchanged, MayHaveChanged, Written]
+                  diskProof:
+                    type: string
+                    enum: [NotAdmitted, NotDelivered, BootWindowNeverOpened, InstallerConfigNeverTaken, InstallerBeforeWrite, InstallerWritten, Erased, None]
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety:
+                        type: string
+                        enum: [Safe, AfterFix, Unsafe]
+                      reason:
+                        type: string
+                        maxLength: 256
+                  next:
+                    type: string
+                    enum: [Retry, ResetBMC, Reinstall, Wipe, FixServer, ChooseImage, None]
+                  nextMessage:
+                    type: string
+                    maxLength: 256
+              # The site's read of the server's power after the operation's last
+              # command. A reading, never evidence.
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 properties:
@@ -3223,6 +3668,8 @@ spec:
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
+            - rule: '!has(oldSelf.outcome) || (has(self.outcome) && self.outcome == oldSelf.outcome)'
+              message: an operation's outcome never changes once recorded
         required:
         - spec
 ---

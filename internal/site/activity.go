@@ -147,7 +147,10 @@ type activity struct {
 	pending bool
 	// sticky is a step no journaled step replaces, such as Undoing.
 	sticky bool
-	report func(Activity)
+	// reached is the last step the run began before any undo. The result
+	// carries it as the step the run stopped at.
+	reached string
+	report  func(Activity)
 }
 
 // Report records that the run began a step. deadline is when the step must
@@ -191,6 +194,11 @@ func (w *Work) report(step string, deadline *time.Time, sticky, silent bool) {
 	a.current.ServerSilent = silent
 	a.current.LastReportAt = cloneTime(a.heard)
 	a.pending = false
+	// Resuming is a takeover, not a step of the run's work: the earlier
+	// process's steps are what the run reached.
+	if !sticky && !a.sticky && step != ops.StepResuming {
+		a.reached = step
+	}
 	a.sticky = a.sticky || sticky
 	a.published = now
 	report := a.current.clone()
@@ -206,6 +214,16 @@ func appendStep(steps []custody.SiteStep, step custody.SiteStep) []custody.SiteS
 		steps = slices.Delete(steps, 1, 1+over)
 	}
 	return steps
+}
+
+// reached is the last step the run began before it undid anything, or empty.
+func (w *Work) reached() string {
+	if w == nil || w.activity == nil {
+		return ""
+	}
+	w.activity.mu.Lock()
+	defer w.activity.mu.Unlock()
+	return w.activity.reached
 }
 
 // stepped reports the step a journaled step begins, if the kind names one.

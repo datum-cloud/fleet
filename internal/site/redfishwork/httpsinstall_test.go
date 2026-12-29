@@ -1660,6 +1660,20 @@ func TestHTTPSInstallFailuresUndoWithoutPower(t *testing.T) {
 			if wantMessage != "" && result.Message != wantMessage {
 				t.Fatalf("status message %q, want %q", result.Message, wantMessage)
 			}
+			// The site names only the causes it observed, and every failure
+			// carries what the disk proofs read: the window was opened, and
+			// what the endpoint shows of it and of the installer.
+			wantCause := map[string]ops.CauseReason{"config-consumed": ops.CauseInstallerNotStarted, "off-before-written": ops.CauseServerPoweredOff}[scenario]
+			if result.Cause != wantCause || result.Unsent {
+				t.Fatalf("cause %q, unsent %v, want %q", result.Cause, result.Unsent, wantCause)
+			}
+			var proofs ops.InstallationEvidence
+			if err := json.Unmarshal(result.Evidence, &proofs); err != nil || proofs.Window == nil || !proofs.Window.Opened {
+				t.Fatalf("evidence %s", result.Evidence)
+			}
+			if scenario == "installer-failed" && (proofs.Installer == nil || proofs.Installer.State != httpsboot.InstallerFailed || proofs.Installer.Code != "uuid-mismatch" || !proofs.Window.ConfigHandedOut) {
+				t.Fatalf("installer evidence %s", result.Evidence)
+			}
 			if r.restored() != wantRestored {
 				t.Fatalf("boot settings restored %v", r.restored())
 			}

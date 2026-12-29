@@ -245,6 +245,9 @@ type bootFlow struct {
 	// the customer's take it, never an install, whose other disks keep the
 	// customer's data.
 	armOn bool
+	// notStarted is the cause a fetch window that ended with nothing
+	// running names.
+	notStarted ops.CauseReason
 }
 
 // hidesURIOff refuses a flow that does not arm on, on a BMC that hides
@@ -254,7 +257,7 @@ const hidesURIOff = "this BMC hides HttpBootUri while the server is off; Fleet a
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
 	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn, orderReturn: stepInstallOrderReturn,
-	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation"}
+	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation", notStarted: ops.CauseInstallerNotStarted}
 
 // as is the flow the worker runs: the install's, unless another kind
 // borrowed the worker's boot steps.
@@ -826,6 +829,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
 		err = appendCause(ctx, err, k.leftoverNote(work))
+		err = k.withProofs(ctx, work, plan, adopted, err)
 	}()
 	// A run that finds its own journal takes over one an earlier site
 	// process began.
@@ -1002,12 +1006,47 @@ func appendCauseOf(noun string, ctx context.Context, cause error, clause string)
 	case errors.As(cause, &refusal):
 		return &custody.Refusal{Reason: refusal.Reason, Message: refusal.Message + suffix}
 	case errors.As(cause, &failure):
-		return &site.Cause{Message: failure.Message + suffix, Err: cause}
+		return &site.Cause{Message: failure.Message + suffix, Err: cause, Outcome: failure.Outcome}
 	case site.DeadlinePassed(ctx):
 		return &site.Cause{Message: "the operation's deadline passed" + suffix, Err: cause}
 	}
 	return &site.Cause{Message: "the " + noun + " stopped before it finished" + suffix, Err: cause}
 }
+
+// withProofs attaches to an install's failure the evidence its disk effect
+// rests on: whether the boot window was opened, and, read once more from
+// the boot endpoint after the undo, the window's fate and the installer's
+// last status. The coordinator reads the proofs from them, never from the
+// message. A window the endpoint cannot show this run's adds nothing but
+// that it was opened, which proves nothing. Only the install's own flow
+// attaches it; a kind that borrows the worker's boot steps has its own
+// evidence.
+func (k HTTPSInstall) withProofs(ctx context.Context, work *site.Work, plan installPlan, adopted bool, cause error) error {
+	if k.flow != nil || cause == nil {
+		return cause
+	}
+	_, requested, err := journalEntry(work, stepInstallWindow)
+	if err != nil {
+		return cause
+	}
+	proofs := ops.InstallationEvidence{Window: &ops.BootWindowEvidence{Opened: requested || adopted}}
+	if proofs.Window.Opened {
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReadWithin)
+		defer cancel()
+		status, found, err := k.endpoint().Window(read, plan.key)
+		if err == nil && found && ownWindow(work, status) {
+			// An endpoint too old to say whether it handed the config out
+			// is read as having handed it out.
+			proofs.Window.Closed, proofs.Window.ConfigHandedOut = status.Closed, status.ConfigHandedOut() || status.ConfigTaken == nil
+			proofs.Installer = &ops.InstallerStatusEvidence{State: status.Installer.State, Code: status.Installer.Code}
+		}
+	}
+	return &site.FailedWith{Err: cause, Evidence: proofs}
+}
+
+// proofReadWithin bounds the read of the boot endpoint that a failure's
+// proofs rest on.
+const proofReadWithin = 10 * time.Second
 
 // closeAttempts is how often a verified install tries to close its window.
 const closeAttempts = 3
@@ -2441,7 +2480,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 	for {
 		power, powerErr := watch.read(ctx, written)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
-			return &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+			return &site.Cause{Message: "the BMC reports another system", Err: powerErr, Outcome: ops.CauseWrongServer}
 		}
 		status, read, err := k.readWindow(ctx, work, plan, window)
 		if err != nil {
@@ -2459,19 +2498,19 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			heardInstall(work, k.now(), status, &served)
 			switch {
 			case status.Closed:
-				return &site.Cause{Message: "the install window closed before the installer finished"}
+				return &site.Cause{Message: "the install window closed before the installer finished", Outcome: ops.CauseTimedOut}
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
 				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + blockedBy(plan.serial, status.Installer)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
-					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
+					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it", Outcome: k.as().notStarted}
 				}
 				if status.ConfigHandedOut() {
 					return &site.Cause{Message: fetchEndedUnreported + configHandedOut + ", so an installer may be running"}
 				}
-				return &site.Cause{Message: fetchEndedUnreported + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
+				return &site.Cause{Message: fetchEndedUnreported + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched, Outcome: k.as().notStarted}
 			}
 		}
 		written = read && status.Installer.State == httpsboot.InstallerWritten
@@ -2484,7 +2523,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 					offSince = k.now()
 				}
 				if k.now().Sub(offSince) > k.offGrace() {
-					return &site.Cause{Message: "the server powered off before the installer reported the disk written"}
+					return &site.Cause{Message: "the server powered off before the installer reported the disk written", Outcome: ops.CauseServerPoweredOff}
 				}
 			} else {
 				offSince = time.Time{}

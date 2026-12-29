@@ -16,6 +16,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Assignment is the handoff payload: one admitted operation, its fence and
@@ -719,9 +720,20 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
 	prepared := ""
+	// work is the run's, and unbegun is set only once the begun record
+	// proved that no site process began the assignment. A record in doubt,
+	// or any path that never read it, leaves it false: unsent is a proof,
+	// never a default. Neither applies to a stop.
+	var work *Work
+	unbegun, runStarted := false, r.now()
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		message = joinNotes(message, prepared)
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
+		if work != nil {
+			result.StoppedAt = work.reached()
+			result.FinalPower = finalPower(work, runStarted)
+			result.Unsent = phase == ops.PhaseFailed && unbegun && reason != ReasonStale && !r.journaled(assignment)
+		}
 		return r.Results.Put(assignment.Device, result)
 	}
 	// failWith stores a Failed result and logs it at the site. The stored
@@ -734,6 +746,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			attrs = append(attrs, "error", cause.Error())
 		}
 		r.logger().ErrorContext(ctx, "site operation failed", attrs...)
+		// A passed deadline is the coordinator's to name: whatever the
+		// step saw last is not why the run ended.
+		if reason != custody.ReasonDeadlineExceeded {
+			result.Cause = observedCause(cause)
+		}
 		return finish(ops.PhaseFailed, reason, message, evidence)
 	}
 	fail := func(reason, message string, cause error) (custody.SiteResult, error) {
@@ -766,7 +783,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if assignment.Stop != nil {
 		return r.settle(ctx, assignment, finish, failWith)
 	}
-	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving(), clock: r.Now}
+	work = &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving(), clock: r.Now}
 	work.activity = &activity{report: func(report Activity) { r.reportActivity(ctx, assignment, report) }}
 	work.reporter, _ = r.Kinds[assignment.Operation.Kind].(StepReporter)
 	work.progress = func(phase ops.Phase, evidence any) error {
@@ -833,7 +850,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			// to begin.
 			return fail(ReasonStale, "the operation's deadline passed before any site process began it; nothing was sent", nil)
 		}
-		lost = began
+		lost, unbegun = began, !began
 	}
 	// A kind that must not run twice is recovered, not run, when an earlier
 	// process began it, and when a run stopped here starts after the
@@ -911,7 +928,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		// refusal included, is reported as unknown.
 		var proven *custody.Refusal
 		if err == nil || errors.As(err, &proven) {
-			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err}
+			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err, Outcome: ops.CauseInterrupted}
 		}
 		reason, message := outcomeReason(ctx, err), sanitize(err)
 		if past && reason == ReasonStep {
@@ -1020,6 +1037,10 @@ func outcomeReason(ctx context.Context, err error) string {
 type Cause struct {
 	Message string
 	Err     error
+	// Outcome is the cause the kind observed, from the causes its outcome
+	// family declares. It is empty when the kind cannot tell, and the
+	// coordinator then places the result by its reason.
+	Outcome ops.CauseReason
 }
 
 func (c *Cause) Error() string {
@@ -1030,6 +1051,55 @@ func (c *Cause) Error() string {
 }
 
 func (c *Cause) Unwrap() error { return c.Err }
+
+// observedCause is the cause the site observed for a failure: the one a
+// kind named, Interrupted when the site could not tell what ran or the
+// worker stopped on an error no kind named, and none otherwise, so the
+// coordinator places the result by its reason. A site never names a cause
+// it did not observe.
+func observedCause(err error) ops.CauseReason {
+	var cause *Cause
+	var refusal *custody.Refusal
+	switch {
+	case err == nil, errors.As(err, &refusal):
+		return ""
+	case errors.As(err, &cause):
+		return cause.Outcome
+	case errors.Is(err, errStepUnobserved), errors.Is(err, ErrRecordInDoubt):
+		return ops.CauseInterrupted
+	case errors.Is(err, errSuperseded), errors.Is(err, context.DeadlineExceeded), errors.Is(err, errDeadline):
+		return ""
+	}
+	return ops.CauseInterrupted
+}
+
+// journaled reports whether the site's journal holds any step of the
+// assignment.
+func (r *Runner) journaled(assignment Assignment) bool {
+	journal, err := r.Store.Journal(assignment.Device)
+	return err != nil || slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
+}
+
+// PowerReader is a connection that remembers the server's power state as it
+// last read it, and forgets it on every command that may change it.
+type PowerReader interface {
+	LastPower() (state string, at time.Time, ok bool)
+}
+
+// finalPower is the run's last read of the server's power, taken after its
+// last command. A run that read none since its last command, or whose BMC
+// did not answer, reports none. It is a reading, never evidence.
+func finalPower(work *Work, since time.Time) *ops.PowerObservation {
+	reader, ok := work.Connection.(PowerReader)
+	if !ok {
+		return nil
+	}
+	state, at, ok := reader.LastPower()
+	if !ok || state == "" || len(state) > 32 || at.Before(since) {
+		return nil
+	}
+	return &ops.PowerObservation{State: ops.ObservedPowerState(state), ObservedAt: metav1.NewTime(at.UTC())}
+}
 
 // sanitize keeps a result's message free of BMC responses and endpoints.
 func sanitize(err error) string {

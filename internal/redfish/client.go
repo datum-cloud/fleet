@@ -54,6 +54,32 @@ type Client struct {
 	config gofish.ClientConfig
 	mu     sync.Mutex
 	api    *gofish.APIClient
+	// power is the System's power state as Observe last read it. Reset
+	// forgets it, so it is never older than the client's last power command.
+	powerMu sync.Mutex
+	power   *observedPower
+}
+
+type observedPower struct {
+	state string
+	at    time.Time
+}
+
+// LastPower returns the System's power state as Observe last read it, and
+// when, unless a Reset was sent since.
+func (c *Client) LastPower() (string, time.Time, bool) {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	if c.power == nil {
+		return "", time.Time{}, false
+	}
+	return c.power.state, c.power.at, true
+}
+
+func (c *Client) remember(power *observedPower) {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	c.power = power
 }
 
 // ParseEndpoint accepts only an http(s)://IPv4:port BMC endpoint without path
@@ -521,7 +547,11 @@ func (c *Client) Observe(ctx context.Context, sys System) (Power, error) {
 	if err != nil {
 		return Power{}, err
 	}
-	return observe(api, sys)
+	power, err := observe(api, sys)
+	if err == nil {
+		c.remember(&observedPower{state: power.State, at: time.Now()})
+	}
+	return power, err
 }
 
 // SetBootOnce observes the System, sends exactly one PATCH of the one-time
@@ -576,6 +606,7 @@ func (c *Client) Reset(ctx context.Context, sys System, kind string) error {
 	if err != nil {
 		return err
 	}
+	c.remember(nil)
 	resp, err := api.PostWithHeaders(sys.ResetTarget, map[string]string{"ResetType": kind}, nil)
 	schemas.DeferredCleanupHTTPResponse(resp)
 	return classify(err)

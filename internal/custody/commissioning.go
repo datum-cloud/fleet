@@ -164,6 +164,7 @@ func CurrentPlan(ctx context.Context, reader client.Reader, device *inventory.De
 func DeviceCommissioningKind() Kind {
 	return Kind{
 		GVK:     gv.WithKind("DeviceCommissioning"),
+		Outcome: OutcomeBurnIn,
 		New:     func() ops.Operation { return &ops.DeviceCommissioning{} },
 		NewList: func() client.ObjectList { return &ops.DeviceCommissioningList{} },
 		Items: func(list client.ObjectList) []ops.Operation {

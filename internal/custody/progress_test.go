@@ -221,9 +221,11 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		if gates := e.custody(state.Name).Spec.Holder.OpenGates; !slices.Contains(gates, ops.GateCleaning) {
 			t.Fatalf("open gates = %v, want Cleaning still open", gates)
 		}
+		// The end Event names the outcome: a success that proves nothing is
+		// unknown, never a plain failure.
 		var ended []corev1.Event
 		for _, event := range events(e, wipe.Name) {
-			if event.Reason == EventFailed {
+			if event.Reason == string(ops.ResultUnknown) {
 				ended = append(ended, event)
 			}
 		}

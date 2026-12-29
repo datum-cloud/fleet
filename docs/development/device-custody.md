@@ -25,6 +25,7 @@ marked **implemented and verified**, **implemented and inert**, or
 | BMC resets | `DeviceBMCReset`, its row, checks and evidence, the operator role, and the worker at Redfish and hardware sites. See [BMC resets](#bmc-resets). | **Implemented.** Verified by tests against a real API server and worker tests against a fake BMC. No run on a physical site has verified it yet. |
 | Wipe progress | A running `DeviceWipe`'s step and the server's last report in `status.progress`, carried on the handoff, Events at each step and at the end, the site's step log, and the portal's step line. See [Wipe progress](#wipe-progress). | **Implemented.** Verified by unit tests, tests against a real API server and worker tests against a fake BMC and boot endpoint. Only the HTTPS wipe worker reports steps. |
 | Install and burn-in progress | Declared steps for `DeviceInstallation` and `DeviceCommissioning`, the kept step record in `status.steps`, `status.waiting`, `reportExpected` and the staff sentences, each wipe drive's erase in `progress.drives`, and the installer's `started` every minute. See [Install and burn-in progress](#install-and-burn-in-progress). | **Implemented.** Verified by unit tests, tests against a real API server and worker tests against a fake BMC, boot endpoint and media service. The HTTPS install, virtual media install, HTTPS burn-in and HTTPS wipe workers report steps. The customer Installation block and the portals' reading of the new fields are proposed. |
+| Operation outcomes | `status.outcome` on installs, wipes, disk wipes, burn-ins and BMC resets, custody's `lastResult.outcome`, `finalPower` on every kind, the site's cause and disk proofs on the handoff result, and the result Events. See [Operation outcomes](#operation-outcomes). | **Implemented.** Verified by unit tests and tests against a real API server. The HTTPS install worker names its causes and attaches its proofs; other workers send reasons, which the cause tables place. |
 | Release wipes at hardware sites | The worker that erases a released physical server's drives, off unless the site's setting turns it on, the plan-derived deadline, and proof for each drive by serial number. See [The release wipe worker](#the-release-wipe-worker). | **Implemented.** Verified by tests against a fake BMC, a fake boot endpoint and disks in memory. It has not run on hardware. |
 
 ## What Increment A adds
@@ -1702,6 +1703,75 @@ Each value is configurable.
 - Nothing retries an operation. The caller creates a new one.
 - A result whose fence or operation does not match the active operation
   changes nothing. The site deletes its copy.
+
+### Operation outcomes
+
+The coordinator decides how an operation ended once, in the custody write
+that ends it, as the [operation results design][results] describes. It
+records the answer as `outcome` on custody's `lastResult` (or
+`lastBMCResult`) and copies it to the operation's `status.outcome` in the
+write that ends the operation. An operation the coordinator ends without
+custody, because it was refused, cancelled or withdrawn before delivery,
+gets its outcome in the status write that ends it. The CRD refuses any change
+to a recorded `status.outcome`, and the coordinator never rewrites an ended
+status that has one.
+
+- **Which kinds.** A kind's registry entry names an outcome family:
+  `Install` for `DeviceInstallation`, `Wipe` for `DeviceWipe` and
+  `DeviceDiskWipe`, `BurnIn` for `DeviceCommissioning` and `BMCReset` for
+  `DeviceBMCReset`. Power operations and management sessions name none and
+  record only `finalPower`.
+- **Inputs.** The phase and reason custody records, whether custody admitted
+  the operation, the stop it recorded, the holder while it ran, the
+  creator's class, the delivery method in the admission snapshot, and the
+  site's accepted result: its `cause`, `stoppedAt`, `unsent` and evidence.
+  Nothing comes from progress or from a message, so a new coordinator decides
+  the same block.
+- **Causes.** A site cause outside the family's list reads `Unknown` and is
+  logged once at info, as is a cause that claims nothing was written without
+  the proof. A result with no site cause is placed by the reason tables, and
+  a `StepFailed` with an installer status by the installer code tables. An
+  unplaced `StepFailed`, as from an older site, reads `Unknown`. Every
+  declared reason and every installer code maps to a cause; a test fails
+  when one is added without one. `InvalidEvidence` reads the proof cause
+  only when the site claimed success; on a failure it keeps the site's cause,
+  or reads `Unknown`.
+- **Disk proofs.** `unsent` on the site result, or evidence whose
+  `window.opened` is false, is proof 1. The site sets `unsent` only when the
+  begun record proved no process began the assignment, and the coordinator
+  ignores it when the evidence says the window opened or an installer ran. A
+  `window` that does not say whether it opened, and evidence the coordinator
+  refused, prove nothing. A closed `window` with its config
+  never handed out and no installer status is proof 2, and a `failed`
+  installer status with a before-write code is proof 3; both apply only to
+  network boot. A `written` installer status gives `Written`. `Stale` always
+  reads `MayHaveChanged`.
+- **Retry.** An install failure that may have written the disk reads
+  `Unsafe` with `Reinstall`. A wipe that may have changed the disk keeps its
+  cause's retry, because another wipe replaces it.
+- **Burn-in verdict.** A commissioning whose proven verdict is `Failed` ends
+  `Succeeded`, as before, and its outcome reads `Failed` with
+  `HardwareFailedTest`.
+- **Final power.** The site's Redfish client remembers the last power state
+  `Observe` read and forgets it when it sends a reset. The runner puts that
+  reading on the result as `finalPower` when the run made it, so a run whose
+  last command came after its last read, or whose BMC did not answer, reports
+  none. The coordinator copies it to custody and status, and drops a reading
+  the schema would refuse. It changes no phase and proves nothing.
+- **Events.** Each end writes one Event on the operation and one on its
+  Device before the status, with the outcome's result as the reason, the
+  cause's staff words and the next step: `Normal` for `Succeeded`, `Warning`
+  otherwise.
+- **Rollout order.** The CRDs and the manager roll out before the sites. An
+  older CRD prunes `outcome` and `finalPower`, and an older manager refuses
+  the new `installer` and `window` evidence as `InvalidEvidence`. An older
+  site sends none of the new fields, so its results never prove a disk
+  unchanged.
+- **The machine lifecycle.** `custody.CustomerWords` gives an install cause's
+  customer sentence. The Installation does not read the outcome yet, and the
+  installer failure prefix stays in the message until it does.
+
+[results]: ../enhancements/device-operations/README.md#operation-results
 
 ### Missing custody
 

@@ -275,6 +275,15 @@ type OperationResult struct {
 	Message            string                `json:"message,omitempty"`
 	FinishedAt         metav1.Time           `json:"finishedAt"`
 	Evidence           *runtime.RawExtension `json:"evidence,omitempty"`
+	// Outcome is decided when the coordinator records the result, from the
+	// site's cause, the kind's cause list and the proof rules. Only a kind
+	// with an outcome records one.
+	Outcome *Outcome `json:"outcome,omitempty"`
+	// FinalPower is the site's read of the server's power after the
+	// operation's last command, copied from the site's result. It is a
+	// reading, never evidence: it proves no success, changes no phase and
+	// closes no gate.
+	FinalPower *PowerObservation `json:"finalPower,omitempty"`
 }
 
 // Phase is an operation phase.
@@ -350,6 +359,14 @@ type OperationStatus struct {
 	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
 	// Evidence is the kind's typed result evidence, as recorded in custody.
 	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
+	// Outcome is how the operation ended, copied from custody's result in
+	// the write that ends the operation, or decided with that write for an
+	// operation custody never admitted. It never changes after.
+	Outcome *Outcome `json:"outcome,omitempty"`
+	// FinalPower is the site's read of the server's power after the
+	// operation's last command, copied from custody's result. It is absent
+	// when the BMC did not answer, and is never evidence.
+	FinalPower *PowerObservation `json:"finalPower,omitempty"`
 	// Conditions holds ConditionWaiting while the operation is Pending, or
 	// waits to be decided again after its custody was lost, and nothing once
 	// it is admitted or ended.
@@ -886,6 +903,11 @@ type InstallationEvidence struct {
 	FirstBoot                          *FirstBootEvidence          `json:"firstBoot,omitempty"`
 	OverwrittenMembers                 []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
 	OverwriteMembersWithAbsentPartners bool                        `json:"overwriteMembersWithAbsentPartners,omitempty"`
+	// Installer and Window are what a failed install's site read last of
+	// the installer's status and of the boot window. The coordinator reads
+	// the disk effect's proofs from them, never from the message.
+	Installer *InstallerStatusEvidence `json:"installer,omitempty"`
+	Window    *BootWindowEvidence      `json:"window,omitempty"`
 }
 
 type OverwrittenMemberEvidence struct {
@@ -975,6 +997,10 @@ type WipeEvidence struct {
 	// Fleet's installs left. It proves nothing about a drive. Nil means that
 	// nobody recorded it, never that none are left.
 	BootEntries *BootEntriesEvidence `json:"bootEntries,omitempty"`
+	// Installer and Window are what a failed wipe's site read last of the
+	// eraser's status and of the boot window, as on an install.
+	Installer *InstallerStatusEvidence `json:"installer,omitempty"`
+	Window    *BootWindowEvidence      `json:"window,omitempty"`
 }
 
 // BootEntriesEvidence is what a wipe did with the firmware boot entries that

@@ -455,6 +455,12 @@ func admittedAt(operation ops.Operation, fence int64) bool {
 	return admission != nil && admission.Fence == fence
 }
 
+// finalStatus reports an ended status that a result of the phase must not
+// rewrite.
+func finalStatus(current *ops.OperationStatus, phase ops.Phase) bool {
+	return current.Phase.Ended() && (current.Phase != phase || current.Outcome != nil)
+}
+
 // admissionFence is the fence an operation records it was admitted at, or 0.
 func admissionFence(operation ops.Operation) int64 {
 	if admission := operation.OperationStatus().Admission; admission != nil {
@@ -476,13 +482,16 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 			return false, err
 		}
 		// An ended status is final. It differs from the result only when a
-		// racing refusal ended an operation that custody then withdrew.
-		if operation != nil && !(operation.OperationStatus().Phase.Ended() && operation.OperationStatus().Phase != result.Phase) {
+		// racing refusal or lost custody ended an operation before custody
+		// recorded its result. One with an outcome is never rewritten: the
+		// API server refuses a changed outcome, and a reason copied under
+		// the older outcome would contradict it.
+		if operation != nil && !finalStatus(operation.OperationStatus(), result.Phase) {
 			want := resultStatus(*result, operation.OperationStatus())
 			want.Steps = CloseSteps(want.Steps, endedStepState(*result), result.FinishedAt)
 			// A kind that reports steps records how it ended, before the
 			// status that says so, as a step's Event is.
-			if kind := c.Registry.Kind(result.Kind); kind != nil && len(kind.Steps) != 0 && !operation.OperationStatus().Phase.Ended() && !statusEqual(*operation.OperationStatus(), want) {
+			if kind := c.Registry.Kind(result.Kind); kind != nil && (len(kind.Steps) != 0 || kind.Outcome != "") && !operation.OperationStatus().Phase.Ended() && !statusEqual(*operation.OperationStatus(), want) {
 				c.endEvent(ctx, operation, custody, *result)
 			}
 			if changed, err := c.writeStatus(ctx, operation, want); err != nil || changed {
@@ -509,7 +518,9 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 			message = operation.OperationStatus().Message
 		}
 		custody.Spec.ActiveOperation = nil
-		*c.resultSlot(&custody.Spec, active.Kind) = &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: message, FinishedAt: metav1.NewTime(c.now())}
+		withdrawn := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: message, FinishedAt: metav1.NewTime(c.now())}
+		c.recordOutcome(ctx, custody, *active, withdrawn, nil)
+		*c.resultSlot(&custody.Spec, active.Kind) = withdrawn
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
 	}
@@ -525,7 +536,10 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	// it. The next reconcile then withdraws it above.
 	if status := operation.OperationStatus(); another && active.Phase == ops.PhaseAdmitted && !admissionCopied(status, *active) {
 		finished := metav1.NewTime(c.now())
-		return c.writeStatus(ctx, operation, ops.OperationStatus{Admission: status.Admission, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: withdrawnForAnother, FinishedAt: &finished})
+		want := ops.OperationStatus{Admission: status.Admission, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: withdrawnForAnother, FinishedAt: &finished,
+			Outcome: unadmittedOutcome(c.Registry.Kind(active.Kind), operation, ops.PhaseCancelled, ReasonWithdrawn, false)}
+		c.unadmittedEvent(ctx, operation, custody, want)
+		return c.writeStatus(ctx, operation, want)
 	}
 	want := activeStatus(*active)
 	if another {
@@ -600,7 +614,8 @@ func activeStatus(active ops.ActiveOperation) ops.OperationStatus {
 
 func resultStatus(result ops.OperationResult, current *ops.OperationStatus) ops.OperationStatus {
 	finished := result.FinishedAt
-	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: BoundMessage(result.Message), Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence}
+	status := ops.OperationStatus{Phase: result.Phase, Reason: result.Reason, Message: BoundMessage(result.Message), Fence: result.Fence, FinishedAt: &finished, Evidence: result.Evidence,
+		Outcome: result.Outcome, FinalPower: result.FinalPower}
 	// Keep what admission recorded.
 	status.Admission, status.AdmittedAt, status.Deadline, status.InputDigest, status.Snapshot = current.Admission, current.AdmittedAt, current.Deadline, current.InputDigest, current.Snapshot
 	status.ResolvedBootstrap = current.ResolvedBootstrap
@@ -657,6 +672,11 @@ func statusEqual(left, right ops.OperationStatus) bool {
 			status.Evidence = status.Evidence.DeepCopy()
 			status.Evidence.Object = nil
 		}
+		if status.FinalPower != nil {
+			power := *status.FinalPower
+			power.ObservedAt = metav1.NewTime(power.ObservedAt.UTC().Truncate(time.Second))
+			status.FinalPower = &power
+		}
 		if status.Progress != nil {
 			progress := *status.Progress
 			for _, value := range []*metav1.Time{&progress.StepStartedAt, &progress.ReportedAt, &progress.Series} {
@@ -709,7 +729,7 @@ func (c *Coordinator) expireActive(ctx context.Context, custody *ops.DeviceCusto
 	if c.now().Before(active.Deadline.Add(c.config().SkewMargin)) {
 		return Outcome{}, nil
 	}
-	c.failActive(custody, active, ReasonDeadlineExceeded, "the deadline passed without a result; submit a new operation")
+	c.failActive(ctx, custody, active, ReasonDeadlineExceeded, "the deadline passed without a result; submit a new operation", nil)
 	return c.writeCustody(ctx, custody)
 }
 
@@ -776,18 +796,46 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 }
 
 // finishActive ends the active operation with the site's result. A staff
-// holder returns to None.
-func (c *Coordinator) finishActive(custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte) {
+// holder returns to None. report is the site result custody accepts, or nil
+// when the coordinator ends the operation alone.
+func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte, report *SiteResult) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
 	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
 	if evidence != nil {
 		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
+	c.recordOutcome(ctx, custody, active, result, report)
 	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
 	}
+}
+
+// recordOutcome decides how the active operation ended, from custody's
+// record of its end, the site's accepted result and the kind's tables, and
+// records it with the site's final power reading on the result custody
+// keeps. It is called before the holder changes, so it sees who held the
+// server while the operation ran.
+func (c *Coordinator) recordOutcome(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, result *ops.OperationResult, report *SiteResult) {
+	// The site bounds its reading too, but one the schema would refuse
+	// must not keep the result from custody.
+	if power := report.finalPower(); power != nil {
+		result.FinalPower = power
+	}
+	kind := c.Registry.Kind(active.Kind)
+	if kind == nil || kind.Outcome == "" {
+		return
+	}
+	holder := custody.Spec.Holder.Type
+	outcome, notes := decideOutcome(outcomeEnd{family: kind.Outcome, steps: kind.Steps, phase: result.Phase, reason: result.Reason, admitted: true, site: report,
+		evidence: rawBytes(result.Evidence), stop: active.Stop, customer: holder == ops.HolderAllocation || holder == ops.HolderRelease,
+		staffRequest: c.config().Principals.Classify(active.Creator) == CreatorStaff, networkBoot: active.Snapshot.Extra[ExtraDeliveryMethod] != string(ops.DeliveryVirtualMedia)})
+	for _, note := range notes {
+		log.FromContext(ctx).Info("the outcome records a weaker effect than the site claimed", "device", custody.Name, "kind", active.Kind, "operation", active.Name,
+			"fence", active.Fence, "field", note.what, "site", note.siteSaid, "recorded", note.recorded)
+	}
+	result.Outcome = outcome
 }
 
 func (c *Coordinator) resultSlot(spec *ops.DeviceCustodySpec, kind string) **ops.OperationResult {
@@ -811,8 +859,8 @@ func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
 // failActive ends the active operation Failed when the coordinator has no
 // result it can accept: the deadline passed, or the evidence is invalid. It
 // raises the fence, so nothing the old worker sends later matches.
-func (c *Coordinator) failActive(custody *ops.DeviceCustody, active ops.ActiveOperation, reason, message string) {
-	c.finishActive(custody, active, ops.PhaseFailed, reason, message, nil)
+func (c *Coordinator) failActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, reason, message string, report *SiteResult) {
+	c.finishActive(ctx, custody, active, ops.PhaseFailed, reason, message, nil, report)
 	custody.Spec.Fence++
 }
 
@@ -1009,6 +1057,7 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 	if d.phase.Ended() {
 		finished := metav1.NewTime(c.now())
 		want.FinishedAt = &finished
+		want.Outcome = unadmittedOutcome(c.Registry.Kind(c.gvkOf(operation).Kind), operation, d.phase, d.reason, current.AdmittedAt != nil)
 		// An operation whose custody was lost while it ran is a candidate
 		// again, and it may have run. admittedAt shows that: it is copied from
 		// custody, and nothing is delivered before that. Admission alone does
@@ -1041,6 +1090,9 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 			LastTransitionTime: metav1.NewTime(c.now()), Reason: d.reason, Message: BoundMessage(d.message)})
 	}
 	decided := current.Phase != want.Phase || current.Reason != d.reason
+	if want.Phase.Ended() && !current.Phase.Ended() {
+		c.unadmittedEvent(ctx, operation, nil, want)
+	}
 	wrote, err := c.writeStatus(ctx, operation, want)
 	return wrote && decided, err
 }
