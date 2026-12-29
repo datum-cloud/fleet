@@ -187,6 +187,8 @@ func TestCRDContract(t *testing.T) {
 	// field the coordinator writes, such as status.admission, is never pruned
 	// from one kind.
 	reference := crds["DeviceWipe"].Spec.Versions[0].Schema.OpenAPIV3Schema
+	// Power and management sessions change no disk and record no outcome.
+	outcomeKinds := map[string]bool{"DeviceInstallation": true, "DeviceWipe": true, "DeviceCommissioning": true, "DeviceDiskWipe": true, "DeviceBMCReset": true}
 	for _, kind := range operationKinds {
 		schema := crds[kind].Spec.Versions[0].Schema.OpenAPIV3Schema
 		for _, field := range []string{"creator", "deviceRef", "authority"} {
@@ -198,6 +200,12 @@ func TestCRDContract(t *testing.T) {
 			got, ok := schema.Properties["status"].Properties[field]
 			// Evidence is typed per kind, and only a kind that reports steps
 			// carries progress and the step record, with its own steps.
+			if field == "outcome" && !outcomeKinds[kind] {
+				if ok {
+					t.Fatalf("%s status.outcome present; only an operation with an outcome records one", kind)
+				}
+				continue
+			}
 			if field != "evidence" && field != "progress" && field != "steps" && field != "omittedSteps" && (!ok || !reflect.DeepEqual(got, want)) {
 				t.Fatalf("%s status.%s differs from the shared status", kind, field)
 			}

@@ -195,7 +195,8 @@ func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
 	// Not writeStatus: it reports a conflict as done, and nothing else would
 	// refuse the wipe then.
 	finished := metav1.NewTime(c.now())
-	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished}
+	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished,
+		Outcome: unadmittedOutcome(c.Registry.Kind("DeviceWipe"), wipe, ops.PhaseFailed, ReasonDeviceIdentityMismatch, false)}
 	return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))
 }
 

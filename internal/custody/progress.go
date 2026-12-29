@@ -560,22 +560,52 @@ func (c *Coordinator) stepEvent(ctx context.Context, operation ops.Operation, st
 }
 
 // endEvent records how the operation ended.
+//
+// A kind with an outcome names the outcome's result as the reason, with the
+// cause's staff words and the next step: Normal for Succeeded and Warning
+// otherwise. The Event is written before the status, and is best-effort.
 func (c *Coordinator) endEvent(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, result ops.OperationResult) {
-	reason, kind := EventFailed, corev1.EventTypeWarning
-	switch result.Phase {
+	c.endEventAt(ctx, operation, state, "end."+strconv.FormatInt(result.Fence, 10), result.Phase, result.Reason, result.Message, result.Outcome, result.FinishedAt.Time)
+}
+
+// unadmittedEvent records how an operation that custody never ran ended:
+// refused, cancelled or withdrawn. Only a kind with an outcome records one.
+func (c *Coordinator) unadmittedEvent(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, status ops.OperationStatus) {
+	if status.Outcome == nil {
+		return
+	}
+	var at time.Time
+	if status.FinishedAt != nil {
+		at = status.FinishedAt.Time
+	}
+	c.endEventAt(ctx, operation, state, "end.unadmitted", status.Phase, status.Reason, status.Message, status.Outcome, at)
+}
+
+func (c *Coordinator) endEventAt(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, key string, phase ops.Phase, why, said string, outcome *ops.Outcome, at time.Time) {
+	kind := c.gvkOf(operation).Kind
+	if outcome != nil {
+		eventType := corev1.EventTypeWarning
+		if outcome.Result == ops.ResultSucceeded {
+			eventType = corev1.EventTypeNormal
+		}
+		c.events(ctx, operation, state, key, eventType, string(outcome.Result), endWords(kind, operation.GetName(), outcome), at)
+		return
+	}
+	reason, eventType := EventFailed, corev1.EventTypeWarning
+	switch phase {
 	case ops.PhaseSucceeded:
-		reason, kind = EventSucceeded, corev1.EventTypeNormal
+		reason, eventType = EventSucceeded, corev1.EventTypeNormal
 	case ops.PhaseCancelled:
 		reason = EventCancelled
 	}
-	message := fmt.Sprintf("%s %s %s", c.gvkOf(operation).Kind, operation.GetName(), strings.ToLower(string(result.Phase)))
-	if result.Reason != "" {
-		message += " (" + result.Reason + ")"
+	message := fmt.Sprintf("%s %s %s", kind, operation.GetName(), strings.ToLower(string(phase)))
+	if why != "" {
+		message += " (" + why + ")"
 	}
-	if result.Message != "" {
-		message += ": " + result.Message
+	if said != "" {
+		message += ": " + said
 	}
-	c.events(ctx, operation, state, "end."+strconv.FormatInt(result.Fence, 10), kind, reason, message, result.FinishedAt.Time)
+	c.events(ctx, operation, state, key, eventType, reason, message, at)
 }
 
 // events writes one Event on the operation and one on its Device. Each

@@ -64,6 +64,7 @@ var DiskWipeSteps = []struct {
 func DeviceDiskWipeKind() Kind {
 	return Kind{
 		GVK:     gv.WithKind("DeviceDiskWipe"),
+		Outcome: OutcomeWipe,
 		New:     func() ops.Operation { return &ops.DeviceDiskWipe{} },
 		NewList: func() client.ObjectList { return &ops.DeviceDiskWipeList{} },
 		Items: func(list client.ObjectList) []ops.Operation {

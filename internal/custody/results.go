@@ -47,6 +47,22 @@ type SiteResult struct {
 	Message string    `json:"message,omitempty"`
 	// Evidence is the kind's typed evidence as JSON.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
+	// Cause is the cause the site observed for a failure, from the causes
+	// its kind's outcome family declares. The coordinator reads a cause
+	// from here, never from the message; one not on the list reads Unknown.
+	// A site never names a cause it did not observe.
+	Cause ops.CauseReason `json:"cause,omitempty"`
+	// StoppedAt is the last declared step the run reached. It chooses
+	// words, and is never a proof.
+	StoppedAt string `json:"stoppedAt,omitempty"`
+	// Unsent means the site's journal holds no step of this run: the site
+	// sent the server and the boot endpoint nothing, so no boot window was
+	// opened and no media mounted.
+	Unsent bool `json:"unsent,omitempty"`
+	// FinalPower is the site's one read of the server's power after the
+	// operation's last effect, a failed one's after its undo. It is absent
+	// when the BMC did not answer. It is a reading, never evidence.
+	FinalPower *ops.PowerObservation `json:"finalPower,omitempty"`
 }
 
 // update reads custody, applies change and writes it with the
@@ -148,12 +164,12 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			// requester never reads what the kind's check refused.
 			if len(result.Evidence) != 0 {
 				if kind.Evidence == nil || operation == nil {
-					c.failActive(custody, *active, ReasonInvalidEvidence, "the site sent progress evidence that cannot be checked")
+					c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the site sent progress evidence that cannot be checked", nil)
 					return nil
 				}
 				canonical, err := kind.Evidence(operation, result.Evidence)
 				if err != nil {
-					c.failActive(custody, *active, ReasonInvalidEvidence, "the progress evidence is invalid: "+err.Error())
+					c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the progress evidence is invalid: "+err.Error(), nil)
 					return nil
 				}
 				active.Progress = &runtime.RawExtension{Raw: canonical}
@@ -178,32 +194,32 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 		result.Reason, result.Message = reason, message
 		var evidence []byte
 		if result.Phase == ops.PhaseSucceeded && kind.EvidenceRequired && len(result.Evidence) == 0 {
-			c.failActive(custody, *active, ReasonInvalidEvidence, "the kind requires evidence, and the site sent none")
+			c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the kind requires evidence, and the site sent none", &result)
 			return nil
 		}
 		if len(result.Evidence) != 0 {
 			if kind.Evidence == nil {
-				c.failActive(custody, *active, ReasonInvalidEvidence, "the kind records no evidence, and the site sent some")
+				c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the kind records no evidence, and the site sent some", &result)
 				return nil
 			}
 			if operation == nil {
-				c.failActive(custody, *active, ReasonInvalidEvidence, "the operation is missing, so its evidence cannot be checked")
+				c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the operation is missing, so its evidence cannot be checked", &result)
 				return nil
 			}
 			canonical, err := kind.Evidence(operation, result.Evidence)
 			if err != nil {
-				c.failActive(custody, *active, ReasonInvalidEvidence, err.Error())
+				c.failActive(ctx, custody, *active, ReasonInvalidEvidence, err.Error(), &result)
 				return nil
 			}
 			evidence = canonical
 		}
 		if result.Phase == ops.PhaseSucceeded && kind.ProvesSuccess != nil {
 			if err := kind.ProvesSuccess(c.asFinished(operation, *active), evidence); err != nil {
-				c.failActive(custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error())
+				c.failActive(ctx, custody, *active, ReasonInvalidEvidence, "the evidence does not prove the success: "+err.Error(), &result)
 				return nil
 			}
 		}
-		c.finishActive(custody, *active, result.Phase, result.Reason, result.Message, evidence)
+		c.finishActive(ctx, custody, *active, result.Phase, result.Reason, result.Message, evidence, &result)
 		return nil
 	})
 	if err := ignoreNoChange(err); err != nil {

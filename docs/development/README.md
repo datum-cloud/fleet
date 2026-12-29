@@ -63,6 +63,10 @@ implemented on the same custody: the kind, the stop rule for stoppable kinds,
 the site's relay endpoint, the site worker, and progress results that publish
 a session's connection. The Fleet provider for Metal creates them for a
 customer's `MachineManagementSession`.
+[Operation outcomes](device-custody.md#operation-outcomes) are implemented:
+the coordinator records how each install, wipe, disk wipe, burn-in and BMC
+reset ended, and every kind's final power reading, on custody and on the
+operation's status. The Installation does not read them yet.
 
 The [server status summary](server-status.md) is **implemented and verified
 against envtest**: a read-only `ServerStatus` per physical server, written by

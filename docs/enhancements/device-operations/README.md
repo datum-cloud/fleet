@@ -45,10 +45,10 @@ operation. The machine lifecycle shows customers the install part of it in
 their own words.
 
 The [implementation status][status] records what is implemented: custody,
-admission, site execution, and the operation kinds it lists. Unknown outcomes,
-recovery holds and custody rebuilds are deferred. Today an operation whose
-outcome cannot be proven ends `Failed` and frees custody. The outcome answer
-and the final power reading on each result are proposed.
+admission, site execution, the operation kinds it lists, the outcome answer
+and the final power reading on each result. Unknown outcomes, recovery holds
+and custody rebuilds are deferred. Today an operation whose outcome cannot be
+proven ends `Failed` and frees custody, and its outcome says so.
 
 ## Motivation
 
@@ -264,10 +264,11 @@ If that operation no longer exists, the coordinator skips the copy.
 
 #### Operation results
 
-*Proposed. Shared with the staff portal design.* `DeviceInstallation`,
+*Implemented. Shared with the staff portal design.* `DeviceInstallation`,
 `DeviceWipe`, `DeviceDiskWipe`, `DeviceCommissioning` (burn-in) and
 `DeviceBMCReset` gain one `outcome` block on their status. Every kind gains a
-`finalPower` reading beside it.
+`finalPower` reading beside it. The [implementation
+notes](#how-the-implementation-differs) list where the code differs.
 
 ```yaml
 apiVersion: fleet.datumapis.com/v1alpha1
@@ -519,7 +520,7 @@ reports it as `finalPower`.
 
 ### How an operation ended
 
-*Proposed. Shared with the staff portal design.* The coordinator classifies
+*Implemented. Shared with the staff portal design.* The coordinator classifies
 every ended operation once, when it accepts the result into custody. That
 classification, the [outcome](#operation-results), is the only answer about
 what happened and what to do next. The staff portal, the cloud portal and
@@ -769,6 +770,23 @@ written before the status, and it is best-effort. The coordinator logs at info
 each time it records a weaker effect than the site claimed, such as an
 undeclared cause or evidence without the proof it needs.
 
+#### How the implementation differs
+
+- **Proof 1 on the handoff.** The site sends `unsent` on its result when its
+  journal holds no step of the run, and an install's evidence carries
+  `window.opened`. Either proves the boot window never opened.
+- **Boot pool.** The operation names no pool, so `BootNetworkNotReady` reads
+  "Free a boot address in the site's boot pool".
+- **Burn-in verdict.** A proven failed verdict keeps phase `Succeeded`, and
+  its outcome reads `Failed` with `HardwareFailedTest`.
+- **Wipe retry.** A wipe that may have changed the disk keeps its cause's
+  retry: another wipe is the request that replaces it.
+- **Not yet done.** Only the HTTPS install worker names its causes and
+  attaches the installer status and window fate; wipe and burn-in workers
+  send reasons, which the cause tables place. Disk wipe and commissioning
+  still carry `powerAfter`. The installer failure prefix stays in the
+  message until the Installation reads the outcome.
+
 ### Unknown outcomes
 
 *Deferred. Not implemented.* Fault handling is removed for now, so the base
@@ -954,7 +972,8 @@ multi-plane runs cover. Tests that depend on the deferred designs are marked.
   outcome or its deadline. *Deferred:* a wipe settles an installation hold.
 - No staff role can read a bootstrap payload.
 
-These outcome tests are proposed and not implemented:
+These outcome tests are implemented as unit tests and tests against a real
+API server:
 
 - **Each result row:** A custody result for each row of the result table gives
   that result. A reason the kind does not declare gives `Unknown`. No input
@@ -1051,6 +1070,8 @@ calls.
   and proof, retry and next) and `finalPower` on every operation result, and
   marked unknown outcomes, recovery holds and custody rebuilds deferred to
   match the implementation.
+- 2026-12-29: Implemented the operation outcome, the site's cause and disk
+  proofs on the handoff result, `finalPower`, and the result Events.
 
 ## Drawbacks
 
