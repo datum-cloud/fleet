@@ -153,6 +153,16 @@ const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
 // deleted by then. The site does not read it.
 const AnnotationLoginUser = "fleet.datumapis.com/login-user"
 
+// AnnotationImageDisplayName and AnnotationImageBuildDate record, on a new
+// DeviceInstallation, the label and build date of the image definition Fleet
+// admitted, when it has them. The Installation reports them with its resolved
+// image, even if the image is withdrawn or deleted by then. The site does not
+// read them.
+const (
+	AnnotationImageDisplayName = "fleet.datumapis.com/image-display-name"
+	AnnotationImageBuildDate   = "fleet.datumapis.com/image-build-date"
+)
+
 type LocalReference struct {
 	Name string `json:"name"`
 }

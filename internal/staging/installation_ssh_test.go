@@ -152,7 +152,7 @@ func sshStack(t *testing.T) (*stack, *installer, *inventory.Device, *httpsWorker
 // changed by change.
 func (i *installer) publishSSHImage(name string, change func(*fleetv1.ImageDefinition)) {
 	i.t.Helper()
-	definition := &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
+	definition := &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
 		HTTPSInstall:     &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)},
 		BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, LoginUser: "debian"}
 	if change != nil {

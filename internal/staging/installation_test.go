@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
@@ -29,6 +30,9 @@ import (
 const (
 	imageName   = "example-linux-1-2"
 	imageDigest = "sha256:4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+	// The label every test image is published with.
+	imageDisplayName = "Example Linux 1.2"
+	imageBuildDate   = "2026-12-15"
 )
 
 // installer is one consumer project that asks for installations: its API
@@ -80,7 +84,7 @@ func (i *installer) publishImage(name, availability string) {
 	i.t.Helper()
 	source := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
 		Availability: availability,
-		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
+		Definition:   &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
 	}}
 	i.create(source)
 	i.receiveImage(name)
@@ -226,6 +230,9 @@ func TestInstallationCreatesOneOperationAndReportsItsResult(t *testing.T) {
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(remote), &kept); err != nil {
 		t.Fatal(err)
 	}
+	if got, want := kept.Status.ResolvedImage, ready.Status.ResolvedImage; got == nil || *got != *want {
+		t.Fatalf("the API server kept resolvedImage %+v of %+v", got, want)
+	}
 	if got, want := kept.Status, ready.Status; want.MachineUID == "" || got.MachineUID != want.MachineUID || want.PredecessorUID == "" || got.PredecessorUID != want.PredecessorUID || want.LastRunUID == "" || got.LastRunUID != want.LastRunUID {
 		t.Fatalf("the API server kept %+v of %+v", got, want)
 	}
@@ -242,6 +249,68 @@ func TestInstallationCreatesOneOperationAndReportsItsResult(t *testing.T) {
 	i.reconcile(installation)
 	if after := i.current(installation); after.ResourceVersion != before || len(i.operations()) != 1 {
 		t.Fatalf("a Ready Installation was handled again: resourceVersion %s -> %s, operations %d", before, after.ResourceVersion, len(i.operations()))
+	}
+}
+
+// TestInstallationKeepsTheImageLabelAfterTheImageIsGone proves that the
+// label and build date come from the definition admitted, are recorded on the
+// operation when it is created, and are reported from there after the image
+// is withdrawn and deleted. An operation created before Fleet recorded them
+// reports the image without them.
+func TestInstallationKeepsTheImageLabelAfterTheImageIsGone(t *testing.T) {
+	s := startStack(t)
+	s.server(1)
+	i := s.installer()
+	i.publishImage(imageName, fleetv1.ImageAvailable)
+	copied := &fleetv1.MachineImage{}
+	if err := i.public.Get(i.ctx, client.ObjectKey{Namespace: "default", Name: imageName}, copied); err != nil {
+		t.Fatal(err)
+	}
+	if copied.Status.Resolved == nil || copied.Status.Resolved.DisplayName != imageDisplayName || copied.Status.Resolved.BuildDate != imageBuildDate {
+		t.Fatalf("the consumer copy resolved %+v", copied.Status.Resolved)
+	}
+	machine := i.bound("labelled")
+	installation := i.ask(machine, imageName, "")
+	i.reconcile(installation)
+	created := i.operations()
+	if len(created) != 1 {
+		t.Fatalf("operations = %d, want 1", len(created))
+	}
+	if got := created[0].Annotations; got[ops.AnnotationImageDisplayName] != imageDisplayName || got[ops.AnnotationImageBuildDate] != imageBuildDate {
+		t.Fatalf("operation annotations = %v", got)
+	}
+	want := fleetv1.ResolvedImage{Name: imageName, Digest: imageDigest, DisplayName: imageDisplayName, BuildDate: imageBuildDate}
+	if got := i.current(installation).Status.ResolvedImage; got == nil || *got != want {
+		t.Fatalf("resolvedImage at admission = %+v, want %+v", got, want)
+	}
+
+	source := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: providerNamespace, Name: imageName}}
+	if err := i.admin.Get(i.ctx, client.ObjectKeyFromObject(source), source); err != nil {
+		t.Fatal(err)
+	}
+	source.Spec.Availability = fleetv1.ImageWithdrawn
+	if err := i.admin.Update(i.ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.admin.Delete(i.ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := i.public.Delete(i.ctx, &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: imageName}}); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the Installation is Ready", func() bool {
+		i.reconcile(installation)
+		return i.current(installation).Status.Phase == InstallationReady
+	})
+	if got := i.current(installation).Status.ResolvedImage; got == nil || *got != want {
+		t.Fatalf("resolvedImage after the image is gone = %+v, want %+v", got, want)
+	}
+
+	// An operation made before the label was recorded has neither.
+	older := created[0]
+	older.Annotations = map[string]string{ops.AnnotationInstallationName: installation.Name}
+	if got := allocation.ResolvedImage(&older); *got != (fleetv1.ResolvedImage{Name: imageName, Digest: imageDigest}) {
+		t.Fatalf("an older operation resolved %+v", got)
 	}
 }
 
@@ -486,7 +555,7 @@ func TestInstallationWaitsForAPublicationBeingWritten(t *testing.T) {
 	machine := i.bound("publishing")
 	s.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
 		Availability: fleetv1.ImageAvailable,
-		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
+		Definition:   &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest},
 	}})
 	copied := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: imageName}, Spec: fleetv1.MachineImageSpec{Source: &fleetv1.SourceReference{PublisherRef: i.handler.Images.Publisher, Name: imageName}}}
 	if err := i.public.Create(i.ctx, copied); err != nil {

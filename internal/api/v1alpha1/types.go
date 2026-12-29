@@ -653,6 +653,11 @@ type InstallationStatus struct {
 type ResolvedImage struct {
 	Name   string `json:"name"`
 	Digest string `json:"digest"`
+	// DisplayName and BuildDate are the admitted definition's, recorded when
+	// Fleet created the installation, so they outlive the image. Both are
+	// empty for an image released without them.
+	DisplayName string `json:"displayName,omitempty"`
+	BuildDate   string `json:"buildDate,omitempty"`
 }
 
 // MachineImage is one OS image release. In the provider project it holds a
@@ -689,12 +694,19 @@ type MachineImageSpec struct {
 const BootstrapNoCloud = "NoCloud"
 
 type ImageDefinition struct {
-	HTTPSInstall     *HTTPSInstallArtifacts `json:"httpsInstall,omitempty"`
-	Family           string                 `json:"family"`
-	Version          string                 `json:"version"`
-	Architecture     string                 `json:"architecture"`
-	FirmwareModes    []string               `json:"firmwareModes"`
-	BootstrapFormats []string               `json:"bootstrapFormats,omitempty"`
+	HTTPSInstall *HTTPSInstallArtifacts `json:"httpsInstall,omitempty"`
+	// DisplayName is the plain-text label customers see, such as Example
+	// Linux 1.2. The schema refuses a new definition without it, and keeps
+	// it optional so a definition published before it still validates.
+	DisplayName string `json:"displayName,omitempty"`
+	// BuildDate is the day the provider built this release, as YYYY-MM-DD
+	// with no zone. It is required and optional as DisplayName is.
+	BuildDate        string   `json:"buildDate,omitempty"`
+	Family           string   `json:"family"`
+	Version          string   `json:"version"`
+	Architecture     string   `json:"architecture"`
+	FirmwareModes    []string `json:"firmwareModes"`
+	BootstrapFormats []string `json:"bootstrapFormats,omitempty"`
 	// LoginUser is the image's default cloud-init user, such as debian, who
 	// gets an Installation's SSH keys. An image without one takes no keys.
 	LoginUser string `json:"loginUser,omitempty"`

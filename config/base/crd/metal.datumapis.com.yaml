@@ -957,6 +957,8 @@ spec:
                 properties:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  displayName: {type: string, maxLength: 63}
+                  buildDate: {type: string, format: date}
               login:
                 type: object
                 description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it, until its Machine gives up the server.
@@ -1094,11 +1096,27 @@ spec:
                 (!has(self.definition) || self.definition == oldSelf.definition) &&
                 (!has(self.source) || self.source == oldSelf.source)
               message: an image's definition and source are immutable
+            # The fields are optional in the schema, so a definition published
+            # before them still validates when its availability changes.
+            - rule: oldSelf.hasValue() || !has(self.definition) || (has(self.definition.displayName) && has(self.definition.buildDate))
+              optionalOldSelf: true
+              message: a new image definition needs a displayName and a buildDate
             properties:
               definition:
                 type: object
                 required: [family, version, architecture, firmwareModes, digest]
                 properties:
+                  displayName:
+                    type: string
+                    description: The plain-text label customers see. Required on a new definition.
+                    minLength: 1
+                    maxLength: 63
+                    pattern: '^[^\s\x00-\x1f\x7f]([^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$'
+                  buildDate:
+                    type: string
+                    description: The day the provider built this release, as YYYY-MM-DD with no zone. Required on a new definition.
+                    format: date
+                    pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                   httpsInstall:
                     type: object
                     required: [osReference]

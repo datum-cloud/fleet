@@ -82,7 +82,7 @@ func (f *fixture) with(consumer tenancy.Consumer) tenancy.Consumer {
 
 func (f *fixture) define(name, digest, availability string) *fleetv1.MachineImage {
 	image := &fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Namespace: providerNS, Name: name, UID: types.UID("uid-" + name + "-" + digest[len(digest)-4:])}, Spec: fleetv1.MachineImageSpec{
-		Definition:   &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, Digest: digest},
+		Definition:   &fleetv1.ImageDefinition{DisplayName: "Example Linux 1.2", BuildDate: "2026-12-15", Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, Digest: digest},
 		Availability: availability,
 	}}
 	if err := f.provider.Create(f.ctx, image); err != nil {
@@ -148,14 +148,14 @@ func TestResolvePinsThePublishedIncarnationAndDigest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if image.Name != imageName || image.Definition.Digest != digest {
+	if image.Name != imageName || image.Definition.Digest != digest || image.Definition.DisplayName != "Example Linux 1.2" || image.Definition.BuildDate != "2026-12-15" {
 		t.Fatalf("image = %+v", image)
 	}
 	local := &fleetv1.MachineImage{}
 	if err := f.consumer.Get(f.ctx, client.ObjectKey{Namespace: "default", Name: imageName}, local); err != nil {
 		t.Fatal(err)
 	}
-	if local.Status.Resolved == nil || local.Status.Resolved.Digest != digest {
+	if resolved := local.Status.Resolved; resolved == nil || resolved.Digest != digest || resolved.DisplayName != "Example Linux 1.2" || resolved.BuildDate != "2026-12-15" {
 		t.Fatalf("published status = %+v", local.Status)
 	}
 }

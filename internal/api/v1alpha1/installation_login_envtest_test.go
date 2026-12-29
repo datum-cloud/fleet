@@ -196,7 +196,7 @@ func TestAnAPIServerStoresTheKeysAndTheLogin(t *testing.T) {
 
 	image := func(name, user string) *MachineImage {
 		return &MachineImage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: MachineImageSpec{Availability: ImageAvailable,
-			Definition: &ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{FirmwareUEFI}, Digest: "sha256:" + strings.Repeat("ab", 32), LoginUser: user}}}
+			Definition: &ImageDefinition{DisplayName: "Example Linux 1.2", BuildDate: "2026-12-15", Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{FirmwareUEFI}, Digest: "sha256:" + strings.Repeat("ab", 32), LoginUser: user}}}
 	}
 	if err := api.Create(ctx, image("with-user", "debian")); err != nil {
 		t.Fatal(err)

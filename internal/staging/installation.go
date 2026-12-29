@@ -612,7 +612,7 @@ func (h InstallationHandler) report(ctx context.Context, installation *fleetv1.I
 	accepted := condition("Accepted", metav1.ConditionTrue, installation.Generation, reasonInstallationAdmitted, "Fleet created the installation for the Machine's server.")
 	status := fleetv1.InstallationStatus{
 		Phase:         InstallationInstalling,
-		ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest},
+		ResolvedImage: allocation.ResolvedImage(operation),
 	}
 	var ready metav1.Condition
 	switch phase := operation.Status.Phase; {

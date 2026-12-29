@@ -36,7 +36,9 @@ artifacts by digest. Fleet resolves the customer's choice to that digest when
 it admits the Installation. Fleet copies the bootstrap data into a sealed store
 that staff cannot read, and delivers it only to the site that runs the install.
 
-This enhancement is a proposal. Nothing in it is implemented.
+This enhancement is a proposal. [OS images and bootstrap
+data](../../development/machine-images.md) records what Fleet implements,
+including the image label, `displayName` and `buildDate`.
 
 ## Motivation
 
@@ -159,11 +161,12 @@ spec:
 The provider can change only `availability`, and a new release is a new
 MachineImage. A withdrawn image admits no new Installations.
 
-`displayName` and `buildDate` are proposed. They are part of the definition,
-so they never change once published. The schema keeps them optional, so
-existing definitions still validate when their availability changes. The
-webhook that guards definitions refuses a new definition without them. A
-provider that wants a label on an older image publishes a new release.
+`displayName` and `buildDate` are implemented. They are part of the
+definition, so they never change once published. The schema keeps them
+optional, so existing definitions still validate when their availability
+changes. A schema rule that applies only when a definition is created refuses
+a new definition without them. A provider that wants a label on an older image
+publishes a new release.
 
 The digest identifies the image's artifact manifest, which lists the digest of
 every file the installer writes or boots.
@@ -254,10 +257,10 @@ status:
     - {type: Accepted, status: "True"}
 ```
 
-`status.resolvedImage` reports the digest Fleet admitted. Its proposed
-`displayName` and `buildDate` are recorded at admission from the provider
-definition admitted, and every later write carries them forward, so they
-outlive the image. Both are absent for an image released without them, and the
+`status.resolvedImage` reports the digest Fleet admitted. Its
+`displayName` and `buildDate`, which are implemented, are recorded at admission
+from the provider definition admitted, and every later write carries them
+forward, so they outlive the image. Both are absent for an image released without them, and the
 portals then show the image's name. Status never shows bootstrap data or its
 digest.
 
@@ -548,10 +551,10 @@ These tests are required and not implemented:
   rendered copy for an open admission of its own site.
 - After the operation ends, no copy of the payload remains in the provider
   project, the federation layer, the site, or the boot service.
-- The webhook refuses a new definition without `displayName` or `buildDate`,
-  and accepts an availability change on an older definition without them.
-  Both appear in the consumer copy's `status.resolved`, and in the
-  Installation's `resolvedImage` after the image is withdrawn.
+- Implemented: the schema refuses a new definition without `displayName` or
+  `buildDate`, and accepts an availability change on an older definition
+  without them. Both appear in the consumer copy's `status.resolved`, and in
+  the Installation's `resolvedImage` after the image is withdrawn.
 
 ## Production readiness review questionnaire
 
@@ -564,8 +567,8 @@ then publish images. To stop new installs of an image, withdraw it.
 
 ### Does enabling the feature change any default behavior?
 
-A consumer project needs a published MachineImage to install. Once the label
-fields ship, a new image definition must carry `displayName` and `buildDate`.
+A consumer project needs a published MachineImage to install. A new image
+definition must carry `displayName` and `buildDate`.
 
 ### What must operators monitor?
 
@@ -587,6 +590,7 @@ one SealedPayload write and one delete.
 - 2026-11-25: Proposed.
 - 2026-12-28: Added the image definition's `displayName` and `buildDate`, and
   their copy on the consumer image and the Installation.
+- 2026-12-29: Implemented `displayName` and `buildDate`.
 
 ## Drawbacks
 
