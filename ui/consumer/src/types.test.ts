@@ -393,10 +393,10 @@ describe('a Machine whose status is partly written', () => {
     const hardware = {
       cpu: { sockets: null, cores: 24, threads: null, model: null },
       gpus: [{ model: 'example' }],
-      disks: [{ capacity: '1Ti' }, { name: 'data' }],
       interfaces: [{ speed: '25G' }],
     };
-    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toMatchObject({
+    const storage = { drives: [{ name: 'disk-0', sizeBytes: 2 ** 40 }, {}] } as NonNullable<RawMachine['status']>['storage'];
+    expect(read({ ...full.status, allocatedHardware: { hardware }, storage }).hardware).toMatchObject({
       cores: 24,
       gpus: ['1 × example'],
       drives: [{ bytes: 2 ** 40 }, { bytes: undefined }],

@@ -280,6 +280,9 @@ NVMe drives and an install target by serial, reads health while it is in use,
 then releases it. One drive reports a predicted failure partway through, and the
 site restarts during the erase.
 
+The first two are implemented in unit, CRD validation and envtest tests; the
+rest remain proposed.
+
 - **A manifest of three drives:** Report three entries with `sizeBytes` and
   `type`. No serial number, model, firmware, location label or server text
   appears anywhere in the Machine's status.

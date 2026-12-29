@@ -455,6 +455,28 @@ spec:
                 properties:
                   observedAt: {type: string, format: date-time}
                   hardware: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              # The drive summary: one row per drive of the allocation's drive
+              # manifest. No field holds a serial number, model or location label.
+              storage:
+                type: object
+                required: [drives]
+                properties:
+                  drives:
+                    type: array
+                    maxItems: 16
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    x-kubernetes-validations:
+                    - rule: self.filter(d, has(d.boot) && d.boot).size() <= 1
+                      message: at most one drive is the boot drive
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string, pattern: '^disk-[0-9]+$', maxLength: 12}
+                        sizeBytes: {type: integer, minimum: 0}
+                        type: {type: string, enum: [NVMe, SSD, HDD]}
+                        boot: {type: boolean}
               currentInstallationRef:
                 type: object
                 required: [name]

@@ -273,7 +273,7 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     acceptedProfile: status.acceptedProfileRef?.name,
     placement: status.placement?.locationRef?.name,
     assigned: !!status.allocatedHardware,
-    hardware: toServerHardware(status.allocatedHardware?.hardware),
+    hardware: toServerHardware(status.allocatedHardware?.hardware, status.storage?.drives),
     requested: toServerHardware(status.requestedHardware),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
     interfaces: (status.network?.interfaces ?? []).map((i) => ({

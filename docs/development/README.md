@@ -296,6 +296,22 @@ provenance, missing and invalid profiles, post-acceptance profile changes,
 inert-mode wiring, and staging and standalone carry-forward. See
 [requested hardware](../enhancements/machine-lifecycle/README.md#requested-hardware).
 
+The two writers of a bound Machine's status, the synthetic staging handler and
+the standalone runner, write `status.storage` from the allocation's pinned
+drive manifest. No other writer sets it. Each manifest drive is one row, named
+as in the manifest, with its size and a type of `NVMe`, `SSD` or `HDD`. The
+allocation's one install target marks the boot drive only when it is a
+`serial:` target that matches exactly one manifest drive. A plain target name
+agrees with the site's enrolled disk by name only, so it marks none, as the
+design decided. No target, several, or no single match marks none. The boot
+drive is listed first, then the rest in manifest order. An allocation-only
+Machine pins no manifest and gets no `status.storage`.
+`status.allocatedHardware.hardware` no longer carries disks; the allocation
+and MachineCapacity keep theirs. The CRD prunes any field other than `name`,
+`sizeBytes`, `type` and `boot`, so no serial number reaches the Machine, and
+refuses two boot drives. Bays, drive health and erase progress are not
+implemented. See [drives](../enhancements/machine-lifecycle/README.md#drives).
+
 ## Multi-project discovery
 
 `cmd/fleet-manager` runs one set of controllers over every project that

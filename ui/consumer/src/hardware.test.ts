@@ -1,11 +1,10 @@
 import { cpuName, driveSummary, formatDrive, formatMemorySize, parseBytes, totalStorage, toServerHardware } from './hardware';
 import { describe, expect, it } from 'vitest';
 
-type Disks = NonNullable<Parameters<typeof toServerHardware>[0]>['disks'];
 const SMALL = '937692504Ki';
 const LARGE = '3750738264Ki';
-const disks = (sizes: string[], extra: object = {}) =>
-  sizes.map((capacity, index) => ({ name: `NVMe_Device${index}_NSID1`, capacity, ...extra }));
+const disks = (sizes: string[]) =>
+  sizes.map((capacity, index) => ({ name: `disk-${index}`, sizeBytes: parseBytes(capacity), type: 'NVMe' as const }));
 const SIX = disks([SMALL, SMALL, LARGE, LARGE, LARGE, LARGE]);
 
 describe('sizes', () => {
@@ -27,12 +26,12 @@ describe('sizes', () => {
   });
 
   it('adds up and groups the drives, but gives no total when one has no size', () => {
-    const { drives } = toServerHardware({ disks: SIX })!;
+    const { drives } = toServerHardware({}, SIX)!;
     expect(totalStorage(drives)).toBe('17.3 TB');
     expect(driveSummary(drives, '?')).toBe('2 × 960 GB, 4 × 3.84 TB');
     expect(totalStorage([])).toBeUndefined();
     expect(totalStorage([...drives, {}])).toBeUndefined();
-    expect(driveSummary([{ bytes: 960e9, interface: 'SATA', media: 'SSD' }, {}], 'Size not reported')).toBe('1 × 960 GB SATA SSD, 1 × Size not reported');
+    expect(driveSummary([{ bytes: 960e9, type: 'SSD' }, {}], 'Size not reported')).toBe('1 × 960 GB SSD, 1 × Size not reported');
   });
 });
 
@@ -47,13 +46,27 @@ describe('the processor name', () => {
 });
 
 describe('NVMe', () => {
-  const nvme = (list: object[]) => toServerHardware({ disks: list as Disks })?.nvme;
-  it('is said only when the interface or every name says so', () => {
+  const nvme = (list: Parameters<typeof toServerHardware>[1]) => toServerHardware({}, list)?.nvme;
+  it('is said only when every drive is of type NVMe', () => {
     expect(nvme(SIX)).toBe(true);
-    expect(nvme([{ name: 'a', interface: 'NVMe' }])).toBe(true);
-    expect(nvme([...SIX, { name: 'disk7' }])).toBe(false);
-    expect(nvme([{ name: 'NVMe_Device0', interface: 'SATA' }])).toBe(false);
-    expect(nvme([{}])).toBe(false);
+    expect(nvme([...SIX, { name: 'disk-6', type: 'SSD' }])).toBe(false);
+    expect(nvme([{ name: 'disk-0' }])).toBe(false);
+    expect(nvme([])).toBeUndefined();
+  });
+});
+
+describe('Machine drives', () => {
+  it('read the type as the interface or the media, and keep the boot mark', () => {
+    expect(toServerHardware({}, [
+      { name: 'disk-0', sizeBytes: 960197124096, type: 'NVMe', boot: true },
+      { name: 'disk-1', sizeBytes: 0, type: 'HDD' },
+      { name: 'disk-2', type: 'SSD' },
+    ])?.drives).toEqual([
+      { bytes: 960197124096, type: 'NVMe', boot: true },
+      { bytes: undefined, type: 'HDD' },
+      { bytes: undefined, type: 'SSD' },
+    ]);
+    expect(toServerHardware({ disks: [{ name: 'disk-0', capacity: '1Ti' }] })).toBeUndefined();
   });
 });
 

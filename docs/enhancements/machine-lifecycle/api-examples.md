@@ -23,8 +23,10 @@ production timing requirements. The enhancement owns field semantics and lifecyc
 The exact MachineProfile CPU and memory shape, `Machine.status.requestedHardware`,
 and the `RequestResolved` condition are implemented. `Machine.status.power.state`,
 the `PowerRequestFulfilled` condition, and the Installation's `phase`, `login`
-and `resolvedImage` exist today. The rest of these responses remain proposed,
-including `operatingSystem`, `storage`, `release.erase`, the power reading time,
+and `resolvedImage` exist today, as do `storage.drives` with each drive's
+`name`, `sizeBytes`, `type` and `boot`. The rest of these responses remain
+proposed, including `operatingSystem`, each drive's `bay`, `health` and
+`erase`, `storage.healthReadAt`, `release.erase`, the power reading time,
 the Installation `outcome` and the `Replaced` phase.
 
 ## Provider MachineOffering
