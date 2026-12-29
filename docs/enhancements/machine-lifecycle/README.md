@@ -1984,8 +1984,9 @@ As implemented:
   release refuses removes every drive's `erase`.
 - The release controller's watch of DeviceWipes wakes a deleted Machine, so a
   report reaches it without waiting for the release's retry.
-- A staff recovery's own wipes are not shown. The OS status `Erasing` belongs
-  to the [OS status](#os-status), which is proposed.
+- A staff recovery's own wipes are not shown, so they never set
+  `status.release.erase`. The [OS status](#os-status) reads `Erasing` while a
+  deleted Machine's allocation holds the server or this erase is reported.
 - The release gates and the Machine's finalizer do not wait for any of it.
 
 #### Provider-project retirement
