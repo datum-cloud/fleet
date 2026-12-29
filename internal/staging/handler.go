@@ -905,7 +905,9 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 // projectors' requested-hardware snapshot with its RequestResolved
 // condition, power and the power request's condition, and the installation handler's current installation.
 // This handler replaces Machine status wholesale and must never drop or
-// rewrite them.
+// rewrite them. It also keeps the transition time of every condition whose
+// status is unchanged, so a write caused by any other change does not move
+// when the Machine was bound or became ready.
 func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus {
 	next.RequestedHardware = current.RequestedHardware
 	next.Power = current.Power
@@ -916,7 +918,29 @@ func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus 
 	if requested := apiMeta.FindStatusCondition(current.Conditions, fleetv1.ConditionPowerRequestFulfilled); requested != nil {
 		next.Conditions = append(next.Conditions, *requested)
 	}
+	keepTransitions(current.Conditions, next.Conditions)
+	if current.Network != nil && next.Network != nil {
+		for i := range next.Network.Interfaces {
+			for _, prior := range current.Network.Interfaces {
+				if prior.Name == next.Network.Interfaces[i].Name {
+					keepTransitions(prior.Conditions, next.Network.Interfaces[i].Conditions)
+				}
+			}
+		}
+	}
 	return next
+}
+
+// keepTransitions gives each condition in next the lastTransitionTime of the
+// condition of its type in current when the status is the same. The writers
+// build conditions with the current time, and only a status change is a
+// transition.
+func keepTransitions(current, next []metav1.Condition) {
+	for i := range next {
+		if prior := apiMeta.FindStatusCondition(current, next[i].Type); prior != nil && prior.Status == next[i].Status {
+			next[i].LastTransitionTime = prior.LastTransitionTime
+		}
+	}
 }
 
 // Ignore transition timestamps when deciding whether another status write is
