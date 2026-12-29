@@ -2,6 +2,7 @@ package allocation
 
 import (
 	"testing"
+	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,6 +27,8 @@ func (e *env) adoptedPower(carried string, legacy bool) (ask func(generation int
 		e.t.Fatal(err)
 	}
 	ask = func(generation int64, state, token string) (*ops.DevicePowerOperation, error) {
+		// A current reading, as the projector writes it.
+		read := metav1.NewTime(time.Now().Truncate(time.Second))
 		allocation := e.read(bound)
 		if legacy {
 			// An allocation made before the bind-time value was recorded.
@@ -33,7 +36,7 @@ func (e *env) adoptedPower(carried string, legacy bool) (ask func(generation int
 		}
 		machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Namespace: owner.Machine.Namespace, Name: owner.Machine.Name, UID: owner.Machine.UID, Generation: generation},
 			Spec:   fleetv1.MachineSpec{PowerState: state, RestartRequest: token},
-			Status: fleetv1.MachineStatus{Power: &fleetv1.PowerStatus{State: "On"}}}
+			Status: fleetv1.MachineStatus{Power: &fleetv1.PowerStatus{State: "On", ObservedAt: &read}}}
 		return e.allocator.Power(e.ctx, allocation, owner.Machine, machine)
 	}
 	return ask, func() int { return e.operations(device.Name)["DevicePowerOperation"] }

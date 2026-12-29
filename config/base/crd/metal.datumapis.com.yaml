@@ -352,6 +352,13 @@ spec:
                 (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
                 (has(self.powerState) ? self.powerState : '') == (has(oldSelf.powerState) ? oldSelf.powerState : '')
               message: ask for a restart and change powerState in separate updates; the restart takes the update's one power operation
+            # A restart of a server set to Off would be undone by the
+            # setting, so a new restart waits until power is set to On.
+            - rule: >-
+                !has(self.restartRequest) ||
+                (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
+                !has(self.powerState) || self.powerState != 'Off'
+              message: Power is set to Off. Power on first.
             properties:
               creator:
                 type: object
@@ -493,6 +500,17 @@ spec:
                 required: [state]
                 properties:
                   state: {type: string, enum: ["On", "Off", Unknown]}
+                  # When the reading behind state was taken. Absent with Unknown.
+                  observedAt: {type: string, format: date-time}
+                  # When a current reading first differed from spec.powerState.
+                  pendingSince: {type: string, format: date-time}
+                  # The server's boot override, from the same discovery read.
+                  bootOverride:
+                    type: object
+                    required: [enabled]
+                    properties:
+                      enabled: {type: string, enum: [Disabled, Once, Continuous]}
+                      target: {type: string, maxLength: 63}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}

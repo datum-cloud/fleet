@@ -60,8 +60,9 @@ not fields in the proposed API contract. Fleet has no production allocation
 controller or real provider effects yet. The implemented subset and gaps are recorded in
 [`docs/development/README.md`](../../development/README.md).
 
-Proposed, not implemented: each Machine reports one OS status, its power with
-the time it was read, and its drives. Each ended Installation says how it ended,
+Each Machine reports its power with the time it was read, and keeps its
+power setting. Proposed, not implemented: each Machine reports one OS status
+and its drives. Each ended Installation says how it ended,
 whose side the problem is on, what it did to the disk, and whether trying again
 is safe. The cloud portal, the staff portal and `datumctl metal` read these
 answers and keep no rules of their own.
@@ -585,13 +586,13 @@ spec:
       addresses: []
       reclaimPolicy: Delete
   # Unset leaves power unmanaged, so creating a Machine requests no power change.
-  # Proposed: On and Off are lasting settings. Fleet applies one until a current
+  # On and Off are lasting settings. Fleet applies one until a current
   # reading shows it, and again whenever the server leaves it. Authorization
   # and activation gates still control effects.
   powerState: "On"
   # A one-shot request: each new value asks for one restart of the server. A
   # value present when the Machine is bound, a repeated value, or clearing it
-  # asks for nothing. Proposed: refused while powerState is Off.
+  # asks for nothing. Refused while powerState is Off.
   restartRequest: restart-1
 
 # The projector reports allocation progress without exposing the provider
@@ -697,14 +698,16 @@ status:
           - {type: Prepared, status: "True"}
           - {type: Programmed, status: "True"}
   # Observed power is On, Off, or Unknown, independently of spec.powerState intent.
-  # Proposed: state is the newest reading that counts, whatever its age, and
-  # Unknown only when no reading counts. Clients mark it stale from observedAt.
+  # state is the newest reading that counts, whatever its age, and Unknown
+  # only when no reading counts. Clients mark it stale from observedAt.
   power:
     state: "On"
-    # Proposed. When the reading behind state was taken, to the second.
+    # When the reading behind state was taken, to the second.
     observedAt: "2026-10-27T12:00:00Z"
-    # Proposed pendingSince is absent because a current reading meets the
-    # setting. See power readings and settings.
+    # The server's boot override, from the same discovery read.
+    bootOverride: {enabled: Disabled, target: None}
+    # pendingSince is absent because a current reading meets the setting.
+    # See power readings and settings.
   conditions:
     - {type: RequestResolved, status: "True", reason: Resolved}
     - {type: Accepted, status: "True"}
@@ -907,11 +910,12 @@ including "· Replaced" on an earlier install.
 
 ##### Power readings and settings
 
-Proposed. Today the Machine records only `state`, with no reading time, and a
-reading older than two hours reads `Unknown`. A failed power change is never
-retried, and drift is not corrected until the customer changes the setting.
-The [implementation status](../../development/device-custody.md#customer-power)
-records what exists.
+Implemented, except where noted below. The [implementation
+status](../../development/device-custody.md#customer-power) records what
+exists. Until every operation result carries its final reading, only a
+succeeded power operation has one; every other operation is read again by the
+full discovery pass. The staff portal still applies the earlier rule to the
+full read only.
 
 `status.power.state` is the newest reading that counts, whatever its age, and
 `Unknown` only when no reading counts. `observedAt` is when that reading was
@@ -2065,7 +2069,9 @@ were decided on 2026-12-28:
 - **The boot override:** The command line's `power status` stops opening a
   BMC session, so it no longer reads the boot override. Decided: the Machine
   reports the server's boot override in its status, read with the power
-  reading, so the portal and the command line show the same value.
+  reading, so the portal and the command line show the same value. Implemented
+  as `status.power.bootOverride`, with `enabled` and `target` as the BMC
+  reports them, from the newest discovery read that counts.
 - **Drive health interval while in use:** One hour may be slow for a drive about
   to fail. Decided: keep the one-hour default, show `readAt`, and revisit
   with Redfish event subscriptions. Leave wear out until a threshold is agreed;
@@ -2334,6 +2340,10 @@ correctness violations.
 - 2026-12-29: Implemented the drive summary's names, sizes, types and boot
   disk, and removed the disks from the Machine's allocated hardware. Bays,
   health and erase progress remain proposed.
+- 2026-12-29: Implemented power readings with their time, the 5-minute power
+  read for held servers, the lasting power setting with retries and
+  `pendingSince`, the power Events, the boot override, and the refusal of a
+  restart while power is set to Off. `PowerChangedSince` is removed.
 
 ## Drawbacks
 

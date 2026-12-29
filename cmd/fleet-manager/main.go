@@ -220,8 +220,6 @@ func main() {
 			}
 			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
-				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
-				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				// The recoverer reads recoveries and wipes as the release
 				// controller, which writes them.

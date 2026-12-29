@@ -27,6 +27,9 @@ type BMC interface {
 	// Inventory reads the BMC with the credential, over a connection whose
 	// handshake fails unless the leaf public key matches pin.
 	Inventory(ctx context.Context, endpoint, user, password, pin string) (redfish.Inventory, error)
+	// Power reads the power state and boot override of the System with the
+	// UUID given, over the same pinned connection, with GETs only.
+	Power(ctx context.Context, endpoint, user, password, pin, systemUUID string) (redfish.PowerReading, error)
 }
 
 // RedfishBMC is the BMC over internal/redfish.
@@ -42,6 +45,14 @@ func (b RedfishBMC) Inventory(ctx context.Context, endpoint, user, password, pin
 		return redfish.Inventory{}, err
 	}
 	return c.Inventory(ctx)
+}
+
+func (b RedfishBMC) Power(ctx context.Context, endpoint, user, password, pin, systemUUID string) (redfish.PowerReading, error) {
+	c, err := redfish.NewPinnedClient(endpoint, user, password, pin, b.Timeout)
+	if err != nil {
+		return redfish.PowerReading{}, err
+	}
+	return c.PowerRead(ctx, systemUUID)
 }
 
 // limited is a BMC that connects to no endpoint outside networks.
@@ -62,6 +73,13 @@ func (l limited) Inventory(ctx context.Context, endpoint, user, password, pin st
 		return redfish.Inventory{}, redfish.ErrOutsideNetworks
 	}
 	return l.BMC.Inventory(ctx, endpoint, user, password, pin)
+}
+
+func (l limited) Power(ctx context.Context, endpoint, user, password, pin, systemUUID string) (redfish.PowerReading, error) {
+	if !l.networks.Contains(endpoint) {
+		return redfish.PowerReading{}, redfish.ErrOutsideNetworks
+	}
+	return l.BMC.Power(ctx, endpoint, user, password, pin, systemUUID)
 }
 
 // limit keeps bmc inside the configured management networks. Without any, bmc
@@ -357,7 +375,7 @@ func observedInventory(inv redfish.Inventory, at metav1.Time, endpoint string) (
 		if s.ID != "" && len(out.Systems) < 16 {
 			types, observed, reason, why := resetTypes(s.ResetTypes, s.ResetTypesAdvertised, s.ResetTypesUnread)
 			out.Systems = append(out.Systems, inventory.ObservedSystem{ID: clip(s.ID, 253), UUID: canonicalUUIDOrEmpty(s.UUID), Manufacturer: clip(s.Manufacturer, 253),
-				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), NetworkInterfaces: nics(s.NetworkInterfaces),
+				Model: clip(s.Model, 253), SerialNumber: clip(s.SerialNumber, 253), SKU: clip(s.SKU, 253), PowerState: clip(s.PowerState, 63), BootOverride: observedBootOverride(s.BootOverride), NetworkInterfaces: nics(s.NetworkInterfaces),
 				Storage: storage(s), ResetTypes: types, ResetTypesObserved: observed, Processors: processors(s.Processors), MemoryMiB: memoryMiB(s.MemoryGiB)})
 			if reason != "" {
 				if len(unread) == 0 {
@@ -465,6 +483,13 @@ func memoryMiB(gib *float64) int64 {
 		return 0
 	}
 	return int64(math.Round(*gib * 1024))
+}
+
+func observedBootOverride(boot *redfish.BootOverride) *inventory.ObservedBootOverride {
+	if boot == nil || boot.Enabled == "" {
+		return nil
+	}
+	return &inventory.ObservedBootOverride{Enabled: clip(boot.Enabled, 63), Target: clip(boot.Target, 63)}
 }
 
 func clip(s string, n int) string {

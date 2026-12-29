@@ -110,6 +110,33 @@ func (p *powered) operations() map[string]*ops.DevicePowerOperation {
 	return out
 }
 
+// newest returns the allocation's power operation created last.
+func (p *powered) newest() *ops.DevicePowerOperation {
+	p.e.t.Helper()
+	var newest *ops.DevicePowerOperation
+	for _, operation := range p.operations() {
+		if newest == nil || newest.CreationTimestamp.Before(&operation.CreationTimestamp) ||
+			newest.CreationTimestamp.Equal(&operation.CreationTimestamp) && newest.Name < operation.Name {
+			newest = operation
+		}
+	}
+	return newest
+}
+
+// setting is the name of the operation that applies the Machine's
+// powerState on the reading it reports now.
+func (p *powered) setting() string {
+	p.e.t.Helper()
+	if err := p.e.admin.Get(p.e.ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+		p.e.t.Fatal(err)
+	}
+	power := p.machine.Status.Power
+	if power == nil || power.ObservedAt == nil {
+		p.e.t.Fatalf("power = %+v, want a reading", power)
+	}
+	return custody.PowerSettingName(p.allocation.Name, p.machine.Generation, power.ObservedAt.Time)
+}
+
 // ask changes the Machine's spec, which raises its generation.
 func (p *powered) ask(change func(*fleetv1.MachineSpec)) {
 	p.e.t.Helper()
@@ -191,7 +218,7 @@ func TestAdoptedMachinePower(t *testing.T) {
 	p.requireOperations()
 	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "Off" })
 	p.event()
-	off := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	off := p.setting()
 	p.requireOperations(off)
 	if operation := p.operations()[off]; operation.Spec.Action != ops.PowerForceOff || e.ended(operation) != ops.PhaseSucceeded {
 		t.Fatalf("off = %+v %+v", operation.Spec, operation.Status)
@@ -203,7 +230,9 @@ func TestAdoptedMachinePower(t *testing.T) {
 	}
 	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "On" })
 	p.event()
-	on := custody.PowerName(p.allocation.Name, p.machine.Generation)
+	// The operation is named from the reading that showed the server off,
+	// the proof of the power-off before it.
+	on := p.newest().Name
 	p.requireOperations(off, on)
 	if operation := p.operations()[on]; operation.Spec.Action != ops.PowerOn || e.ended(operation) != ops.PhaseSucceeded {
 		t.Fatalf("on = %+v %+v", operation.Spec, operation.Status)
@@ -270,31 +299,25 @@ func TestAdoptedMachinePower(t *testing.T) {
 }
 
 // TestARestartNeverTurnsTheBindTimePowerStateIntoARequest binds a server that
-// is on to a Machine created asking for Off. The customer sets a restart
-// request and clears it again. The restart runs once, and no power-off
-// operation is ever created, however many events follow: the Off was carried
-// at the bind, and nobody asked for it afterwards.
+// is on to a Machine created asking for Off. A restart is refused while the
+// setting is Off, and no power-off operation is ever created, however many
+// events follow: the Off was carried at the bind, and nobody asked for it
+// afterwards.
 func TestARestartNeverTurnsTheBindTimePowerStateIntoARequest(t *testing.T) {
 	e := startEnv(t)
 	p := e.allocateAdopted(64, "Off", "")
 	p.settle()
 	p.requireOperations()
 
-	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
-	p.event()
-	restart := custody.PowerName(p.allocation.Name, p.machine.Generation)
-	p.requireOperations(restart)
-	if operation := p.operations()[restart]; operation.Spec.RestartRequest != "restart-1" || !operation.Spec.Action.Resets() || e.ended(operation) != ops.PhaseSucceeded {
-		t.Fatalf("restart = %+v %+v", operation.Spec, operation.Status)
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(p.machine), p.machine); err != nil {
+		t.Fatal(err)
 	}
-	p.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "" })
+	p.machine.Spec.RestartRequest = "restart-1"
+	if err := e.admin.Update(e.ctx, p.machine); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "Power is set to Off. Power on first.") {
+		t.Fatalf("a restart while the setting is Off = %v", err)
+	}
 	p.settle()
-	p.requireOperations(restart)
-	for _, operation := range p.operations() {
-		if operation.Spec.Action == ops.PowerForceOff {
-			t.Fatalf("Fleet sent a power-off nobody asked for: %+v", operation.Spec)
-		}
-	}
+	p.requireOperations()
 	if simwork.State(p.server()) != ops.PowerStateOn {
 		t.Fatalf("server = %+v", p.server())
 	}
@@ -505,8 +528,6 @@ func earlierAdoptedFirstRead(t *testing.T, n int, reason string) {
 // command.
 func TestThePowerRequestConditionReportsWhatCustodyDecides(t *testing.T) {
 	e := startEnv(t)
-	expiry := NewPowerExpiry()
-	e.loop.Power = expiry
 	p := e.allocateWithPower(67, "Off")
 	require := func(power string, status metav1.ConditionStatus, reason string) {
 		t.Helper()
@@ -528,7 +549,7 @@ func TestThePowerRequestConditionReportsWhatCustodyDecides(t *testing.T) {
 		if len(operations) != count {
 			t.Fatalf("power operations = %v, want %d", keys(operations), count)
 		}
-		return operations[custody.PowerName(p.allocation.Name, p.machine.Generation)]
+		return p.newest()
 	}
 	require("Off", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
 	p.ask(func(spec *fleetv1.MachineSpec) { spec.PowerState = "On" })
@@ -554,17 +575,15 @@ func TestThePowerRequestConditionReportsWhatCustodyDecides(t *testing.T) {
 		}
 		return operation.Status.Phase == ops.PhasePending && operation.Status.Reason == custody.ReasonDiscoveryNotCurrent
 	})
-	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
+	// The reading is stale: it keeps its value, and nothing is decided on it.
+	require("Off", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
 	version := p.machine.ResourceVersion
 	p.settle()
-	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
+	require("Off", metav1.ConditionUnknown, fleetv1.ReasonPowerServerNotResponding)
 	if p.machine.ResourceVersion != version {
 		t.Fatal("waiting wrote the Machine again with nothing changed")
 	}
 	only(1)
-	if len(expiry.events) != 1 {
-		t.Fatalf("the loop announced the stale reading %d times, want once", len(expiry.events))
-	}
 
 	e.discover(p.device)
 	if phase := e.ended(operation); phase != ops.PhaseSucceeded {
@@ -578,11 +597,14 @@ func TestThePowerRequestConditionReportsWhatCustodyDecides(t *testing.T) {
 	if phase := e.ended(only(2)); phase != ops.PhaseFailed {
 		t.Fatalf("power ended %s, want Failed", phase)
 	}
-	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerResultUnknown)
+	// The failed attempt may have changed the power, so there is no
+	// reading until the server is read again.
+	require("Unknown", metav1.ConditionUnknown, fleetv1.ReasonPowerWaitingForReading)
 	p.settle()
 	only(2)
+	// A reading within a minute of the failure waits for the retry.
 	time.Sleep(1100 * time.Millisecond)
 	e.discover(p.device)
-	require("On", metav1.ConditionFalse, fleetv1.ReasonPowerFailed)
+	require("On", metav1.ConditionFalse, fleetv1.ReasonPowerRetrying)
 	only(2)
 }

@@ -55,7 +55,9 @@ and an allocation's private facts live on its MachineAllocation. The standalone
 smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 (Increment D) are implemented, and both multi-plane runs verify them.
 The [power kind's control plane](device-custody.md#device-power-operations)
-is implemented on the same custody, and nothing creates power operations yet.
+is implemented on the same custody. The allocator creates power operations for
+a Machine's lasting power setting and its restart requests, and BMC discovery
+reads the power of an allocated server every five minutes.
 [Management sessions](device-custody.md#device-management-sessions) are
 implemented on the same custody: the kind, the stop rule for stoppable kinds,
 the site's relay endpoint, the site worker, and progress results that publish

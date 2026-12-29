@@ -50,6 +50,8 @@ type fakeBMC struct {
 	inv         redfish.Inventory
 	probes      []string
 	inventories []string // "endpoint pin"
+	powers      []string // "endpoint pin uuid"
+	powerErr    error
 	active, max atomic.Int32
 	hold        time.Duration
 }
@@ -88,6 +90,30 @@ func (f *fakeBMC) Inventory(_ context.Context, endpoint, user, password, pin str
 		return redfish.Inventory{}, redfish.ErrUnauthorized
 	}
 	return f.inv, nil
+}
+
+func (f *fakeBMC) Power(_ context.Context, endpoint, user, password, pin, uuid string) (redfish.PowerReading, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.powers = append(f.powers, endpoint+" "+pin+" "+uuid)
+	if f.powerErr != nil {
+		return redfish.PowerReading{}, f.powerErr
+	}
+	if user != "operator" || password != "synthetic-secret" {
+		return redfish.PowerReading{}, redfish.ErrUnauthorized
+	}
+	for _, system := range f.inv.Systems {
+		if strings.EqualFold(system.UUID, uuid) {
+			return redfish.PowerReading{SystemID: system.ID, PowerState: system.PowerState, BootOverride: system.BootOverride}, nil
+		}
+	}
+	return redfish.PowerReading{}, redfish.ErrIdentity
+}
+
+func (f *fakeBMC) powerCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.powers)
 }
 
 func (f *fakeBMC) calls() (int, int) {

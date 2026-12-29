@@ -162,7 +162,7 @@ func NewManager(c Config, milo, local *rest.Config, scheme *runtime.Scheme, bmc 
 		controllerBuilder = controllerBuilder.Watches(&ops.DeviceInstallation{}, request)
 	}
 	if c.RefreshAfterPowerOperations {
-		r.Custody = mgr.GetAPIReader()
+		r.Custody, r.PowerInterval = mgr.GetAPIReader(), c.PowerReadInterval.Duration
 		custodies, err := cache.New(milo, cache.Options{Scheme: scheme, DefaultNamespaces: namespaces, DefaultTransform: cache.TransformStripManagedFields(),
 			DefaultWatchErrorHandler: func(ctx context.Context, reflector *toolscache.Reflector, err error) {
 				r.custodyWatchFailed(log.IntoContext(ctx, mgr.GetLogger()), reflector, err)

@@ -2,6 +2,8 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"time"
+
 	"go.datum.net/fleet/internal/api"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -493,9 +495,39 @@ type NetworkStatus struct {
 	Revision   string                   `json:"revision,omitempty"`
 	Interfaces []NetworkInterfaceStatus `json:"interfaces,omitempty"`
 }
+
+// PowerStatus is the server's power as Fleet last read it. State is the
+// newest reading that counts, whatever its age, and Unknown only when no
+// reading counts. A reading older than PowerReadingStaleAfter is stale:
+// clients compare ObservedAt with it, and Fleet decides nothing on it.
 type PowerStatus struct {
 	State string `json:"state"`
+	// ObservedAt is when the reading behind State was taken, to the second.
+	// It is absent with Unknown.
+	ObservedAt *metav1.Time `json:"observedAt,omitempty"`
+	// PendingSince is when a current reading first differed from
+	// spec.powerState while no other work held the server. It is kept
+	// through retries, waits and Unknown, and cleared by a current reading
+	// that matches, or by a cleared or changed setting.
+	PendingSince *metav1.Time `json:"pendingSince,omitempty"`
+	// BootOverride is the server's boot override, from the same discovery
+	// read as the power reading. It is absent when that read reported none,
+	// or when no discovery read counts.
+	BootOverride *BootOverrideStatus `json:"bootOverride,omitempty"`
 }
+
+// BootOverrideStatus is the server's boot source override as its management
+// controller reports it.
+type BootOverrideStatus struct {
+	// Enabled is Disabled, Once or Continuous.
+	Enabled string `json:"enabled"`
+	// Target is the boot source the override names, such as Pxe or Hdd.
+	Target string `json:"target,omitempty"`
+}
+
+// PowerReadingStaleAfter is the age at which a power reading is stale. It
+// keeps its value, and Fleet starts nothing on it.
+const PowerReadingStaleAfter = 10 * time.Minute
 
 // RequestedHardwareStatus is the controller-maintained snapshot of the exact
 // CPU and memory resolved from the Machine's MachineProfile. It is written once,
@@ -552,15 +584,15 @@ const (
 	ReasonPowerNotSupported = "NotSupported"
 	// ReasonPowerRefused: False. The request was refused.
 	ReasonPowerRefused = "Refused"
-	// ReasonPowerFailed: False. The request ended without the requested
-	// result.
+	// ReasonPowerRetrying: False. The last attempt to apply powerState
+	// ended without the setting shown, and Fleet tries again.
+	ReasonPowerRetrying = "Retrying"
+	// ReasonPowerFailed: False. A restart ended without restarting the
+	// server.
 	ReasonPowerFailed = "Failed"
-	// ReasonPowerResultUnknown: Unknown. The request ended and Fleet could
-	// not confirm what it did.
+	// ReasonPowerResultUnknown: Unknown. A restart ended and Fleet could not
+	// confirm what it did.
 	ReasonPowerResultUnknown = "ResultUnknown"
-	// ReasonPowerChangedSince: False. The request was carried out, and the
-	// server's power changed afterwards.
-	ReasonPowerChangedSince = "PowerChangedSince"
 )
 
 type MachineStatus struct {

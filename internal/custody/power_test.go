@@ -646,10 +646,19 @@ func TestPowerCRDRules(t *testing.T) {
 		"an expected UUID not in canonical form": func(s *ops.DevicePowerOperationSpec) {
 			s.ExpectedSystemUUID = "00000000-0000-4000-8000-00000000000A"
 		},
+		"staff with readingAt": func(s *ops.DevicePowerOperationSpec) { s.ReadingAt = &metav1.Time{Time: time.Unix(1700000000, 0)} },
+		"a provider restart with readingAt": func(s *ops.DevicePowerOperationSpec) {
+			s.Authority, s.ExpectedSystemUUID, s.MachineGeneration = allocated("alloc-a"), "", 1
+			s.Action, s.RestartRequest, s.ReadingAt = ops.PowerForceRestart, "r1", &metav1.Time{Time: time.Unix(1700000000, 0)}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := staff(mutate); !apierrors.IsInvalid(err) {
+			err := staff(mutate)
+			if !apierrors.IsInvalid(err) {
 				t.Fatalf("want Invalid, got %v", err)
+			}
+			if strings.Contains(name, "readingAt") && !strings.Contains(err.Error(), "carries readingAt") {
+				t.Fatalf("refused for another reason: %v", err)
 			}
 		})
 	}

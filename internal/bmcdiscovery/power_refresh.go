@@ -81,6 +81,7 @@ func (r *Reconciler) custodyEvents() handler.TypedEventHandler[*ops.DeviceCustod
 		r.reportCustody(ctx, &r.custodyWatchRefused, nil)
 		key := client.ObjectKeyFromObject(state)
 		unproven := unprovenPower(state) != nil
+		allocated := state.Spec.Holder.Type == ops.HolderAllocation
 		r.mu.Lock()
 		if unproven {
 			if r.custodies == nil {
@@ -90,8 +91,19 @@ func (r *Reconciler) custodyEvents() handler.TypedEventHandler[*ops.DeviceCustod
 		} else {
 			delete(r.custodies, key)
 		}
+		_, wasAllocated := r.allocated[key]
+		if allocated {
+			if r.allocated == nil {
+				r.allocated = map[types.NamespacedName]string{}
+			}
+			r.allocated[key] = state.Labels[ops.LabelDeviceUID]
+		} else {
+			delete(r.allocated, key)
+		}
 		r.mu.Unlock()
-		if unproven {
+		// A server that an allocation starts to hold gets its first power
+		// read now; later ones follow the power read schedule.
+		if unproven || allocated && !wasAllocated {
 			queue.Add(reconcile.Request{NamespacedName: key})
 		}
 	}
@@ -106,6 +118,7 @@ func (r *Reconciler) custodyEvents() handler.TypedEventHandler[*ops.DeviceCustod
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			delete(r.custodies, client.ObjectKeyFromObject(e.Object))
+			delete(r.allocated, client.ObjectKeyFromObject(e.Object))
 		},
 	}
 }
