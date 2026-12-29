@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1029" viewBox="0 0 1200 1029" role="img" aria-labelledby="title description">
+<title id="title">A released Machine's history stays in the project's Activity</title><desc id="description">The customer deletes a Machine. Its release request and Datum's erase and release results become Activity entries, and after the Machine is gone the cloud portal still finds them by the Machine's name.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
+<rect width="1200" height="1029" fill="white"/>
+<rect x="15" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="120.0" y="53.0" class="heading" text-anchor="middle">Customer</text>
+<path d="M 120 74 L 120 929" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="255" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="360" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Project control plane</text>
+<text x="360" y="64" class="detail" text-anchor="middle">Machine, Installation</text>
+<path d="M 360 74 L 360 929" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="495" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="600" y="42" class="heading" text-anchor="middle">Fleet manager</text>
+<text x="600" y="64" class="detail" text-anchor="middle">Machine handler</text>
+<path d="M 600 74 L 600 929" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="735" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="840" y="42" class="heading" text-anchor="middle">Milo Activity</text>
+<text x="840" y="64" class="detail" text-anchor="middle">Audit, Events</text>
+<path d="M 840 74 L 840 929" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="975" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1080.0" y="53.0" class="heading" text-anchor="middle">Cloud portal</text>
+<path d="M 1080 74 L 1080 929" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="240.0" y="110" class="label" text-anchor="middle">Delete Machine web-1</text>
+<path d="M 120 122 L 360 122" class="line"/>
+<text x="600.0" y="167" class="label" text-anchor="middle">Audit event: delete</text>
+<text x="600.0" y="190" class="label" text-anchor="middle">entry: started a release</text>
+<path d="M 360 202 L 840 202" class="line"/>
+<text x="480.0" y="247" class="label" text-anchor="middle">Watch: Machine is deleting</text>
+<path d="M 360 259 L 600 259" class="line"/>
+<text x="618.0" y="304" class="label">Wipe verified,</text>
+<text x="618.0" y="327" class="label">Cleaning gate closed</text>
+<path d="M 600.0 339 L 612.0 339 L 612.0 361 L 604.0 361" class="line"/>
+<text x="480.0" y="401" class="label" text-anchor="middle">Create Event DisksErased</text>
+<path d="M 600 413 L 360 413" class="line"/>
+<text x="480.0" y="458" class="label" text-anchor="middle">Create Event Released</text>
+<path d="M 600 470 L 360 470" class="line"/>
+<text x="480.0" y="515" class="label" text-anchor="middle">Remove finalizer:</text>
+<text x="480.0" y="538" class="label" text-anchor="middle">web-1 is gone</text>
+<path d="M 600 550 L 360 550" class="line"/>
+<text x="600.0" y="595" class="label" text-anchor="middle">Store both Events</text>
+<text x="600.0" y="618" class="label" text-anchor="middle">as result entries</text>
+<path d="M 360 630 L 840 630" class="line"/>
+<text x="600.0" y="675" class="label" text-anchor="middle">Later: open project Activity</text>
+<path d="M 120 687 L 1080 687" class="line"/>
+<text x="960.0" y="732" class="label" text-anchor="middle">Query name web-1,</text>
+<text x="960.0" y="755" class="label" text-anchor="middle">system activity shown</text>
+<path d="M 1080 767 L 840 767" class="line"/>
+<text x="960.0" y="812" class="label" text-anchor="middle">Entries kept for 60 days</text>
+<path d="M 840 824 L 1080 824" class="line" stroke-dasharray="5 4"/>
+<text x="600.0" y="869" class="label" text-anchor="middle">You released web-1;</text>
+<text x="600.0" y="892" class="label" text-anchor="middle">Datum erased the disks</text>
+<path d="M 1080 904 L 120 904" class="line" stroke-dasharray="5 4"/>
+<rect x="28" y="954" width="1144" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="600.0" y="986.0" class="label" text-anchor="middle">Entries outlive the Machine. Only the 60-day retention removes them.</text>
+</svg>

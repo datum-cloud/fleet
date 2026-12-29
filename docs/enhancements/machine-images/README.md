@@ -91,6 +91,8 @@ it as for any [Device operation](../device-operations/README.md#admission).
   reused.
 - A provider publishes a fixed release of an image and withdraws an old one.
   Machines installed from the old one keep running.
+- A customer sees which image and build a Machine runs, such as "Debian 12,
+  15 Dec build", even after the image is withdrawn.
 - A staff member investigates a failed install without seeing the customer's
   user data.
 
@@ -115,7 +117,9 @@ custody](../device-operations/README.md):
 It changes the machine lifecycle's [predecessor
 rule](../machine-lifecycle/README.md#installation): an Installation that
 settles a held installation names the held Installation as its predecessor,
-although uncertain work otherwise offers no usable predecessor. It also
+although uncertain work otherwise offers no usable predecessor. Held
+installations are [deferred](../device-operations/README.md#unknown-outcomes),
+so this change waits with them. It also
 replaces the machine lifecycle's operator-installed image fixtures with the
 published catalog.
 
@@ -137,6 +141,11 @@ metadata:
   namespace: default
 spec:
   definition:
+    # The label customers see. Plain text, 1 to 63 characters.
+    displayName: Example Linux 1.2
+    # The day the provider built this release. A date with no zone; the
+    # portal shows it as "15 Dec build".
+    buildDate: "2026-12-15"
     family: example-linux
     version: "1.2"
     architecture: amd64
@@ -149,6 +158,12 @@ spec:
 
 The provider can change only `availability`, and a new release is a new
 MachineImage. A withdrawn image admits no new Installations.
+
+`displayName` and `buildDate` are proposed. They are part of the definition,
+so they never change once published. The schema keeps them optional, so
+existing definitions still validate when their availability changes. The
+webhook that guards definitions refuses a new definition without them. A
+provider that wants a label on an older image publishes a new release.
 
 The digest identifies the image's artifact manifest, which lists the digest of
 every file the installer writes or boots.
@@ -170,6 +185,8 @@ spec:
     name: example-linux-1-2
 status:
   resolved:
+    displayName: Example Linux 1.2
+    buildDate: "2026-12-15"
     family: example-linux
     version: "1.2"
     architecture: amd64
@@ -228,13 +245,21 @@ spec:
   imageRef: {name: example-linux-1-2}
   bootstrapConfigRef: {name: example-bootstrap}
 status:
-  resolvedImage: {name: example-linux-1-2, digest: "sha256:4f2a9c..."}
+  resolvedImage:
+    name: example-linux-1-2
+    digest: "sha256:4f2a9c..."
+    displayName: Example Linux 1.2
+    buildDate: "2026-12-15"
   conditions:
     - {type: Accepted, status: "True"}
 ```
 
-`status.resolvedImage` reports the digest Fleet admitted. Status never shows
-bootstrap data or its digest.
+`status.resolvedImage` reports the digest Fleet admitted. Its proposed
+`displayName` and `buildDate` are recorded at admission from the provider
+definition admitted, and every later write carries them forward, so they
+outlive the image. Both are absent for an image released without them, and the
+portals then show the image's name. Status never shows bootstrap data or its
+digest.
 
 #### DeviceInstallation inputs
 
@@ -402,8 +427,7 @@ rest, and the audit policy must omit request and response bodies for it.
 The coordinator deletes a SealedPayload, with its UID as a precondition, only
 when one of these holds:
 
-- its operation has ended as `Succeeded`, `Failed`, `Cancelled`, or
-  `OutcomeUnknown`;
+- its operation has ended as `Succeeded`, `Failed` or `Cancelled`;
 - its operation exists and references another payload;
 - no operation has its name, and its allocation is no longer `Active`; or
 - no operation has its name 10 minutes after the payload was written.
@@ -413,9 +437,8 @@ creates an operation more than 10 minutes after its sealed write, so neither
 rule removes a payload that admission still needs. If a payload is gone
 anyway, the coordinator refuses the operation with `BootstrapUnavailable`, and
 nothing is sent. Fleet does not retry an
-install: a [held installation](../device-operations/README.md#unknown-outcomes)
-is settled by a later DeviceInstallation from a new Installation, which reads
-the Secret again.
+install: the customer creates a new Installation, which reads the Secret
+again.
 
 ### Site delivery
 
@@ -476,6 +499,10 @@ Record these before production:
   inventory.
 - **Artifact registry.** Which registry holds provider artifacts, and how
   sites authenticate to it.
+- **Images published before the label fields.** They have no `displayName` or
+  `buildDate`, and their definitions cannot change. Decided: no
+  backfill, and no label built from family and version. Providers publish new
+  releases; old installs show the image name until reinstalled.
 
 ### Acceptance tests
 
@@ -521,6 +548,10 @@ These tests are required and not implemented:
   rendered copy for an open admission of its own site.
 - After the operation ends, no copy of the payload remains in the provider
   project, the federation layer, the site, or the boot service.
+- The webhook refuses a new definition without `displayName` or `buildDate`,
+  and accepts an availability change on an older definition without them.
+  Both appear in the consumer copy's `status.resolved`, and in the
+  Installation's `resolvedImage` after the image is withdrawn.
 
 ## Production readiness review questionnaire
 
@@ -533,7 +564,8 @@ then publish images. To stop new installs of an image, withdraw it.
 
 ### Does enabling the feature change any default behavior?
 
-A consumer project needs a published MachineImage to install.
+A consumer project needs a published MachineImage to install. Once the label
+fields ship, a new image definition must carry `displayName` and `buildDate`.
 
 ### What must operators monitor?
 
@@ -553,6 +585,8 @@ one SealedPayload write and one delete.
 ## Implementation history
 
 - 2026-11-25: Proposed.
+- 2026-12-28: Added the image definition's `displayName` and `buildDate`, and
+  their copy on the consumer image and the Installation.
 
 ## Drawbacks
 

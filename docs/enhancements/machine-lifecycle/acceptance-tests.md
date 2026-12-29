@@ -63,8 +63,8 @@ component, lose responses, and delay old workers to verify recovery.
 - **Lost network responses:** Recover the same assignments without allocating twice.
 - **Evidence expires without a spec change:** Reevaluate from internal freshness
   limits. Report affected machine and network conditions as `Unknown` with
-  `EvidenceStale`, and power state as `Unknown`; preserve known blocking results
-  as `False`. Withhold readiness that depends on the missing evidence. Keep the
+  `EvidenceStale`; preserve known blocking results as `False`. A stale power
+  reading keeps its value and `observedAt`, and no decision uses it. Withhold readiness that depends on the missing evidence. Keep the
   allocation, completed installation results, and dated hardware snapshot intact.
 - **The status projector stops while conditions remain successful:** Block any
   allocation, installation, power change, or release whose required internal
@@ -109,8 +109,10 @@ component, lose responses, and delay old workers to verify recovery.
   retained identities and content; public names cannot retarget admitted work.
 - **Executor response disappears or a retired worker returns after reuse:**
   Recover the existing operation; reject stale effects and callbacks.
-- **Installation fails after partial effects:** Retain a dirty/unknown
-  incarnation and withhold a usable predecessor; resume recovery or release.
+- **Installation fails after partial effects:** Report the OS as `Unknown` and
+  keep `currentInstallationRef` on the last success. Admit a successor that
+  names it only after the failed operation is fenced; only its success makes
+  the OS known.
 - **Consumer Machine, namespace, class, or project disappears during work:**
   Preserve allocations, operations, and required inputs in the provider project;
   complete cleanup or quarantine without reconstructing authority from status.
@@ -138,6 +140,175 @@ component, lose responses, and delay old workers to verify recovery.
 - **Fleet, project API, simulator, or backing store restarts/restores:** Recover
   the same identities and predecessor admission; verify fences before resuming
   effects. Restoring an old public object cannot make it usable again.
+
+## Installation outcome
+
+These cover the proposed [Installation outcome](README.md#how-an-installation-ended).
+Each test ends an install one way and checks the Installation's `outcome` and
+conditions.
+
+- **Each operation result:** Each device result gives its Installation result
+  and customer label. No input gives `Installed` without accepted evidence.
+- **Controller refusals:** Each refusal before an operation exists gives
+  `NotAccepted` and `NothingSent`, with `completedAt` set.
+- **Nothing sent cannot be shown:** An Installation whose operation is gone, and
+  a `NameTaken` refusal that found an operation it did not make, give
+  `NotConfirmed` and `MayHaveChanged`.
+- **Firmware booted its own disk:** Gives `InstallerNotStarted`, `ProviderSide`,
+  `Unchanged`, retry `Safe` and `TryAgain`.
+- **Interrupted with the disk possibly changed:** Gives `Interrupted`,
+  `MayHaveChanged`, retry `Unsafe` and `Reinstall`.
+- **Sides:** Every customer cause gives `NeedsYou` and every other gives
+  `ProviderSide`. A customer cancelling their own waiting install has no side.
+- **Customer words:** No cause sentence names a site, server serial, BMC or
+  controller.
+- **Retry narrowing:** Every failure with `MayHaveChanged` or `Written` gives
+  `Unsafe` and `Reinstall`. Every `AfterFix` cause names its next request.
+- **Conditions:** An ended Installation's `Ready` and `Accepted` carry the
+  cause's reason and message.
+- **One writer:** Only the Installation controller writes the outcome, and
+  repeated reconciles and a restart write nothing new.
+- **Older Installations:** An ended Installation without an outcome gets one
+  once. With its operation gone, a failed one reads `NotConfirmed`,
+  `MayHaveChanged` and `Reinstall`. `status.disk` is never read.
+- **A withdrawn image after a failure:** Try again from the old answer is
+  refused by the new request's own check.
+- **Cloud portal:** Try again shows only for `Safe`; a disabled one carries
+  `retry.reason`. Install not confirmed and Install interrupted are grey.
+
+## OS status
+
+These cover the proposed [OS status](README.md#os-status) and
+[`Replaced` phase](README.md#replaced-installations). The end-to-end scenario
+installs on one Machine, reinstalls it with a newer build, interrupts a third
+install while it writes the disk, installs again, and releases. Tests restart
+the manager, reorder reports, and lose writes between the Installation
+controller and the OS projector.
+
+- **Each state from its records:** A Machine not bound, allocation-only, bound
+  with nothing installed, adopted, with an install waiting, installing,
+  reinstalling, installed, unknown and releasing gives its state, or no block.
+- **Fence order:** Installs reported out of order, or created in another order
+  than they ran, give the state of the last admitted.
+- **Failure with the disk unchanged:** A failed first install reads
+  `NotInstalled` with `lastFailure`; a failed reinstall reads `Installed` with
+  the old image and `lastFailure`.
+- **OS unknown:** An interrupted or unconfirmed install reads `Unknown`. A later
+  install that fails with the disk unchanged leaves it `Unknown`. A later success
+  clears it. Deleting the failed Installation, a power cycle and a manager
+  restart do not. A failed install on an adopted server reads `Unknown`.
+- **Cancelled and refused attempts:** An Installation deleted while it waited
+  sets no marker. A refusal counts as `lastFailure` only when its `completedAt`
+  is after the current install's.
+- **Replacement timing:** `Replaced` is set only after the new install succeeds,
+  never at its start, and not after a failed reinstall. The login is removed in
+  the same write; `completedAt`, `outcome` and `resolvedImage` are unchanged.
+- **Replaced as predecessor:** An Installation that names a `Replaced` one is
+  refused.
+- **Several unmarked installs:** After an outage, each is marked against the one
+  current install, and `replacedBy` names it.
+- **Disagreeing inputs:** Custody names a new current install before
+  `currentInstallationRef` does; the projector writes nothing until it does and
+  never shows `Installed` with the old image.
+- **Concurrent writers:** Writes by the Machine handler, the power projector, the
+  Machine status reconciler, the Installation controller and the OS projector
+  leave each field with its own writer's value.
+- **Deleted current Installation:** The block keeps the image it last wrote.
+- **CRD upgrade:** Machines and Installations stored before the change still
+  read and update.
+- **Portal:** The Machine list renders from Machines alone. Every image shows its
+  build, a reinstall shows the build change, and the exact image name appears
+  only in a tooltip. No Installation name, digest or software version appears.
+
+## Power readings and settings
+
+These cover the proposed [power readings and
+settings](README.md#power-readings-and-settings), in envtest against the
+simulator site and the Redfish lab BMC. The end-to-end scenario sets `web-1` to
+Off, installs on it, and watches the install power the server on and Fleet power
+it off again. The lab BMC then ignores one power-off and stops answering for 12
+minutes. Tests restart the manager, discovery and the site process mid-scenario.
+
+- **The newest of three readings:** The power read, the full pass and the
+  operation's final reading each win when newest. A tie goes to the final
+  reading, then to the power read. A reading from an earlier BMC endpoint or
+  another system UUID does not count.
+- **An operation with no reading:** An operation that ended with no final
+  reading after the newest reading makes `state` `Unknown` with no `observedAt`.
+  One discovery read follows, and its reading replaces `Unknown`.
+- **A proven first boot:** An install that ends with a final reading of On
+  leaves the Machine `On` with the read time, never `Unknown`.
+- **A stale reading:** A reading 11 minutes old keeps its value and time. The
+  allocator creates nothing on it, and the condition turns
+  `WaitingForPowerReading` at the 10-minute mark with no other trigger.
+- **Drift after a fulfilled setting:** A current reading that differs creates a
+  new operation named from that reading. `PowerChangedSince` never appears.
+- **Retries:** Failed attempts wait 1, 2 and 4 minutes, up to 60. An attempt that
+  expired or was superseded before it ran is retried at once. A refusal for the
+  provider's setup is retried after the wait. An action the server does not
+  offer is not retried until the setting changes.
+- **One command per reading:** Two manager passes on one reading create one
+  operation. A manager restarted between status and create creates none twice.
+- **`pendingSince`:** Set on the first unmet current reading while nothing else
+  holds the server. Kept through a retry, a wait and `Unknown`. Cleared on a
+  matching reading or a cleared setting. A new setting starts a new time.
+- **Installs:** With Off, the install powers the server on, and one power-off
+  follows its end. With On or unset, no operation follows. No power operation is
+  created while the install holds the server.
+- **Sessions:** A power session's change is undone after the session when the
+  setting differs, and left alone when the setting is unset.
+- **Restart while Off:** The CRD refuses a new `restartRequest` while
+  `powerState` is `Off` with "Power is set to Off. Power on first.", and accepts
+  it once power is set to On.
+- **The power read:** Only servers whose custody names an allocation get the
+  5-minute read. It honours the minimum contact interval, writes nothing on
+  failure, and refuses a system with another UUID.
+- **Events:** `PowerApplied`, `PowerPending` once per `pendingSince`, and
+  `PowerReapplied` after a change Fleet did not ask for. A restarted projector
+  records none twice, and a failed Event write does not hold back the status.
+- **Portals:** Both portals show the reading's age, mark a stale reading, show
+  "Powering off" while pending, and turn it amber after 10 minutes with the
+  condition's message. The staff portal shows the same value and time as the
+  Machine.
+
+## Drives
+
+These cover the proposed [drive summary](README.md#drives) and [erase
+progress](README.md#erase-progress-during-release), against a fake BMC, envtest
+and the site's handoff path. The end-to-end scenario allocates a server with six
+NVMe drives and an install target by serial, reads health while it is in use,
+then releases it. One drive reports a predicted failure partway through, and the
+site restarts during the erase.
+
+- **A manifest of three drives:** Report three entries with `sizeBytes` and
+  `type`. No serial number, model, firmware, location label or server text
+  appears anywhere in the Machine's status.
+- **A target by serial:** Mark exactly the manifest drive with that serial as
+  `boot`. A target that resolves to none or two drives marks no drive. An
+  allocation-only Machine gets no `status.storage`.
+- **Bays:** Distinct `Bay` or `Slot` ordinals on every drive set `bay` and order
+  by it. One drive without a location, or two with the same ordinal, leave `bay`
+  off every drive and order the boot disk first, then by manifest name.
+- **A drive outside the manifest:** Stays off the Machine. A manifest drive
+  discovery stops listing reports `Failing` with reason `NotListed`.
+- **Health readings:** `Critical`, `Warning` and a predicted failure report
+  `Failed`, `Degraded` and `FailurePredicted` with their fixed messages and
+  `readAt`. An `OK` reading reports nothing, and a later `OK` clears an earlier
+  entry. An omitted health, a failed read or no read sets and clears nothing.
+- **A BMC health message that names a serial number:** Never reaches the
+  Machine.
+- **Erase progress:** A drive moves from `Pending` through `Erasing` to `Erased`
+  with `startedAt` and `erasedAt` set once, and `status.release.erase.step`
+  follows the step table and is removed when the wipe ends.
+- **A failed wipe:** Marks `Failed` only on the drive the result names, removes
+  every other `erase`, and leaves the cleaning gate open. A cancelled wipe
+  removes every drive's `erase`.
+- **A new fence:** Clears the drive entries; the Machine shows `Pending` until the
+  new fence's first report.
+- **A restarted reconciler with nothing changed:** Writes nothing.
+- **The cloud portal:** Shows the boot disk, per-drive erase progress, and one
+  mark on a failing drive with its reason and reading time. It shows no mark,
+  and never the word Healthy, on any other drive.
 
 ## Lifecycle reference
 

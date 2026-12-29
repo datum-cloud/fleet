@@ -19,6 +19,7 @@ stage: alpha
 - [Exit codes](#exit-codes)
 - [Dependencies](#dependencies)
 - [Decisions and open questions](#decisions-and-open-questions)
+- [Implementation history](#implementation-history)
 
 ## Summary
 
@@ -28,6 +29,13 @@ Installation request that the service carries out on its own schedule. The CLI
 creates that request, shows what it will replace and erase before it writes
 anything, and reports what the service later says happened. It never claims an
 OS is installed until the service says so.
+
+A proposed extension prints each install's steps and waiting reason while it
+runs, and one outcome when it ends: what happened, why, whose side the problem
+is on, what it did to the disk, and the command to run next. It also prints
+the Machine's OS status, its boot disk and failing drives, and its power with
+the reading's age. The CLI reads each of these from the API and works none of
+them out itself.
 
 ## Status
 
@@ -41,6 +49,25 @@ tested against a fake project API, and their requests against an API server
 that runs the packaged API definitions. No release has published them, and no
 live project has run them. The [implementation status](../../development/README.md)
 lists what is tested.
+
+Proposed, not implemented: the parts marked **Proposed** below. They read API
+fields that do not exist yet:
+
+| What the CLI reads | Contract |
+| --- | --- |
+| The Installation's steps, waiting reason and last report time | [Machine allocation and installation](../machine-lifecycle/README.md), from the operation's steps in [operation progress](../operation-progress/README.md) |
+| The Installation's outcome: result, cause, side, disk effect, retry and next request | [Machine allocation and installation](../machine-lifecycle/README.md), from the operation's outcome in [device custody and operations](../device-operations/README.md) |
+| The Machine's OS status and the `Replaced` phase | [Machine allocation and installation](../machine-lifecycle/README.md) |
+| The Machine's drive summary | [Machine allocation and installation](../machine-lifecycle/README.md) |
+| The Machine's power reading, reading time and lasting setting | [Machine allocation and installation](../machine-lifecycle/README.md) |
+| An image's label and build date | [OS images and bootstrap data](../machine-images/README.md) |
+
+Until each field exists, the CLI behaves as the unmarked text says. When the
+field arrives, the CLI's own reading that it replaces is deleted, not kept
+beside it: the list of reasons not to retry, the list of reasons that mean
+another install came first, the reading of the Installation's disk field, the
+`stale` mark, and the workload states built from the Machine's `Ready`
+reasons.
 
 ## Why a separate document
 
@@ -64,11 +91,16 @@ Goals:
 - Make a rerun safe: the same request, rerun, finds the first one.
 - Show exactly what will be erased and replaced, and ask before writing.
 - Report progress and results, and on failure, whether the disk was written.
+- Show the same OS status, outcome, drives and power as the cloud portal, from
+  the same fields.
 - Work the same at a terminal and in scripts.
 
 Non-goals:
 
-- Creating, deleting or powering Machines.
+- Creating, deleting or releasing Machines, and a release's erase progress.
+- Power commands beyond what an install needs. The
+  [Bare Metal CLI](../metal-cli/README.md#power-and-console-access) owns them;
+  [power around an install](#power-around-an-install) covers the rest.
 - Cancelling an install. The API has no way to stop one, and deleting an
   Installation request does not remove the OS it installed. The CLI offers
   neither.
@@ -212,6 +244,12 @@ either. The service checks availability again when it runs a request, and
 refuses a withdrawn image without writing the disk. `images get` shows the
 same facts for one image, with the published digest.
 
+**Proposed:** once the catalog carries each release's label and build date,
+the list gains LABEL and BUILD columns, such as `Debian 12` and
+`2026-12-15`. Every plan and report that names an image then shows it as
+`Debian 12, 15 Dec build (debian-12-20261215)`. An image published without a
+label shows its name only.
+
 ### Install the first OS
 
 With an SSH key:
@@ -233,6 +271,40 @@ Follow it with: datumctl metal installations wait worker-01-7c2e91d4 --project p
 
 With `--no-ssh-key` instead, the plan says `Login: none. Nobody will be able
 to log in to this OS.`
+
+**Proposed:** the plan reads the Machine's OS status, drives and power, and
+names the drive the install writes:
+
+```text
+Install an OS on Machine worker-01
+  Project:       project-a
+  Namespace:     default
+  Machine:       worker-01, Ready, amd64, UEFI, Not installed
+  Image:         Debian 12, 15 Dec build (debian-12-20261215)
+  Installation:  worker-01-7c2e91d4
+  Login:         1 SSH key, for user debian
+  Boot disk:     Bay 0, 960 GB NVMe. The other 5 drives are left as they are.
+  Power:         set to Off. The install powers the server on, and Datum turns it off again when the install ends.
+The install writes the boot disk. Anything on it is lost.
+Bay 3: The server predicts this drive will fail soon. Read 2026-12-28 14:05 UTC.
+Type the Machine name to continue: worker-01
+```
+
+- The Machine line ends with the Machine's OS state: `Not installed`, `runs a
+  workload Fleet did not install` for an existing system, or `OS unknown`.
+  Today the CLI builds these from the Machine's Installations and `Ready`
+  reasons. With no OS status, which is the case while Fleet cannot confirm
+  that it holds the server, the CLI keeps the `CustodyLost` rule below.
+- The boot disk line comes from the Machine's drive summary: the drive marked
+  as the boot disk, by bay, or `Drive 1` where Datum does not know every bay.
+  Without a drive summary the plan keeps today's `the Machine's install disk`.
+  Sizes are decimal, as the portal shows them.
+- A drive the server reports as failing or degraded gets one line after the
+  plan, with its fixed sentence and the reading's time. A reading older than
+  three hours ends with `(stale)`. No line ever says a drive is healthy.
+- The power line appears only when power is set to Off. With power set to On
+  or unset, the server is on after a proven first boot, and the plan says
+  nothing about power.
 
 When Fleet adopted the server with a workload already on it, and no
 Installation has succeeded on the Machine since, the plan says so. The Machine
@@ -309,6 +381,13 @@ earlier Machine of the same name do not count.
 
 When an earlier install on the Machine failed after it may have written the
 disk, the plan adds that the disk may hold an OS from that failed install.
+
+**Proposed:** the checks read the Machine's OS state instead of its
+Installations. `install` needs `Not installed`, `Existing system`, or `OS
+unknown` with no current installation. `Installed`, or `OS unknown` with a
+current installation, points to `reinstall`. `Waiting`, `Installing` and
+`Reinstalling` refuse, naming the attempt and the `wait` command. `OS unknown`
+adds that the install replaces whatever is on the disk.
 
 These checks avoid requests that are sure to fail. They are not the authority:
 the service checks again when it runs the request. It refuses an image that
@@ -410,6 +489,25 @@ Type the Machine name to continue: worker-01
 Installation worker-01-a41f0b37 created. The service installs it next.
 ```
 
+**Proposed:** the Current line comes from the Machine's OS status, which
+names the current installation, its image and when it was installed. The
+Image line shows the change when the label stays the same:
+
+```text
+  Current:       worker-01-7c2e91d4, Debian 12, 1 Dec build, installed 2026-11-02 14:05 UTC
+  Image:         Debian 12, 1 Dec → 15 Dec build (debian-12-20261215)
+```
+
+With another label it reads `Debian 12 → Debian 13`. While the OS is unknown
+the Current line reads `OS unknown; worker-01-7c2e91d4 was the last
+successful install`, and the plan says the reinstall replaces whatever is on
+the disk. The boot disk, drive and power lines are those of
+[install](#install-the-first-os).
+
+The installation being replaced stays `Ready` while the reinstall waits and
+writes, because its OS is still on the disk. It reads `Replaced` only once the
+reinstall succeeds. A reinstall that fails leaves it as it was.
+
 At a terminal, `reinstall` takes the Machine's current installation as the one
 to replace and shows it before asking. The Installation it shows is the one it
 sends as the predecessor. If the Machine moves on between the prompt and the
@@ -485,6 +583,22 @@ second does not run either, and the message says that the Machine's OS is
 unknown and should be reinstalled. The CLI builds this message from the
 service's reason and a fresh read of the Machine.
 
+**Proposed:** the service names this cause itself, `OvertakenByInstall`, and
+the CLI prints it as [when an install fails](#when-an-install-fails)
+describes:
+
+```text
+Installation worker-01-5d93ce20: Install not accepted. Another install on this machine came first.
+Needs you.
+Nothing was sent.
+The machine runs another install now.
+To replace worker-01-a41f0b37, which the Machine runs now, run:
+  datumctl metal reinstall worker-01 --image debian-12 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
+```
+
+The CLI no longer recognises the reason itself. It still reads the Machine
+again for the `--replaces` value.
+
 The CLI never retries against the newer installation itself. That is a new
 decision, which the person or script makes. A request that replaces another
 installation derives another name, so no `--name` is needed.
@@ -516,6 +630,51 @@ With a login address, the login line is followed by the
 command only.
 `install --wait` and `reinstall --wait` behave the same once the request is
 created.
+
+**Proposed:** once the Installation carries its steps, `wait` prints each
+customer step as it starts, and a wait's reason while the install has not
+started:
+
+```text
+$ datumctl metal installations wait worker-01-a41f0b37 --timeout 30m
+Waiting for Installation worker-01-a41f0b37. Ctrl-C stops waiting; the install continues.
+Waiting: Waiting for earlier work on this server to finish.
+Waiting for the site: started 15:19 UTC. The install must end by 15:49 UTC.
+Preparing the server: started 15:20 UTC.
+Starting the installer: started 15:22 UTC. The installer must start by 15:32 UTC.
+Writing the disk: started 15:27 UTC.
+Writing the disk: no report from the server since 15:29 UTC. The install continues until 15:49 UTC.
+Writing the disk: the server reports again.
+First boot: started 15:37 UTC.
+Installed: Debian 13, 15 Dec build (debian-13-20261215), at 2026-11-02 15:41 UTC.
+No login: this Installation set no SSH keys.
+```
+
+- The five steps are Waiting for the site, Preparing the server, Starting the
+  installer, Writing the disk and First boot. The CLI prints their names, never
+  a staff step, a site or a server.
+- Before the install is accepted it has no steps. The `Waiting:` line is the
+  `Ready` condition's fixed sentence for the wait's reason, printed again
+  whenever the reason changes. `wait` already prints each new reason's
+  sentence, so this needs no list in the CLI. The `Under way` line goes with
+  the reason it stood for.
+- A step's own deadline, such as when the installer must start by, is printed
+  with the step. The install's deadline is printed once, with the first step.
+- A step in which the server is expected to report is stalled when neither a
+  report nor the step's start is less than 10 minutes old. The CLI prints the
+  stall once, and once more when the server reports again. A stall is only a
+  sign: the install goes on until its result or its deadline, and the CLI's
+  exit code does not change. A step that expects no reports never stalls.
+- A step that reads `Stopping` gets one line, `Writing the disk: stopping.`,
+  then the outcome follows as [when an install fails](#when-an-install-fails)
+  describes.
+- A step is printed when it starts, not when it ends. `Done` says only that the
+  install moved on; it never means the disk was written.
+- The CLI polls, so a step that starts and ends between two reads is printed
+  late, and still in order.
+- With `-o json` or `-o yaml`, stdout holds the Installation, with its steps as
+  the API wrote them.
+- An Installation from a service that reports no steps prints today's lines.
 
 ### Inspect history
 
@@ -556,6 +715,56 @@ accepts SSH keys, an Installation made with keys shows
 its first boot; the service does not update it later. For a stale current
 installation, `describe` adds that the OS behind that login may be gone.
 
+**Proposed:** the list and `describe` read an ended Installation's outcome and
+the Machine's OS status:
+
+```text
+$ datumctl metal installations list --machine worker-01
+NAME                MACHINE    IMAGE      RESULT                DISK          CREATED (UTC)     COMPLETED (UTC)   CURRENT
+worker-01-5d93ce20  worker-01  debian-12  Install not accepted  Nothing sent  2026-11-02 15:20  2026-11-02 15:42
+worker-01-a41f0b37  worker-01  debian-13  Installed             Disk written  2026-11-02 15:19  2026-11-02 15:41  yes
+worker-01-7c2e91d4  worker-01  debian-12  Replaced              Disk written  2026-11-02 13:40  2026-11-02 14:05
+```
+
+- RESULT is the outcome's label: Installed, Install failed, Install not
+  accepted, Install not confirmed, Install interrupted or Install cancelled.
+  A replaced install reads `Replaced`. An unfinished one shows its phase. DISK
+  is the outcome's disk effect: Nothing sent, Disk unchanged, May have changed
+  or Disk written. An Installation with no outcome shows `-` in both.
+- Every ended Installation has a completion time, a refused one included.
+- CURRENT says `yes` on the installation the Machine's OS status names as
+  current. The `stale` mark goes. While the Machine's OS is unknown no row
+  says `yes`, and the list ends with `Machine worker-01: OS unknown.`
+- `describe` adds the outcome and the kept steps:
+
+```text
+$ datumctl metal installations describe worker-01-a41f0b37
+Installation:  worker-01-a41f0b37
+Machine:       worker-01 (current installation)
+Requested:     image debian-13
+Installed:     debian-13-2-amd64, sha256:3f1c…9a07
+Replaces:      worker-01-7c2e91d4
+Result:        Installed
+Disk:          Disk written
+Created:       2026-11-02 15:19 UTC
+Completed:     2026-11-02 15:41 UTC
+Steps:         Waiting for the site     Done   0m 08s
+               Preparing the server     Done   1m 52s
+               Starting the installer   Done   5m 00s
+               Writing the disk         Done  10m 00s
+               First boot               Done   4m 40s
+Login:         none. This Installation set no SSH keys.
+```
+
+An Installation that ended without success adds `Side:` and `Retry:` lines
+from its outcome, and marks the step it stopped at with `stopped here`. The
+steps stay on the Installation after it ends, so `describe` shows where any
+earlier attempt stopped and how long each step took. A refused Installation
+has no steps, so it never reads as started. A `Replaced` Installation names
+the installation that replaced it and when, and shows no login, because the OS
+it logged in to is gone. While the Machine's OS is unknown, `describe` of its
+last successful installation says that the OS behind that login may be gone.
+
 ### When an install fails
 
 Every failure report gives the service's reason and its sentence as written:
@@ -577,6 +786,102 @@ request did not run because another installation got there first, the CLI
 shows the guidance of [two reinstalls at once](#two-reinstalls-at-once), with
 the Machine's current installation read again.
 The CLI never turns a failed or unknown result into success.
+
+**Proposed:** the service writes one outcome on every ended Installation, and
+the CLI prints it as written. It keeps no reasons of its own:
+
+```text
+Installation worker-01-7c2e91d4: Install failed. The server didn't start the installer.
+Provider-side: you don't need to change anything.
+The disk wasn't changed.
+To try again, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --name worker-01-7c2e91d4-2 --project project-a
+```
+
+1. The result's label and the cause's sentence.
+2. The side: `Provider-side: you don't need to change anything.` or
+   `Needs you.`
+3. The disk: `Nothing was sent.`, `The disk wasn't changed.`, `The disk may
+   have changed.`, or `The disk was written.` for an install that wrote and
+   then failed to confirm.
+4. When retry is `Safe`, `To try again, run:` and the command. Otherwise the
+   outcome's retry reason, then the command its next request names, where the
+   CLI can build one:
+
+| Next request | Command shown |
+| --- | --- |
+| Try again | The same install or reinstall under the next unused `--name`. |
+| Reinstall | `reinstall` with `--replaces` set to the Machine's current installation as read now, or `install` under a new `--name` when there is none. |
+| Choose an image | The same command with `--image IMAGE` and a new `--name`. |
+| Fix the SSH keys | The same command with `--ssh-key KEY-FILE` and a new `--name`. |
+| Replace the workload | `install` with `--replace-workload`. |
+| Install without keys | The same command with `--no-ssh-key` and a new `--name`. |
+| Use another machine, or contact support | A sentence. No command. |
+
+Results read as follows:
+
+- `Install not accepted` always means nothing was sent for this request.
+- A failure that may have changed or written the disk leaves the Machine's
+  OS unknown, and its next request is a reinstall. `Install not confirmed`
+  and `Install interrupted` mean the result could not be checked, or the run
+  stopped partway.
+- `The disk wasn't changed.` appears only when the service has proof. A step
+  reached proves nothing about the disk.
+- The CLI still adds that a later install has written over this one, when the
+  Machine's current installation finished after it, as the last row of the
+  table above says.
+- An Installation with no outcome prints its `Ready` condition and no command.
+
+The next request was decided when the install ended. The service checks a new
+request again when it is made, and that check wins: an image withdrawn since
+refuses the retry then.
+
+### Power around an install
+
+Today `power on`, `off`, `restart` and `cycle` each open a short BMC session,
+send one Redfish command and exit 3 when the session cannot show its effect.
+`power status` opens an observing session and reads power and the boot
+override from the server. None of them sets the Machine's power setting. After an install the Machine's
+power reads `Unknown` until the next hourly read.
+
+**Proposed:** power is a lasting setting on the Machine, and every reading
+carries its time. An install powers the server on as it needs to, and Datum
+returns the server to the setting when the install ends. A proven first boot
+leaves power `On`.
+
+```text
+$ datumctl metal power status worker-01 --project project-a
+Setting:  Off
+Power:    On (read 1m ago)
+Pending:  Powering off since 15:41 UTC. The server did not turn off in time. Datum tries again.
+```
+
+- The reading reads `On (read 2m ago)`. A reading older than 10 minutes keeps
+  its value and age and is marked stale: `Off (read 3h ago, stale)`. `Unknown`
+  means no reading counts, such as just after an operation that may have
+  changed power. A stale reading is never shown as current.
+- `Pending` appears while a current reading does not yet show the setting,
+  with the time Datum first found it unmet and the condition's sentence.
+- `power status` reads the Machine and opens no session.
+- `install --wait` and `reinstall --wait` print the Machine's power on stderr
+  after a successful install, in the same form.
+
+The power commands change the setting and send nothing to the server:
+
+| Command | Proposed |
+| --- | --- |
+| `power on MACHINE` | Sets power to On. |
+| `power off MACHINE` | Sets power to Off, and warns that the OS gets no shutdown. |
+| `power restart MACHINE` | Asks for a restart. Refused while power is set to Off: `Power is set to Off. Power on first.` |
+
+With `--wait`, they wait until the Machine says the request is fulfilled, or
+`--timeout` passes. They exit 0 when it is fulfilled, 1 when the server cannot
+do it or the API refuses the update, and 3 on a timeout with the request still
+pending. Without `--wait` they exit once the API accepts the update. `power
+cycle` and the session flags of the power commands are removed. `boot pxe
+--restart` and `boot disk --restart` keep their session, and are refused while
+power is set to Off. `bmc --profile Power` keeps its raw session and prints a
+notice when power is set, because Datum applies the setting again after it.
 
 ## Safety rules
 
@@ -618,6 +923,16 @@ The CLI never turns a failed or unknown result into success.
 - `describe` is for people only and refuses `-o json` and `-o yaml`;
   `get -o json` gives the object.
 - Times are UTC. A missing fact shows as `-`, never as zero or success.
+- **Proposed:** the CLI prints the API's customer sentences as written: the
+  waiting reason, the cause, the retry reason and the power condition. It
+  keeps its own words only for the step names, the result labels, the disk
+  effects, the side and the OS states, which match the cloud portal's.
+- **Proposed:** an age counts from the reading's time to the CLI's clock. A
+  reading time ahead of that clock counts as current. A stale reading keeps its
+  value and is marked `stale`; it never becomes `Unknown` with age.
+- **Proposed:** no output names a site, a server, a serial number, a BMC or a
+  staff step. With `-o json` the object is the API's, which carries none of
+  them either.
 
 ## Exit codes
 
@@ -636,7 +951,11 @@ Exit 1 covers both a refusal before writing and a failed Installation. With
 second.
 
 130 is new for the plugin. The existing `power` and `boot` commands keep their
-codes, and the plugin's exit code table gains the new rows.
+codes, and the plugin's exit code table gains the new rows. **Proposed:** the
+power commands' codes become those of
+[power around an install](#power-around-an-install), and `wait` exits 0 for
+an Installation whose outcome is `Installed`, or that reads `Replaced`, and 1
+for every other ended outcome.
 
 ## Dependencies
 
@@ -647,6 +966,13 @@ codes, and the plugin's exit code table gains the new rows.
 | The publisher keeps each project's copy of an image current when the provider withdraws or unpublishes it | The CLI may show an image as available that the service then refuses, with the disk unchanged. |
 | A way to stop an install | No cancel command. Ctrl-C and timeouts do not stop an install. |
 | Bare Metal published in the service catalog | Through datumctl, the commands work only where the provider publishes Bare Metal, as for the existing commands. |
+| Install steps and waiting reasons on the Installation | `wait` prints phase changes and the service's sentence, as today. |
+| One outcome on each ended Installation | The CLI keeps its own failure guidance, built from the `Ready` reason and the disk field. |
+| The Machine's OS status and the `Replaced` phase | The CLI works out the current installation and the `stale` mark from the Machine's Installations. |
+| The Machine's drive summary | The plan names no drive and shows no drive health. |
+| The Machine's power reading time and lasting setting | Power commands keep their one-shot sessions. |
+| Image labels and build dates | Plans and lists show the image name only. |
+| The installer reports every minute in the steps that can stall | A virtual media install never reads stalled while it writes the disk. |
 
 ## Decisions and open questions
 
@@ -659,12 +985,25 @@ Decided in this design:
 - No `machines` command; `installations list --machine` answers what install
   needs.
 
-Open:
+Decided on 2026-12-28:
 
-- Should a failed Installation get its own exit code, apart from a refusal
-  before writing? This design keeps both at 1.
-- A pending Installation the service cannot run yet, such as one waiting for an
-  image's publication, blocks new installs on its Machine until it finishes.
-  Should the CLI allow a new one when the pending one has not been admitted, or
-  should the provider be able to end it?
-- Machine, image and Installation names do not complete in the shell yet.
+- A failed Installation, a refusal before writing, and an install that is not
+  confirmed or interrupted all exit 1. Scripts read the result from
+  `--output json`.
+- A stall is printed only; `wait` does not exit on it.
+- A pending Installation the service cannot run yet blocks new installs on
+  its Machine. The customer deletes it to install again; the CLI adds no rule.
+- The Machine reports the boot override in its status, so `power status`
+  shows it without a session. See the
+  [machine lifecycle](../machine-lifecycle/README.md#implementation-decisions).
+- The plan names the boot disk and any drive with a failing reading, as the
+  portal does.
+
+Left for later: shell completion for Machine, image and Installation names.
+
+## Implementation history
+
+- 2026-12-28: Added the proposed install steps and waiting reasons, the
+  install outcome with cause, disk effect, retry and next command, the
+  Machine's OS status and the `Replaced` phase, drive output and power around
+  an install.

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1086" viewBox="0 0 1200 1086" role="img" aria-labelledby="title description">
+<title id="title">An install request and its result fold into one History row</title><desc id="description">The customer's install request reaches Activity through the audit log and names the customer. The Metal provider records the result as an Event in the customer's project before writing status, Activity turns it into a second entry, and the cloud portal folds both into one row.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
+<rect width="1200" height="1086" fill="white"/>
+<rect x="15" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="120.0" y="53.0" class="heading" text-anchor="middle">Customer</text>
+<path d="M 120 74 L 120 986" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="255" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="360" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Project control plane</text>
+<text x="360" y="64" class="detail" text-anchor="middle">Machine, Installation</text>
+<path d="M 360 74 L 360 986" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="495" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="600" y="42" class="heading" text-anchor="middle">Fleet manager</text>
+<text x="600" y="64" class="detail" text-anchor="middle">Installation handler</text>
+<path d="M 600 74 L 600 986" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="735" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="840" y="42" class="heading" text-anchor="middle">Milo Activity</text>
+<text x="840" y="64" class="detail" text-anchor="middle">Audit, Events</text>
+<path d="M 840 74 L 840 986" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="975" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1080.0" y="53.0" class="heading" text-anchor="middle">Cloud portal</text>
+<path d="M 1080 74 L 1080 986" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="240.0" y="110" class="label" text-anchor="middle">Create Installation</text>
+<text x="240.0" y="133" class="label" text-anchor="middle">for web-1</text>
+<path d="M 120 145 L 360 145" class="line"/>
+<text x="600.0" y="190" class="label" text-anchor="middle">Audit event: create</text>
+<text x="600.0" y="213" class="label" text-anchor="middle">by alice@example.com</text>
+<path d="M 360 225 L 840 225" class="line"/>
+<text x="858.0" y="270" class="label">Request entry:</text>
+<text x="858.0" y="293" class="label">started a Debian 12 install</text>
+<path d="M 840.0 305 L 852.0 305 L 852.0 327 L 844.0 327" class="line"/>
+<text x="480.0" y="367" class="label" text-anchor="middle">Watch: Installation</text>
+<path d="M 360 379 L 600 379" class="line"/>
+<text x="618.0" y="424" class="label">Install ends: Installed</text>
+<path d="M 600.0 436 L 612.0 436 L 612.0 458 L 604.0 458" class="line"/>
+<text x="480.0" y="498" class="label" text-anchor="middle">Create Event InstallSucceeded</text>
+<text x="480.0" y="521" class="label" text-anchor="middle">regarding web-1</text>
+<path d="M 600 533 L 360 533" class="line"/>
+<text x="600.0" y="578" class="label" text-anchor="middle">Store Event in</text>
+<text x="600.0" y="601" class="label" text-anchor="middle">the customer project</text>
+<path d="M 360 613 L 840 613" class="line"/>
+<text x="480.0" y="658" class="label" text-anchor="middle">Write outcome.result</text>
+<path d="M 600 670 L 360 670" class="line"/>
+<text x="858.0" y="715" class="label">Result entry:</text>
+<text x="858.0" y="738" class="label">installed Debian 12 on web-1</text>
+<path d="M 840.0 750 L 852.0 750 L 852.0 772 L 844.0 772" class="line"/>
+<text x="960.0" y="812" class="label" text-anchor="middle">Query by Machine UID</text>
+<path d="M 1080 824 L 840 824" class="line"/>
+<text x="960.0" y="869" class="label" text-anchor="middle">Request and result entries</text>
+<path d="M 840 881 L 1080 881" class="line" stroke-dasharray="5 4"/>
+<text x="600.0" y="926" class="label" text-anchor="middle">One row: You installed</text>
+<text x="600.0" y="949" class="label" text-anchor="middle">Debian 12 on web-1</text>
+<path d="M 1080 961 L 120 961" class="line" stroke-dasharray="5 4"/>
+<rect x="28" y="1011" width="1144" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="600.0" y="1043.0" class="label" text-anchor="middle">The result Event is written before the status that says so.</text>
+</svg>
