@@ -171,11 +171,13 @@ drives.
 
 A virtual media install has no `InstallerRunning` or `WritingBootData`. Its
 installer posts nothing, so the site reports `WritingImage` from the power on
-into the media until the server powers off, and says the server is silent in
-it, so the step does not stall. The kind's list is shared with the network
-boot install, so the custody coordinator clears `reportExpected` for it. On a network boot install the
-site sets `WritingBootData` only when the installer's post says it began that
-part; otherwise the run stays in `WritingImage` until the disk is written.
+into the media until the server powers off. The site says the server is
+silent in that step, and the custody coordinator clears `reportExpected` for
+it, so the step does not stall.
+
+On a network boot install the site sets `WritingBootData` only when the
+installer's post says it began that part; otherwise the run stays in
+`WritingImage` until the disk is written.
 
 The custody coordinator drops a report whose step is not on the list for the
 operation's kind.
@@ -478,8 +480,8 @@ status:
 | `Delayed` | "Datum couldn't start the install yet. It keeps trying." | Any other wait, such as a failed read or an unanswered question to the site. |
 
 The courier keeps the first failed delivery's time in memory, so one failed
-pass changes nothing. It writes only a change of reason. It decides a reason, never a phase. A custody
-coordinator restart starts again from `WaitingForSite` with a new `since`. An
+pass changes nothing, and a restarted courier counts the minute again. It
+decides a reason, never a phase, and writes only a change of reason. An
 install the custody coordinator refuses ends and does not wait;
 [Device operations](../device-operations/README.md) words it.
 
