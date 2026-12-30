@@ -8,9 +8,9 @@ import { FIXTURE_CLASSES, FIXTURE_PROFILES, fixtureMachines } from '../lib/fixtu
 import { FIXTURE_IMAGES, fixtureInstallList } from '../lib/install-fixtures';
 import { toImage, toInstall } from '../installs';
 import { toCatalog, toMachineDetail } from '../types';
-import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
+import { ERASE_STEP_WORDS, INSTALL_RESULT_WORDS, INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -77,11 +77,11 @@ describe('while no installs are offered', () => {
 describe('the status chip', () => {
   it.each([
     ['os-none', PAGE.readyForSystem],
-    ['os-disk-changed', PAGE.readyForSystem],
+    ['os-refused', PAGE.readyForSystem],
+    ['os-failed', PAGE.assigned.On],
     ['os-installed', PAGE.running],
     ['os-reinstall-failed', PAGE.running],
     ['os-waiting', PAGE.assigned.On],
-    ['os-failed', PAGE.assigned.On],
     ['os-reinstall-lost', PAGE.assigned.On],
     ['os-allocation-only', PAGE.assigned.Off],
     ['os-existing-system', PAGE.assigned.On],
@@ -127,16 +127,13 @@ describe('a machine that lost its server', () => {
     expect(document.body).not.toHaveTextContent(/not installed|dedicated to you|disk/i);
   });
 
-  it('says why an install on it did not run, and to use another machine', () => {
+  it('shows no OS of a server taken back, and records how its install ended', () => {
     open('os-server-taken-back');
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.server.none);
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.hold.reclaimed);
     expect(screen.queryByTestId('fleet-plugin-machine-elapsed')).toBeNull();
-    const slot = screen.getByTestId('fleet-plugin-os-card');
-    expect(slot).toHaveTextContent('The provider took the server back before the install started. Nothing was installed. To install, use another machine.');
-    expect(slot).not.toHaveTextContent(/disk|failed/i);
-    expect(within(slot).queryByRole('button')).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent("Debian 12 install didn't run because the server was taken back");
+    expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
+    expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.NotAccepted.customer));
   });
 
   it('shows no login of an earlier install, also while it is released', () => {
@@ -144,26 +141,80 @@ describe('a machine that lost its server', () => {
     vi.mocked(api.useInstalls).mockReturnValue({ data: [{ ...install, machineUID: 'uid-lost' }], error: null } as never);
     for (const name of ['custody-lost', 'custody-lost-releasing']) {
       const { unmount } = open(name, { uid: 'uid-lost' });
-      expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent('Debian 12 installed');
+      expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.Installed.customer));
       expect(document.body).not.toHaveTextContent(/ssh /);
       unmount();
     }
   });
+});
 
-  it('shows the slot again when the installs could not be read', () => {
+describe('the OS slot', () => {
+  it('keeps the OS status when the installs could not be read, and offers nothing', () => {
     vi.mocked(api.useInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
-    open('custody-lost');
-    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent("Couldn't load the operating system");
-    expect(screen.getByTestId('fleet-plugin-os-card')).not.toHaveTextContent(PAGE.server.none);
+    open('os-installed');
+    const slot = screen.getByTestId('fleet-plugin-os-card');
+    expect(within(slot).getByTestId('fleet-os-status')).toHaveTextContent('Debian 12');
+    expect(slot).toHaveTextContent("Couldn't refresh the operating system");
+    expect(slot).not.toHaveTextContent(/ssh /);
+    expect(within(slot).queryByRole('button', { name: /install|try again/i })).toBeNull();
+  });
+
+  it('says installs are not set up on a server held only as an allocation', () => {
+    open('os-allocation-only');
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.unavailable);
+    expect(screen.queryByTestId('fleet-os-status')).toBeNull();
+  });
+
+  it.each([
+    ['os-installed', 'Installed', 'settled'],
+    ['os-waiting', 'Waiting', 'waiting'],
+    ['os-starting', 'Installing', 'working'],
+    ['os-failed', 'Unknown', 'attention'],
+    ['os-existing-system', 'ExistingSystem', 'settled'],
+    ['os-releasing', 'Erasing', 'quiet'],
+  ])('on %s shows the state %s, %s', (name, state, tone) => {
+    open(name);
+    const status = within(screen.getByTestId('fleet-plugin-os-card')).getByTestId('fleet-os-status');
+    expect(status).toHaveAttribute('data-state', state);
+    expect(status).toHaveAttribute('data-tone', tone);
+  });
+
+  it("adds the release erase's step, unless the chip already says it", () => {
+    open('os-releasing');
+    expect(screen.getByTestId('fleet-plugin-os-card')).not.toHaveTextContent(ERASE_STEP_WORDS.Erasing.customer);
+    cleanup();
+    open('os-releasing', { eraseStep: ERASE_STEP_WORDS.Verifying.customer });
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(ERASE_STEP_WORDS.Verifying.customer);
+  });
+
+  it('marks the last failed install beside the state, and says how it ended as text', () => {
+    open('os-reinstall-failed');
+    const slot = screen.getByTestId('fleet-plugin-os-card');
+    expect(within(slot).getByTestId('fleet-os-status')).toHaveAttribute('data-state', 'Installed');
+    expect(within(slot).getByTestId('fleet-last-install')).toHaveClass('fleet-bad');
+    expect(within(slot).getByTestId('fleet-plugin-os-last-attempt')).toHaveTextContent(INSTALL_RESULT_WORDS.Failed.customer);
+  });
+
+  it('shows the steps of an install that runs, and none of one that ended', () => {
+    open('os-starting');
+    expect(within(screen.getByTestId('fleet-plugin-os-card')).getByRole('list')).toBeInTheDocument();
+    cleanup();
+    open('os-installed');
+    expect(within(screen.getByTestId('fleet-plugin-os-card')).queryByRole('list')).toBeNull();
+  });
+
+  it("says why an install waits in the API's words", () => {
+    open('os-waiting');
+    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(/so far/);
   });
 });
 
 describe('a release Fleet reports', () => {
-  it.each(['release-running', 'release-unproven'])('says only that the release goes on (%s)', (name) => {
+  it.each(['release-running', 'release-unproven', 'release-unproven-installed'])('says the disks are erased, and offers no login or install (%s)', (name) => {
     open(name);
     expect(chip()).toBe('Releasing');
-    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releasing);
-    expect(document.body).not.toHaveTextContent(/not installed/i);
+    expect(within(screen.getByTestId('fleet-plugin-os-card')).getByTestId('fleet-os-status')).toHaveAttribute('data-state', 'Erasing');
+    expect(document.body).not.toHaveTextContent(/not installed|ssh /i);
     expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
   });
 
@@ -172,14 +223,7 @@ describe('a release Fleet reports', () => {
     expect(chip()).toBe('Releasing');
     expect(screen.getAllByText(INSTALL_WORDS.releaseBlocked)).toHaveLength(1);
     expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent(INSTALL_WORDS.releaseBlocked);
-    expect(document.body).not.toHaveTextContent(INSTALL_WORDS.releasing);
     expect(document.body).not.toHaveTextContent(/not installed/i);
-    expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
-  });
-
-  it('keeps the login that an install record supports', () => {
-    open('release-unproven-installed');
-    expect(screen.getByTestId('fleet-plugin-os-card')).toHaveTextContent('ssh debian@203.0.113.7');
     expect(screen.queryByRole('button', { name: /install|try again/i })).toBeNull();
   });
 });
@@ -306,6 +350,6 @@ describe('the history card', () => {
     open('os-installed');
     const history = screen.getByTestId('fleet-plugin-machine-history');
     expect(within(history).queryByRole('status')).toBeNull();
-    expect(within(history).getAllByRole('listitem')[0]).toHaveTextContent(/^Debian 12 installed/);
+    expect(within(history).getAllByRole('listitem')[0]).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.Installed.customer));
   });
 });

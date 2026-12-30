@@ -1124,8 +1124,16 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
-- `ui/shared/` holds code both plugins use. It must not import packages,
-  because each plugin resolves dependencies from its own `node_modules`.
+- `ui/shared/` holds code both plugins use. Each plugin resolves dependencies
+  from its own `node_modules`, so only the React components in `ui/shared/ui`
+  import packages: react, lucide-react and the datum-ui subpaths listed in each
+  plugin's `tsconfig.json` `paths`. `ui/shared/vite-shared-packages.ts` resolves
+  those imports as if the plugin's own code made them, so a package the host
+  shares stays the host's copy. Each plugin renders `FLEET_SHARED_CSS` once.
+- `ui/shared/machine-status.ts` reads what Fleet reports of a Machine and its
+  operations: the OS status, an Installation's or a device operation's outcome
+  and steps, the waiting sentence, the power reading and setting, and drives.
+  `ui/shared/time.ts` holds the time rule `When` in `ui/shared/ui` draws.
 - `ui/shared/paging.ts` reads a list page by page for both plugins. It starts
   again when the continue token expires (410), and fails rather than loop or
   return part of a list. `listAllPages` in `src/lib/api.ts` uses it.

@@ -5,7 +5,7 @@ import { FIXTURE_MACHINES } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { FILTER_FNS, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachine } from '../types';
-import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -148,7 +148,7 @@ describe('MachineList', () => {
   it('shows Address only when some machine has one, with the rest behind +N', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     const { unmount } = renderPage();
-    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
+    expect(headers()).toEqual(['Name', 'Status', 'Operating system', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
     const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('web-1').closest('tr') as HTMLElement;
     expect(within(row).getByText('192.0.2.10')).toBeInTheDocument();
     expect(within(row).getByLabelText('and 2001:db8::10')).toHaveTextContent('+1');
@@ -266,14 +266,38 @@ describe('MachineList', () => {
     expect(FILTER_FNS.word('waiting', '')).toBe(true);
   });
 
-  it('shows requested power in amber only when it differs', () => {
+  it('shows a setting not reached yet as Powering on, and the rest as readings', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-machine-table');
-    const powers = within(table).getAllByTestId('fleet-plugin-power');
-    expect(powers.filter((p) => p.querySelector('.fleet-warn')).map((p) => p.getAttribute('aria-label'))).toEqual([
-      'Off, requested On',
-    ]);
+    const power = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement).queryByTestId('fleet-power');
+    expect(power('web-1')).toHaveAttribute('data-state', 'pending');
+    expect(power('web-1')).toHaveTextContent(POWER_READING_WORDS.pending.On);
+    expect(power('example')).toHaveAttribute('data-state', 'Off');
+    expect(power('example')).toHaveTextContent(/^Off$/);
+    expect(power('build-runner')).toBeNull();
+  });
+
+  it('shows the OS status, muted when settled, with the last failed install beside it', () => {
+    const os = (operatingSystem: object) => toMachine({ ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, operatingSystem } as never });
+    const image = { name: 'debian-12', displayName: 'Debian 12', buildDate: '2026-12-15' };
+    mockResult({
+      data: [
+        { ...os({ state: 'Installed', current: { installationRef: { name: 'a' }, image } }), name: 'settled' },
+        { ...os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), name: 'working' },
+        { ...os({ state: 'Unknown', lastFailure: { installationRef: { name: 'c' }, image, outcome: 'Failed' } }), name: 'failed' },
+      ],
+    });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const row = (name: string) => within(table).getByText(name).closest('tr') as HTMLElement;
+    expect(within(row('settled')).getByTestId('fleet-os-status')).toHaveAttribute('data-tone', 'settled');
+    expect(within(row('settled')).getByTestId('fleet-os-status')).toHaveTextContent(/^Debian 12$/);
+    expect(within(row('working')).getByTestId('fleet-os-status')).toHaveTextContent('Debian 12 · Installing');
+    expect(within(row('failed')).getByTestId('fleet-os-status')).toHaveAttribute('data-tone', 'attention');
+    expect(within(row('failed')).getByTestId('fleet-last-install')).toHaveClass('fleet-bad');
+    expect(within(row('settled')).queryByTestId('fleet-last-install')).toBeNull();
+    expect(matchesSearch(os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), 'installing')).toBe(true);
   });
 
   it('searches the status labels shown, not the phases behind them', () => {

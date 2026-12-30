@@ -1,6 +1,6 @@
-// Shared by ui/consumer and ui/provider. Keep this directory free of package
+// Shared by ui/consumer and ui/provider. Keep this file free of package
 // imports: each plugin has its own node_modules, and a bare import here would
-// not resolve from either.
+// not resolve from either. Only the components in ui/shared/ui import packages.
 //
 // Wire shapes of metal.datumapis.com/v1alpha1, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml

@@ -1,19 +1,14 @@
 import { driveSummary } from '../hardware';
 import type { HistoryEvent } from '../history';
-import { hasServer, type MachineDetail } from '../types';
+import { hasServer, machinePower, type MachineDetail } from '../types';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
-import { Power } from './machine-status';
+import { PowerReading, useNow, When } from '../../../shared/ui';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
-import { DateTime } from '@datum-cloud/datum-ui/date-time';
 import type { ReactNode } from 'react';
 
 const WORDS = MACHINE_PAGE_WORDS.details;
 const SERVER = MACHINE_PAGE_WORDS.server;
 const HISTORY = MACHINE_PAGE_WORDS.history;
-
-/** Leaves the year out while it is this one. */
-export const dayFormat = (date: string, month: 'MMM' | 'MMMM') =>
-  new Date(date).getFullYear() === new Date().getFullYear() ? `d ${month}` : `d ${month} yyyy`;
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -35,6 +30,8 @@ export function Details({ machine }: { machine: MachineDetail }) {
   const hardware = held ? machine.hardware : undefined;
   // One with no address that is ready says nothing the customer can use.
   const shown = interfaces.filter(({ addresses, ready }) => addresses.length > 0 || ready !== 'True');
+  const now = useNow();
+  const power = machinePower(machine, now);
   return (
     <Card size="sm" className="min-w-0" data-testid="fleet-plugin-machine-details">
       <CardContent className="flex flex-col gap-2">
@@ -61,20 +58,15 @@ export function Details({ machine }: { machine: MachineDetail }) {
               ))}
             </Row>
           )}
-          {held && machine.powerObserved && (
+          {held && power && (
             <Row label={WORDS.power}>
-              <Power machine={machine} />
-              {machine.hardwareObservedAt && (
-                <Note>
-                  {WORDS.powerReported} <DateTime date={machine.hardwareObservedAt} variant="relative" addSuffix className="text-xs" />
-                </Note>
-              )}
+              <PowerReading power={power} now={now} />
             </Row>
           )}
           <Row label={WORDS.location}>{machine.placement ?? machine.location}</Row>
           {createdAt && (
             <Row label={WORDS.created}>
-              <DateTime date={createdAt} variant="absolute" format={`${dayFormat(createdAt, 'MMMM')}, HH:mm`} />
+              <When at={createdAt} form="absolute" now={now} />
             </Row>
           )}
         </dl>
@@ -102,7 +94,7 @@ export function History({ events, installs }: {
             <li key={id} className="flex min-w-0 items-start justify-between gap-6 py-2.5 text-sm">
               <span className="min-w-0 wrap-anywhere">{text}</span>
               <span className="text-muted-foreground shrink-0">
-                <DateTime date={time} variant="absolute" format={`${dayFormat(time, 'MMM')}, HH:mm`} />
+                <When at={time} form="absolute" />
               </span>
             </li>
           ))}

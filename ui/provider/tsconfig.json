@@ -13,7 +13,20 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "types": ["vite/client", "node"]
+    "types": ["vite/client", "node"],
+    // The packages ui/shared may import, from this plugin's node_modules (see
+    // ui/shared/vite-shared-packages.ts). ui/shared has no node_modules of its own.
+    "paths": {
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime.d.ts"],
+      "lucide-react": ["./node_modules/lucide-react/dist/lucide-react.d.ts"],
+      "@datum-cloud/datum-ui/badge": ["./node_modules/@datum-cloud/datum-ui/dist/components/base/badge/index.d.ts"],
+      "@datum-cloud/datum-ui/button": ["./node_modules/@datum-cloud/datum-ui/dist/components/base/button/index.d.ts"],
+      "@datum-cloud/datum-ui/tooltip": ["./node_modules/@datum-cloud/datum-ui/dist/components/base/tooltip/index.d.ts"],
+      "@datum-cloud/datum-ui/date-time": ["./node_modules/@datum-cloud/datum-ui/dist/components/features/date-time/index.d.ts"],
+      "@datum-cloud/datum-ui/icons": ["./node_modules/@datum-cloud/datum-ui/dist/components/icons/index.d.ts"],
+      "@datum-cloud/datum-ui/hooks": ["./node_modules/@datum-cloud/datum-ui/dist/hooks/index.d.ts"]
+    }
   },
   "include": ["src", "scripts", "../shared", "vite.config.ts"]
 }

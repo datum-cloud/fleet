@@ -1,5 +1,5 @@
 import { ApiError } from './api-error';
-import { installMachines, installStore } from './install-fixtures';
+import { fixtureOperatingSystem, installMachines, installStore } from './install-fixtures';
 import { MACHINE_FINALIZER } from '../../../shared/fleet-api';
 import type { PowerState } from '../../../shared/fleet-api';
 import type { RawMachine, RawMachineClass, RawMachineProfile } from '../types';
@@ -52,7 +52,7 @@ const BOUND_STATUS: NonNullable<RawMachine['status']> = {
       memory: { capacity: '128Gi' },
     },
   },
-  power: { state: 'Off' },
+  power: { state: 'Off', observedAt: new Date(Date.now() - 60_000).toISOString() },
   conditions: [
     { type: 'Accepted', status: 'True', reason: 'SyntheticFixtureAccepted' },
     { type: 'Bound', status: 'True', reason: 'ExclusiveBinding' },
@@ -124,6 +124,8 @@ export const FIXTURE_MACHINES: RawMachine[] = [
     status: {
       ...BOUND_STATUS,
       phase: 'Pending',
+      // Asked to turn on a minute ago; the server hasn't reached it yet.
+      power: { ...BOUND_STATUS.power, state: 'Off', pendingSince: new Date(Date.now() - 60_000).toISOString() },
       network: {
         interfaces: [
           {
@@ -160,7 +162,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
       finalizers: [MACHINE_FINALIZER],
     },
     spec: { ...SPEC, powerState: 'On' },
-    status: { ...BOUND_STATUS, power: { state: 'On' } },
+    status: { ...BOUND_STATUS, power: { state: 'On', observedAt: new Date(Date.now() - 30_000).toISOString() } },
   },
 ];
 
@@ -170,7 +172,12 @@ export const FIXTURE_MACHINES: RawMachine[] = [
 const machines = [...FIXTURE_MACHINES, ...installMachines(SPEC, BOUND_STATUS)];
 
 export const fixtureMachines = {
-  list: (): RawMachine[] => [...machines],
+  // Each Machine with the OS status Fleet's projector would write now.
+  list: (): RawMachine[] =>
+    machines.map((machine) => {
+      const operatingSystem = fixtureOperatingSystem(machine, fixtureInstalls.list());
+      return operatingSystem && machine.status ? { ...machine, status: { ...machine.status, operatingSystem } } : machine;
+    }),
   create: (machine: RawMachine): RawMachine => {
     if (machines.some((c) => c.metadata.name === machine.metadata.name)) {
       throw new ApiError(409, `machines "${machine.metadata.name}" already exists`);
@@ -182,17 +189,23 @@ export const fixtureMachines = {
     machines.push(created);
     return created;
   },
-  // Power records the intent now and reports it as observed a few seconds
-  // later, so the page shows the requested state in amber until then.
+  // Power records the setting now and reports it a few seconds later, so the
+  // page shows Powering on or off until then.
   setPower: (name: string, state: PowerState): void => {
     const index = machines.findIndex((c) => c.metadata.name === name);
     if (index === -1) throw new ApiError(404, `machines "${name}" not found`);
-    machines[index] = { ...machines[index], spec: { ...machines[index].spec, powerState: state } };
+    const machine = machines[index];
+    const power = machine.status?.power;
+    machines[index] = {
+      ...machine,
+      spec: { ...machine.spec, powerState: state },
+      ...(machine.status && power && power.state !== state && { status: { ...machine.status, power: { ...power, pendingSince: new Date().toISOString() } } }),
+    };
     setTimeout(() => {
       const i = machines.findIndex((c) => c.metadata.name === name);
       const machine = machines[i];
       if (i === -1 || machine.spec.powerState !== state || !machine.status?.power) return;
-      machines[i] = { ...machine, status: { ...machine.status, power: { state } } };
+      machines[i] = { ...machine, status: { ...machine.status, power: { state, observedAt: new Date().toISOString() } } };
     }, FIXTURE_POWER_DELAY_MS);
   },
   restart: (name: string, request: string): void => {

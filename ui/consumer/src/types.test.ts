@@ -3,7 +3,6 @@ import {
   elapsedMs,
   formatElapsed,
   machineHold,
-  powerRequest,
   isSettling,
   machinePhase,
   reasonText,
@@ -19,7 +18,6 @@ import {
 import { FIXTURE_MACHINES, FIXTURE_CLASSES, FIXTURE_PROFILES } from './lib/fixtures';
 import { MACHINE_WORDS, type MachineWordKey } from '../../shared/wording';
 import { fixtureMachine } from '../../shared/wording-fixtures';
-import { currentPower } from '../../shared/power';
 import { describe, expect, it } from 'vitest';
 
 describe('machinePhase', () => {
@@ -316,23 +314,6 @@ describe('reasonText', () => {
   });
 });
 
-describe('powerRequest', () => {
-  it('reads an unreported request as pending, Unknown as unknown, and only a reported failure as failed', () => {
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off' })).toBe('pending');
-    expect(powerRequest({ powerIntent: 'Off', powerObserved: 'On' })).toBe('pending');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Unknown' })).toBe('unknown');
-    expect(powerRequest({ powerObserved: 'Unknown' })).toBe('unknown');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off', powerFailed: true })).toBe('failed');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'On' })).toBeUndefined();
-    expect(powerRequest({ powerObserved: 'Off' })).toBeUndefined();
-    expect(powerRequest({ powerIntent: 'On' })).toBeUndefined();
-  });
-
-  it('never reads a failure from the wire: the Machine carries no failure signal yet', () => {
-    expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
-  });
-});
-
 describe('a Machine awaiting delivery', () => {
   const raw = {
     metadata: { name: 'gpu-01', namespace: 'default', creationTimestamp: '2026-12-01T00:00:00Z' },
@@ -429,25 +410,8 @@ describe('a Machine whose status is partly written', () => {
   });
 
   it('reads the same with a condition the portal does not know', () => {
-    const extra = { type: 'PowerRequestFulfilled', status: 'False', reason: 'Waiting', message: 'never shown' };
+    const extra = { type: 'SomethingNew', status: 'False', reason: 'Waiting', message: 'never shown' };
     expect(read({ ...full.status, conditions: [extra, ...(full.status?.conditions ?? [])] })).toEqual(toMachineDetail(full));
     expect(read({ conditions: [extra] }).word).toBe('pending');
-  });
-});
-
-describe('currentPower', () => {
-  const now = Date.parse('2026-01-01T12:00:00Z');
-
-  it('keeps a reading of the last ten minutes', () => {
-    expect(currentPower({ state: 'On', observedAt: '2026-01-01T11:51:00Z' }, now)).toBe('On');
-  });
-
-  it('counts an older reading as no reading', () => {
-    expect(currentPower({ state: 'Off', observedAt: '2026-01-01T11:49:59Z' }, now)).toBe('Unknown');
-  });
-
-  it('passes an absent or Unknown power through', () => {
-    expect(currentPower(undefined, now)).toBeUndefined();
-    expect(currentPower({ state: 'Unknown' }, now)).toBe('Unknown');
   });
 });

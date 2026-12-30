@@ -1,6 +1,6 @@
-// Shared by ui/consumer and ui/provider. Keep this directory free of package
+// Shared by ui/consumer and ui/provider. Keep this file free of package
 // imports: each plugin has its own node_modules, and a bare import here would
-// not resolve from either.
+// not resolve from either. Only the components in ui/shared/ui import packages.
 //
 // One wording table for staff and customer pages (asset-clarity proposal §2,
 // §3b "Same words on both sides", slice 8). Every entry names the staff word
@@ -178,39 +178,6 @@ export const POWER_WORDS: Record<PowerWordKey, MachineWords> = {
   Unknown: { staff: 'Unknown', customer: 'Unknown' },
 };
 
-/**
- * Where a power request stands when the requested and reported power do not
- * simply agree. `pending` is the normal wait while a server changes state;
- * `unknown` is a server whose power Fleet cannot read right now; `failed` is
- * a request Fleet reports as failed. Only `failed` tells the customer to ask
- * again: Fleet never repeats a failed request for the same Machine
- * generation, so asking again means choosing a power state.
- */
-export type PowerRequestKey = 'pending' | 'unknown' | 'failed';
-
-export interface PowerRequestWords extends MachineWords {
-  /** One or two sentences for the customer's machine page and power dialog. */
-  sentence: string;
-}
-
-export const POWER_REQUEST_WORDS: Record<PowerRequestKey, PowerRequestWords> = {
-  pending: {
-    staff: 'Power change pending',
-    customer: 'Power change pending',
-    sentence: "The server hasn't reported the requested power yet. This is normal while it changes state.",
-  },
-  unknown: {
-    staff: 'Power state unknown',
-    customer: 'Power state unknown',
-    sentence: "The server's power can't be read right now, so it isn't known whether the server is on or off.",
-  },
-  failed: {
-    staff: 'Power request failed',
-    customer: 'Power request failed',
-    sentence: "The last power request failed and won't be repeated. Choose Power on or Power off to ask again.",
-  },
-};
-
 // ---- Getting a machine ready ----
 
 /** The Machine conditions a customer waits for, in order. */
@@ -379,7 +346,6 @@ export const MACHINE_PAGE_WORDS = {
     drives: 'Drives',
     interfaces: 'Interfaces',
     power: 'Power',
-    powerReported: 'Power reported',
     location: 'Location',
     created: 'Created',
     noAddress: 'No address',
@@ -394,15 +360,8 @@ export const MACHINE_PAGE_WORDS = {
     accepted: 'Request accepted',
     assigned: 'Server assigned',
     requested: (image: string) => `${image} requested`,
-    /** Fleet took the install on. It may not have begun on the server. */
-    installAccepted: (image: string) => `${image} install accepted`,
-    installed: (image: string) => `${image} installed`,
-    failed: (image: string) => `${image} install failed`,
-    /** The second of two installs asked for at about the same time. */
-    notRun: (image: string) => `${image} install didn't run`,
-    takenBack: (image: string) => `${image} install didn't run because the server was taken back`,
-    /** No record is left of what the install did, so it may have run. */
-    takenBackUnrecorded: (image: string) => `${image} install has no recorded result. The server was taken back.`,
+    /** How the install ended, by its outcome's label. */
+    ended: (image: string, outcome: string) => `${image} · ${outcome}`,
     released: 'Release requested',
   },
 } as const;
@@ -410,17 +369,15 @@ export const MACHINE_PAGE_WORDS = {
 // ---- Operating system slot and install dialog (customer machine page) ----
 
 /**
- * Every word of the Operating system slot, the install dialog and the lines
- * other dialogs add while an install runs. Customer pages never show an
- * Installation's messages, only these.
+ * The words of the Operating system slot, the install dialog and the lines
+ * other dialogs add while an install runs. The OS state, outcome, disk and
+ * step labels are in the shared tables below; why an install failed or waits
+ * is the API's own sentence.
  */
 export const INSTALL_WORDS = {
   title: 'Operating system',
-  loading: 'Loading the operating system',
-  loadFailed: "Couldn't load the operating system",
   refreshWhat: 'the operating system',
   retry: 'Retry',
-  none: 'Not installed',
   /** With the button of a first install. */
   start: 'Install an operating system to start using it',
   startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
@@ -428,43 +385,15 @@ export const INSTALL_WORDS = {
   off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
-  /** The server is being released (RELEASE_REASONS). It claims nothing about the disk. */
-  releasing: "This machine is still being released, so nothing can be installed on it.",
   /** The release cannot go on (ReleaseBlocked). */
   releaseBlocked: "This machine's release is blocked. Contact support.",
-  /** The server ran a workload before Fleet took it over (ADOPTED_REASONS). */
-  existing: 'Existing system',
-  /** The Machine holds no server, so nothing can be said of a disk. */
-  noServer: 'No server assigned',
-  waiting: 'Waiting',
-  installing: (image: string) => `Installing ${image}`,
-  /** Admitted, with no step reported. The note must hold until the install ends. */
-  admitted: (image: string) => `Install of ${image} accepted`,
-  admittedShort: 'Install accepted',
-  admittedNote: 'Progress is not shown; it may already be running.',
   soFar: (time: string) => `${time} so far`,
-  /** A finished install whose record is gone, so its image and date are not known. */
+  /** Before the time the current install succeeded. */
   installed: 'Installed',
   addressNote: 'Address at first boot',
   loginMissing: 'No login reported',
   loginNoAddress: (user: string) => `Log in as ${user}. The address isn't known. Contact support to get it.`,
   hostKeyNote: 'If SSH refuses to connect after the reinstall',
-  copy: (command: string) => `Copy ${command}`,
-  copied: 'Copied',
-  copyShort: 'Copy',
-  failed: 'Install failed',
-  reinstallFailed: 'Reinstall failed',
-  diskUnchanged: "The disk wasn't changed.",
-  diskChanged: 'The disk may have been changed.',
-  /** The failed install shown left the disk alone, and one before it may not have. */
-  diskChangedEarlier: 'An earlier install may have changed the disk.',
-  previousGone: 'The previous system may be gone.',
-  previousKept: 'The previous system is still installed.',
-  /** The server was taken back, and the install may have run (ServerTakenBack with a changed disk). */
-  takenBackUnrecorded: "The provider took the server back, and there's no record of what this install did.",
-  /** The second of two installs asked for at about the same time. */
-  secondWaiting: 'A second install was also requested. It waits for this one to end.',
-  secondRefused: "A second install was also requested. It didn't run, because another one ran first.",
   actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
   powerOff: 'Not available while an install is under way',
   releaseNote: 'An install is under way. The release waits until it ends.',
@@ -520,126 +449,6 @@ export const INSTALL_WORDS = {
     failed: "Couldn't cancel the install.",
   },
 } as const;
-
-/** What a waiting install waits for, by the reason Fleet writes on it (internal/staging/installation.go, internal/catalog). */
-export const INSTALL_WAIT_WORDS: Record<string, string> = {
-  PredecessorInstalling: 'For another install to end',
-  ServerBusy: 'For earlier work on the server to end',
-  ServerCheck: 'For a check of the server',
-  AddressUnavailable: 'For a network address',
-  SiteUnavailable: "For the server's site to answer",
-  Delayed: 'Delayed, still trying',
-};
-export const INSTALL_WAIT_DEFAULT = 'To start';
-
-const FAILED = {
-  prepared: "The checks for this install didn't pass. Contact support.",
-  network: "The network an install needs couldn't be set up. Contact support.",
-  target: "This server can't be installed right now. Contact support.",
-  connection: "A trusted connection to the server couldn't be made. Contact support.",
-  controller: "The server's management controller couldn't be reached.",
-  delivery: "There's no working way to install on this server. Contact support.",
-  keys: "The first-boot data for this install couldn't be used.",
-  image: "This image can't be installed on this server.",
-  imageGone: "This image isn't available to the project any more.",
-  replaced: 'The machine this install was for was replaced.',
-} as const;
-
-/** The reason Fleet ends an install with when the Machine's server was taken back before it ran. */
-export const SERVER_TAKEN_BACK_REASON = 'ServerTakenBack';
-
-/**
- * What happened to a failed install, by the reason Fleet writes on it. The
- * causes follow internal/staging/installation_result.go. A reason that is not
- * here reads as INSTALL_FAILURE_DEFAULT.
- */
-export const INSTALL_FAILURE_WORDS: Record<string, string> = {
-  StepFailed: "The installation couldn't be finished.",
-  DeadlineExceeded: "The installation didn't finish in the time allowed.",
-  InvalidEvidence: "The result of the installation couldn't be confirmed.",
-  Withdrawn: 'The installation was withdrawn before it reached the server.',
-  Stale: 'The time for the installation ran out.',
-  Expired: "The installation didn't start in time.",
-  WorkloadNotAcknowledged: "This server was already running a workload, and the request didn't say to replace it.",
-  Superseded: 'Newer work on the server replaced this installation.',
-  Stopped: 'The installation was stopped. Contact support.',
-  OlderWorkerRunning: "Earlier work on the server didn't stop in time.",
-  DeviceUnplaced: 'No site was ready to run the installation.',
-  OperationInProgress: 'Other work was running on the server.',
-  HolderMismatch: "It couldn't be confirmed that this machine holds its server. Contact support.",
-  AdoptedDevice: 'The server is protected because it may run an existing workload. Contact support.',
-  ExternalWorkload: 'The server is protected because it runs an existing workload. Contact support.',
-  DeviceNotActive: "The server isn't in service. Contact support.",
-  DeviceIdentityMismatch: "The server's identity couldn't be confirmed. Contact support.",
-  TargetDisksUnknown: "The server's disks couldn't be confirmed as ready. Contact support.",
-  InstallDownloadUnpinned: FAILED.image,
-  ImageIncompatible: FAILED.image,
-  ImageNotFound: FAILED.imageGone,
-  ImageNotEntitled: FAILED.imageGone,
-  ImageWithdrawn: FAILED.imageGone,
-  TargetUnsupported: FAILED.target,
-  UnsupportedKind: FAILED.target,
-  UnsupportedInstallation: FAILED.target,
-  AllocationOnly: "Operating system installs aren't set up for this server yet. Contact support.",
-  CreatedBeforeAdoption: 'The installation was requested before the machine had its server.',
-  MachineNotFound: "The machine this install was for doesn't exist.",
-  MachineDeleting: 'The machine this install was for was being released.',
-  MachineReplaced: FAILED.replaced,
-  MachineConflict: FAILED.replaced,
-  CredentialMissing: FAILED.connection,
-  PinNotApproved: FAILED.connection,
-  PublicKeyMismatch: FAILED.connection,
-  SharedPublicKey: FAILED.connection,
-  NotEnrolled: FAILED.connection,
-  BMCUnavailable: FAILED.controller,
-  BMCSystemUnanswered: FAILED.controller,
-  InputMismatch: FAILED.prepared,
-  InputsUnreadable: FAILED.prepared,
-  ServiceInstallInputs: FAILED.prepared,
-  DeliveryInputsMismatch: FAILED.prepared,
-  CreatorNotPermitted: FAILED.prepared,
-  NameMismatch: FAILED.prepared,
-  SnapshotInvalid: FAILED.prepared,
-  BootInterfaceUnknown: FAILED.network,
-  BootAddressUnavailable: FAILED.network,
-  BootAddressClaimMismatch: FAILED.network,
-  UnsupportedBootAddressClaim: FAILED.network,
-  BootNetworkRequired: FAILED.network,
-  BootNetworkUnsupported: FAILED.network,
-  ReportAddressRequired: FAILED.network,
-  DeliveryMethodNotOffered: FAILED.delivery,
-  DeliveryMethodUnqualified: FAILED.delivery,
-  DeliveryMethodMismatch: FAILED.delivery,
-  VirtualMediaTLSUnverified: FAILED.delivery,
-  MediaWindowRefused: FAILED.delivery,
-  SSHKeyInvalid: "One of the SSH keys couldn't be used.",
-  SSHLoginUnavailable: "SSH login isn't available at this location yet. Nothing was installed.",
-  [SERVER_TAKEN_BACK_REASON]: 'The provider took the server back before the install started. Nothing was installed.',
-  BootstrapUnsupported: "SSH keys can't be delivered to this server yet.",
-  BootstrapUnavailable: FAILED.keys,
-  BootstrapUnverified: FAILED.keys,
-  BootstrapNotFound: FAILED.keys,
-  BootstrapInvalid: FAILED.keys,
-  BootstrapDigestMismatch: FAILED.keys,
-};
-export const INSTALL_FAILURE_DEFAULT = "The installation didn't complete.";
-
-const OTHER_IMAGE = 'Choose another image.';
-const NEW_MACHINE = 'To install, create a machine, then ask again.';
-
-/** What to do after a failed install, by its reason. It only helps where the page offers installs. */
-export const INSTALL_FAILURE_ADVICE: Record<string, string> = {
-  WorkloadNotAcknowledged: "To replace the workload, use datumctl metal install with --replace-workload. This page can't ask for that.",
-  InstallDownloadUnpinned: OTHER_IMAGE,
-  ImageIncompatible: OTHER_IMAGE,
-  ImageNotFound: OTHER_IMAGE,
-  ImageNotEntitled: OTHER_IMAGE,
-  ImageWithdrawn: OTHER_IMAGE,
-  SSHKeyInvalid: 'Try again with another key.',
-  MachineNotFound: NEW_MACHINE,
-  MachineDeleting: NEW_MACHINE,
-  [SERVER_TAKEN_BACK_REASON]: 'To install, use another machine.',
-};
 
 // ---- Servers list at fleet scale (asset-clarity §3, slice P1) ----
 
@@ -2088,4 +1897,157 @@ export const HISTORY_WORDS = {
     by: (author: string) => `Added by ${author}`,
     openLink: 'Open link',
   },
+} as const;
+
+// ---- Operating system, operation outcomes and progress (both portals) ----
+//
+// Labels only. Every sentence about why, what next or what an install waits for
+// is the API's own (an outcome's cause.message and retry.reason, a waiting
+// install's Ready message, a step's stalledMessage), and readers in
+// machine-status.ts return it as written.
+
+/** A Machine's status.operatingSystem.state. */
+export type OsStateKey = 'NotInstalled' | 'ExistingSystem' | 'Waiting' | 'Installing' | 'Reinstalling' | 'Installed' | 'Unknown' | 'Erasing';
+
+export const OS_STATE_WORDS: Record<OsStateKey, MachineWords> = {
+  NotInstalled: { staff: 'Not installed', customer: 'Not installed' },
+  ExistingSystem: { staff: 'Existing system', customer: 'Existing system' },
+  Waiting: { staff: 'Waiting', customer: 'Waiting' },
+  Installing: { staff: 'Installing', customer: 'Installing' },
+  Reinstalling: { staff: 'Reinstalling', customer: 'Reinstalling' },
+  Installed: { staff: 'Installed', customer: 'Installed' },
+  Unknown: { staff: 'OS unknown', customer: 'OS unknown' },
+  Erasing: { staff: 'Erasing', customer: 'Erasing' },
+};
+
+/**
+ * The marker beside the OS state while status.operatingSystem.lastFailure is
+ * set, by the attempt's result. Never a state of its own. Only Failed is red;
+ * a Cancelled attempt, or a result not here, has no marker.
+ */
+export const LAST_INSTALL_WORDS: Record<'Failed' | 'Interrupted' | 'NotConfirmed' | 'NotAccepted', MachineWords> = {
+  Failed: { staff: 'Last install failed', customer: 'Last install failed' },
+  Interrupted: { staff: 'Last install interrupted', customer: 'Last install interrupted' },
+  NotConfirmed: { staff: 'Last install not confirmed', customer: 'Last install not confirmed' },
+  NotAccepted: { staff: 'Last install refused', customer: 'Last install not accepted' },
+};
+
+/** An Installation's status.outcome.result. NotAccepted is the same outcome staff call Install refused. */
+export type InstallResultKey = 'Installed' | 'Failed' | 'NotAccepted' | 'NotConfirmed' | 'Interrupted' | 'Cancelled';
+
+export const INSTALL_RESULT_WORDS: Record<InstallResultKey | 'Replaced', MachineWords> = {
+  Installed: { staff: 'Installed', customer: 'Installed' },
+  Failed: { staff: 'Install failed', customer: 'Install failed' },
+  NotAccepted: { staff: 'Install refused', customer: 'Install not accepted' },
+  NotConfirmed: { staff: 'Install not confirmed', customer: 'Install not confirmed' },
+  Interrupted: { staff: 'Install interrupted', customer: 'Install interrupted' },
+  Cancelled: { staff: 'Install cancelled', customer: 'Install cancelled' },
+  /** The phase Replaced: a later install succeeded on the same disk. */
+  Replaced: { staff: 'Replaced', customer: 'Replaced' },
+};
+
+/** Whose side an outcome's cause is on (cause.side), for a short label. */
+export const CAUSE_SIDE_WORDS: Record<'NeedsYou' | 'ProviderSide', MachineWords> = {
+  NeedsYou: { staff: 'Customer side', customer: 'Needs your action' },
+  ProviderSide: { staff: 'Provider side', customer: "On Datum's side" },
+};
+
+/** A device operation's status.outcome.result (DeviceInstallation, DeviceWipe, DeviceCommissioning, DeviceBMCReset). Staff only. */
+export type OperationResultKey = 'Succeeded' | 'Failed' | 'Refused' | 'Interrupted' | 'Unknown' | 'Stopped' | 'Cancelled';
+
+export const OPERATION_RESULT_WORDS: Record<OperationResultKey, { staff: string; customer: null }> = {
+  Succeeded: { staff: 'Succeeded', customer: null },
+  Failed: { staff: 'Failed', customer: null },
+  Refused: { staff: 'Refused', customer: null },
+  Interrupted: { staff: 'Interrupted', customer: null },
+  Unknown: { staff: 'Result unknown', customer: null },
+  Stopped: { staff: 'Stopped', customer: null },
+  Cancelled: { staff: 'Cancelled', customer: null },
+};
+
+/** An outcome's diskEffect: a short label for a row, and the sentence for a panel. */
+export type DiskEffectKey = 'NothingSent' | 'Unchanged' | 'MayHaveChanged' | 'Written';
+
+export const DISK_EFFECT_WORDS: Record<DiskEffectKey, { label: string; sentence: string }> = {
+  NothingSent: { label: 'Nothing sent', sentence: 'Nothing reached the server.' },
+  Unchanged: { label: 'Unchanged', sentence: "The disk wasn't changed." },
+  MayHaveChanged: { label: 'May have changed', sentence: 'The disk may have been changed.' },
+  Written: { label: 'Written', sentence: 'The disk was written.' },
+};
+
+/** The five customer steps of an install (Installation status.progress.steps), in order. */
+export type InstallStepKey = 'WaitingForSite' | 'PreparingServer' | 'StartingInstaller' | 'WritingDisk' | 'FirstBoot';
+
+export const INSTALL_STEP_WORDS: Record<InstallStepKey, MachineWords> = {
+  WaitingForSite: { staff: 'Waiting for the site', customer: 'Waiting for the site' },
+  PreparingServer: { staff: 'Preparing the server', customer: 'Preparing the server' },
+  StartingInstaller: { staff: 'Starting the installer', customer: 'Starting the installer' },
+  WritingDisk: { staff: 'Writing the disk', customer: 'Writing the disk' },
+  FirstBoot: { staff: 'First boot', customer: 'First boot' },
+};
+
+/** The customer step of a release erase (Machine status.release.erase.step). */
+export const ERASE_STEP_WORDS: Record<'Preparing' | 'StartingEraser' | 'Erasing' | 'Verifying', MachineWords> = {
+  Preparing: { staff: 'Preparing the server', customer: 'Preparing the server' },
+  StartingEraser: { staff: 'Starting the eraser', customer: 'Starting the eraser' },
+  Erasing: { staff: 'Erasing disks', customer: 'Erasing disks' },
+  Verifying: { staff: 'Verifying', customer: 'Verifying' },
+};
+
+/** A step's state, read out beside its mark. Stalled is a reader's, never the API's. */
+export type StepStateKey = 'Pending' | 'Running' | 'Stopping' | 'Done' | 'Skipped' | 'Failed' | 'Cancelled' | 'Unknown' | 'Stalled';
+
+export const STEP_WORDS = {
+  states: {
+    Pending: 'Not started',
+    Running: 'In progress',
+    Stopping: 'Stopping',
+    Done: 'Done',
+    Skipped: 'Skipped',
+    Failed: 'Failed',
+    Cancelled: 'Cancelled',
+    Unknown: 'Unknown',
+    Stalled: 'Stalled',
+  } satisfies Record<StepStateKey, string>,
+  /** The done steps folded into one row. */
+  folded: (count: number) => `${count} steps`,
+  more: (count: number) => `${count} more`,
+  lastReport: 'Server last reported',
+  noReport: 'No report from the server yet',
+  deadline: 'Must finish by',
+  stepDeadline: 'This step must finish by',
+  stalledTitle: 'No report for over 10 minutes',
+  soFar: (duration: string) => `${duration} so far`,
+} as const;
+
+/** A drive's erase during a release (Machine status.storage.drives[].erase.state). */
+export const DRIVE_ERASE_WORDS: Record<'Pending' | 'Erasing' | 'Erased' | 'Failed', MachineWords> = {
+  Pending: { staff: 'Waiting to erase', customer: 'Waiting to erase' },
+  Erasing: { staff: 'Erasing', customer: 'Erasing' },
+  Erased: { staff: 'Erased', customer: 'Erased' },
+  Failed: { staff: 'Erase failed', customer: 'Erase failed' },
+};
+
+export const DRIVE_WORDS = {
+  boot: 'Boot disk',
+  sizeUnknown: 'Size not reported',
+  percent: (value: number) => `${value}%`,
+  details: (drive: string) => `Details of ${drive}`,
+} as const;
+
+/** The power reading's labels. The reason a request is slow is the PowerRequestFulfilled message. */
+export const POWER_READING_WORDS = {
+  pending: { On: 'Powering on', Off: 'Powering off' },
+  staleTitle: 'Power reading is out of date',
+  slowTitle: 'Waiting for the server to respond',
+  lastRead: 'Last read',
+  read: 'Read',
+  requested: 'Requested',
+} as const;
+
+/** The copyable command block. */
+export const COMMAND_WORDS = {
+  copy: (command: string) => `Copy ${command}`,
+  copyShort: 'Copy',
+  copied: 'Copied',
 } as const;
