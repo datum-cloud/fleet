@@ -219,7 +219,7 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 				return nil
 			}
 		}
-		c.finishActive(ctx, custody, *active, result.Phase, result.Reason, result.Message, evidence, &result)
+		c.finishActive(ctx, custody, *active, result.Phase, result.Reason, result.Message, evidence, &result, operation)
 		return nil
 	})
 	if err := ignoreNoChange(err); err != nil {
@@ -279,8 +279,26 @@ func progressRank(phase ops.Phase) int {
 // allocation already held the Device. The claim records custody's fence on
 // the holder, so Unclaim can later show that nothing ran since.
 func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func()) error {
-	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, false, took)
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, claimPlain, took)
 }
+
+// ClaimAdopted claims a Device for an allocation that adopts its server, as
+// Claim does, and records in the same write that the boot disk holds a
+// workload Fleet did not install.
+func (c *Coordinator) ClaimAdopted(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func()) error {
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, claimAdopted, took)
+}
+
+// claimMode is what a claim checks and records beyond taking the Device.
+type claimMode int
+
+const (
+	claimPlain claimMode = iota
+	// claimNeverHeld requires that no record shows an earlier holder.
+	claimNeverHeld
+	// claimAdopted records the adopted workload on the boot disk.
+	claimAdopted
+)
 
 // ClaimNeverHeld claims a Device with no verified wipe, and only while no
 // record shows that it, or one of its drives, served another allocation. The
@@ -288,7 +306,7 @@ func (c *Coordinator) Claim(ctx context.Context, deviceName string, deviceUID ty
 // returns ErrHeldMarkDropped while the stored definition drops the marks,
 // because their absence then shows nothing.
 func (c *Coordinator) ClaimNeverHeld(ctx context.Context, deviceName string, deviceUID types.UID, allocation string, took ...func()) error {
-	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, true, took)
+	return c.claim(ctx, deviceName, deviceUID, allocation, "", 0, claimNeverHeld, took)
 }
 
 // ClaimAfterWipe claims a Device on the verified wipe admitted at fence, and
@@ -299,10 +317,11 @@ func (c *Coordinator) ClaimAfterWipe(ctx context.Context, deviceName string, dev
 	if wipe == "" || fence < 1 {
 		return fmt.Errorf("%w: no verified wipe", ErrUnavailable)
 	}
-	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence, false, took)
+	return c.claim(ctx, deviceName, deviceUID, allocation, wipe, fence, claimPlain, took)
 }
 
-func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, neverHeld bool, took []func()) error {
+func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID types.UID, allocation, wipe string, fence int64, mode claimMode, took []func()) error {
+	neverHeld := mode == claimNeverHeld
 	if deviceUID == "" {
 		return fmt.Errorf("%w: the allocation names no Device incarnation", ErrUnavailable)
 	}
@@ -373,6 +392,9 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 			return err
 		}
 		spec.Holder = holder
+		if mode == claimAdopted {
+			spec.OperatingSystem = diskAdopted(c.now())
+		}
 		if neverHeld || wipe != "" {
 			if err := c.keepsMark(ctx, custody); err != nil {
 				return err

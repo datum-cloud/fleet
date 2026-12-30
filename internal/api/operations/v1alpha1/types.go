@@ -84,6 +84,91 @@ type DeviceCustodySpec struct {
 	// WipeProof is the wipe the server was last claimed on, or the later one
 	// whose proof ended. No operation replaces it.
 	WipeProof *WipeProof `json:"wipeProof,omitempty"`
+	// OperatingSystem is what is on the server's boot disk, as far as Fleet
+	// knows. The coordinator decides it in the same write that records the
+	// end of an operation that can change the disk, so it follows custody's
+	// order of operations. Absent means nothing was recorded, which reads
+	// Unknown.
+	OperatingSystem *DiskOperatingSystem `json:"operatingSystem,omitempty"`
+}
+
+// DiskOperatingSystem is what is on a server's boot disk. It records what
+// Fleet's own operations proved. It does not follow what a running system
+// does to its own disk, as a Machine's operating system does not.
+type DiskOperatingSystem struct {
+	State DiskOSState `json:"state"`
+	// Image is the image the install wrote, only in Installed. DisplayName
+	// and BuildDate are set when the install recorded them.
+	Image *DiskImage `json:"image,omitempty"`
+	// InstalledAt is when that install ended, only in Installed.
+	InstalledAt *metav1.Time `json:"installedAt,omitempty"`
+	// Operation is the operation whose end set the state, at the fence it
+	// was admitted at. Every state an operation's end sets has one.
+	Operation *FencedOperation `json:"operation,omitempty"`
+	// Reason says why the state is Unknown, only in Unknown.
+	Reason DiskOSReason `json:"reason,omitempty"`
+	// Since is when the state was recorded. Only NotRecorded has none.
+	Since *metav1.Time `json:"since,omitempty"`
+}
+
+// DiskOSState is what a server's boot disk holds.
+type DiskOSState string
+
+const (
+	// DiskOSNotInstalled: a wipe proved every drive erased.
+	DiskOSNotInstalled DiskOSState = "NotInstalled"
+	// DiskOSInstalled: an install succeeded and wrote Image.
+	DiskOSInstalled DiskOSState = "Installed"
+	// DiskOSExistingSystem: a customer's adoption of the server says it runs
+	// a workload Fleet did not install.
+	DiskOSExistingSystem DiskOSState = "ExistingSystem"
+	// DiskOSUnknown: the disk may have changed since anything proved what is
+	// on it.
+	DiskOSUnknown DiskOSState = "Unknown"
+)
+
+// DiskOSReason is why a boot disk's content is Unknown.
+type DiskOSReason string
+
+const (
+	// DiskOSNotRecorded: nothing has recorded the disk, as for custody from
+	// before the record existed. Only a summary reports it; custody leaves
+	// the record absent.
+	DiskOSNotRecorded DiskOSReason = "NotRecorded"
+	// DiskOSInstallNotCompleted: an install ended without success after it
+	// may have written the disk.
+	DiskOSInstallNotCompleted DiskOSReason = "InstallNotCompleted"
+	// DiskOSWipeNotCompleted: a wipe ended without proof after it may have
+	// changed the disk.
+	DiskOSWipeNotCompleted DiskOSReason = "WipeNotCompleted"
+	// DiskOSWipeNotProven: a wipe succeeded without evidence for each
+	// drive by serial number.
+	DiskOSWipeNotProven DiskOSReason = "WipeNotProven"
+	// DiskOSDisksWiped: a disk wipe cleared other disks of the server. It
+	// never proves the boot disk blank.
+	DiskOSDisksWiped DiskOSReason = "DisksWiped"
+	// DiskOSImageNotRecorded: an install succeeded, but its image could not
+	// be read when it ended.
+	DiskOSImageNotRecorded DiskOSReason = "ImageNotRecorded"
+	// DiskOSDriveMoved: one of the server's drives was read in another
+	// server since.
+	DiskOSDriveMoved DiskOSReason = "DriveMoved"
+	// DiskOSDeviceRecreated: the Device was recorded again under the same
+	// name, which may be another server.
+	DiskOSDeviceRecreated DiskOSReason = "DeviceRecreated"
+)
+
+// DiskImage is an image as the install recorded it.
+type DiskImage struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	BuildDate   string `json:"buildDate,omitempty"`
+}
+
+// FencedOperation names one admission of an operation.
+type FencedOperation struct {
+	OperationReference `json:",inline"`
+	Fence              int64 `json:"fence"`
 }
 
 // WipeProof is a verified wipe that shows a server clean, until one of its

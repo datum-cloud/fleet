@@ -158,6 +158,11 @@ func (c *Coordinator) VoidMovedProofs(ctx context.Context, devices []inventory.D
 			if !endProofs(&custody.Spec, drives, name) {
 				return errNoChange
 			}
+			// A drive of the server was in another server since, so the
+			// disks are not the ones anything proved.
+			if record := custody.Spec.OperatingSystem; record == nil || record.State != ops.DiskOSUnknown {
+				custody.Spec.OperatingSystem = diskDriveMoved(c.now())
+			}
 			before = custody.ResourceVersion
 			return nil
 		})
