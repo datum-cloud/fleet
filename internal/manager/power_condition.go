@@ -22,7 +22,7 @@ func (a powerAnswer) condition() *metav1.Condition {
 	return &metav1.Condition{Type: fleetv1.ConditionPowerRequestFulfilled, Status: a.status, Reason: a.reason, Message: a.message}
 }
 
-const askAgain = " Datum does not repeat a restart. To ask again, set a new restartRequest."
+const askAgain = " Datum does not repeat a restart. Restart the server again if you still need it."
 
 var (
 	powerFulfilled = powerAnswer{metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled,
