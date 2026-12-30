@@ -4,6 +4,7 @@ import {
   installPlan,
   isAllocationOnly,
   isReleaseBlocked,
+  isReleaseReported,
   namedInstall,
   predecessorOf,
   type Install,
@@ -233,8 +234,11 @@ export function OperatingSystemSlot({
   const blocked = isReleaseBlocked(machine);
   // Fleet keeps no OS status of a server held only as an allocation, where it installs nothing.
   const unavailable = !os && hasServer(machine) && isAllocationOnly(machine);
+  // Fleet withholds the OS status while it can't tell what the disk holds,
+  // such as during a recovery, so the slot says so and offers nothing.
+  const unreported = !os && hasServer(machine) && !unavailable && !blocked && !machine.deletingSince && !isReleaseReported(machine);
   // The server card says that there is no server, so the slot does not.
-  if ((!os || !hasServer(machine)) && !blocked && !unavailable) return null;
+  if ((!os || !hasServer(machine)) && !blocked && !unavailable && !unreported) return null;
 
   const active = os?.state === 'Waiting' || os?.state === 'Installing' || os?.state === 'Reinstalling';
   const attempt = active ? namedInstall(machine, installs, os?.attempt?.installation) : undefined;
@@ -269,6 +273,12 @@ export function OperatingSystemSlot({
       <CardContent className="flex flex-col gap-4">
         {blocked && <span className="text-sm">{WORDS.releaseBlocked}</span>}
         {unavailable && <Muted>{WORDS.unavailable}</Muted>}
+        {unreported && (
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4" data-testid="fleet-plugin-os-unreported">
+            <h2 className="sr-only">{WORDS.title}</h2>
+            <Muted>{WORDS.unreported}</Muted>
+          </div>
+        )}
         {os && (
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
             <div className="fleet-slot-state flex min-w-0 flex-col gap-2" data-login={user && address ? os.state : undefined}>

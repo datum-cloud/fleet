@@ -7,7 +7,7 @@ import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixt
 import { CAUSES, FIXTURE_IMAGES, FIXTURE_KEY, fixtureInstall, fixtureOperatingSystem, STATUS, WAITING_MESSAGES } from '../lib/install-fixtures';
 import type { RawMachine } from '../types';
 import type { Installation, MachineImage } from '../../../shared/installation-api';
-import { CAUSE_SIDE_WORDS, DISK_EFFECT_WORDS, INSTALL_RESULT_WORDS, INSTALL_WORDS } from '../../../shared/wording';
+import { CAUSE_SIDE_WORDS, DISK_EFFECT_WORDS, INSTALL_RESULT_WORDS, INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE } from '../../../shared/wording';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -416,6 +416,34 @@ describe('the Operating system slot', () => {
       server.installs = list;
       await expectNoServer();
     }
+  });
+
+  describe('before the machine reports its OS status', () => {
+    // The machine as served, without the status the projector would add.
+    const unreported = (raw: RawMachine) => {
+      server.machine = raw;
+      server.machineAnswer = () => Response.json(server.machine);
+    };
+
+    it.each([
+      ['no installs', () => machine(), []],
+      ['a current installation', () => running('a'), [A]],
+      ['an install that has not ended', () => machine(), [install('d', 5, STATUS.waiting('Delayed', ago(5)))]],
+    ] as const)('says the OS is not known yet, and offers nothing, with %s', async (_, raw, list) => {
+      unreported(raw());
+      server.installs = [...list];
+      const os = await card();
+      expect(within(os).getByTestId('fleet-plugin-os-unreported')).toHaveTextContent(INSTALL_WORDS.unreported);
+      expect(within(os).queryByRole('button', { name: /install|try again/i })).toBeNull();
+      expect(screen.getByTestId('fleet-plugin-machine-status')).not.toHaveTextContent(PAGE.readyForSystem);
+    });
+
+    it('says nothing of it on a machine being released', async () => {
+      unreported(machine({}, { deletionTimestamp: ago(1) }));
+      const client = await open();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
+    });
   });
 
   // Fleet writes no OS status before the server is the machine's, so an install that waits shows in History only.
