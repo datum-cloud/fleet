@@ -1267,6 +1267,7 @@ func Derive(in Inputs) ops.ServerStatusStatus {
 		active := state.ActiveOperation
 		out.Operation = &ops.ServerOperation{Kind: active.Kind, Name: active.Name, Phase: active.Phase, AdmittedAt: timeOrNil(active.AdmittedAt), Deadline: timeOrNil(active.Deadline)}
 	}
+	out.OperatingSystem = bootDisk(device, in.Custody)
 
 	var capacity *metal.MachineCapacity
 	var bound binding
@@ -1421,4 +1422,17 @@ func holderOf(bound binding, state *ops.DeviceCustodySpec) ops.ServerHolder {
 		return ops.ServerHolder{Type: ops.HeldByRetired, Summary: "Retired"}
 	}
 	return ops.ServerHolder{Type: ops.HeldByNoOne, Summary: "No one"}
+}
+
+// bootDisk copies custody's boot disk record. A Device whose custody records
+// nothing reads Unknown, and a summary with no Device has none.
+func bootDisk(device *inventory.Device, state *ops.DeviceCustodySpec) *ops.DiskOperatingSystem {
+	switch {
+	case device == nil:
+		return nil
+	case state == nil || state.OperatingSystem == nil:
+		return &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSNotRecorded}
+	}
+	record := *state.OperatingSystem
+	return &record
 }

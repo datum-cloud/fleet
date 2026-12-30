@@ -53,6 +53,10 @@
      },
      "allocationPhase": "Active"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a01",
@@ -105,6 +109,10 @@
      "name": "example-project-bravo"
     },
     "reservationSource": "MachineCapacity",
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a01",
@@ -152,6 +160,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a01",
@@ -194,6 +206,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "placement": {
      "facility": "example-dc1",
@@ -239,6 +255,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a02",
@@ -282,6 +302,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a03"
@@ -320,6 +344,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "placement": {
      "facility": "example-dc1",
@@ -362,6 +390,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a03",
@@ -400,6 +432,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "placement": {
      "facility": "example-dc1"
@@ -440,6 +476,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "model": "EX-C1",
     "serial": "SYNTH-EX-17",
     "computedAt": "2026-12-01T12:00:00Z"
@@ -475,6 +515,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "placement": {
      "facility": "example-dc1",
@@ -517,6 +561,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "placement": {
      "facility": "example-dc1",
      "rack": "example-rack-a01",
@@ -557,6 +605,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "placement": {
      "facility": "example-dc1",
@@ -600,6 +652,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-01-serial",
     "location": "example-location",
@@ -651,6 +707,10 @@
      },
      "allocationPhase": "Active"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-02-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -688,6 +748,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-03-serial",
     "location": "example-location",
@@ -734,6 +798,10 @@
      "name": "example-project-bravo"
     },
     "reservationSource": "MachineCapacity",
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-04-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -774,6 +842,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-05-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -813,6 +885,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-06-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -851,6 +927,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-07-serial",
     "location": "example-location",
@@ -901,6 +981,10 @@
       "name": "old-01"
      },
      "allocationPhase": "Releasing"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-08-serial",
     "location": "example-location",
@@ -958,6 +1042,10 @@
      "name": "example-project-bravo"
     },
     "reservationSource": "MachineCapacity",
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-09-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -1012,6 +1100,10 @@
      },
      "allocationPhase": "Active"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-10-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -1061,6 +1153,10 @@
       "name": "reserved-03"
      },
      "allocationPhase": "Releasing"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-11-serial",
     "location": "example-location",
@@ -1112,6 +1208,10 @@
      },
      "allocationPhase": "Active"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-12-serial",
     "location": "example-location",
     "pool": "central-metal",
@@ -1152,6 +1252,10 @@
      "type": "None",
      "summary": "No one"
     },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-central-13-serial",
     "pool": "central-metal",
     "computedAt": "2026-12-01T12:00:00Z"
@@ -1189,6 +1293,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-central-14-serial",
     "location": "example-location-2",
@@ -1228,6 +1336,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-edge-01-serial",
     "location": "example-location",
@@ -1274,6 +1386,10 @@
      "name": "example-project-alpha"
     },
     "reservationSource": "MachineCapacity",
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
+    },
     "serial": "synthetic-device-edge-02-serial",
     "location": "example-location",
     "pool": "edge-metal",
@@ -1312,6 +1428,10 @@
     "heldBy": {
      "type": "None",
      "summary": "No one"
+    },
+    "operatingSystem": {
+     "state": "Unknown",
+     "reason": "NotRecorded"
     },
     "serial": "synthetic-device-edge-03-serial",
     "location": "example-location",

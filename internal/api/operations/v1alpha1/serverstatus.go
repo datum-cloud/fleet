@@ -106,6 +106,11 @@ type ServerStatusStatus struct {
 	ReservationSource string              `json:"reservationSource,omitempty"`
 	// Operation is the operation custody records as running.
 	Operation *ServerOperation `json:"operation,omitempty"`
+	// OperatingSystem is what is on the server's boot disk, copied from
+	// custody. It reads Unknown with NotRecorded when custody records
+	// nothing. While Operation names an install or a wipe, the disk may be
+	// changing.
+	OperatingSystem *DiskOperatingSystem `json:"operatingSystem,omitempty"`
 	// Placement is where the Device reports it is mounted.
 	Placement *ServerPlacement `json:"placement,omitempty"`
 	Model     string           `json:"model,omitempty"`
