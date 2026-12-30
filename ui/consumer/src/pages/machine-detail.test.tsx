@@ -341,7 +341,7 @@ describe('MachineDetail', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(500, 'x') });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-machine-server')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
+    expect(screen.getByTestId('fleet-plugin-refresh-failed')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
     expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
   });
 

@@ -1,4 +1,3 @@
-import type { HistoryEvent } from '../history';
 import { hasServer, machinePower, type MachineDetail } from '../types';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { PowerReading, useNow, When } from '../../../shared/ui';
@@ -6,7 +5,6 @@ import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import type { ReactNode } from 'react';
 
 const WORDS = MACHINE_PAGE_WORDS.details;
-const HISTORY = MACHINE_PAGE_WORDS.history;
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -51,35 +49,6 @@ export function Details({ machine }: { machine: MachineDetail }) {
             </Row>
           )}
         </dl>
-      </CardContent>
-    </Card>
-  );
-}
-
-export function History({ events, installs }: {
-  events: HistoryEvent[];
-  /** `failed` when the installs could not be read, so theirs may be missing or old. */
-  installs: 'read' | 'loading' | 'failed';
-}) {
-  return (
-    <Card size="sm" className="min-w-0" data-testid="fleet-plugin-machine-history">
-      <CardContent className="flex flex-col gap-2">
-        <h2 className="text-base font-semibold">{HISTORY.title}</h2>
-        {installs !== 'read' && (
-          <p role="status" className={installs === 'failed' ? 'fleet-warn text-sm' : 'text-muted-foreground text-sm'}>
-            {installs === 'failed' ? HISTORY.incomplete : HISTORY.loading}
-          </p>
-        )}
-        <ol className="fleet-rows">
-          {events.map(({ id, text, time }) => (
-            <li key={id} className="flex min-w-0 items-start justify-between gap-6 py-2.5 text-sm">
-              <span className="min-w-0 wrap-anywhere">{text}</span>
-              <span className="text-muted-foreground shrink-0">
-                <When at={time} form="absolute" />
-              </span>
-            </li>
-          ))}
-        </ol>
       </CardContent>
     </Card>
   );
