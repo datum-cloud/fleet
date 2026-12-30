@@ -9,9 +9,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -46,9 +46,10 @@ const powerPendingAfter = 10 * time.Minute
 const powerEventTimeout = 2 * time.Second
 
 // powerEvents records the Events one pass of the projector earned. Each name
-// derives from the Machine, the setting's generation and the reading time,
-// so a restarted projector records none twice.
-func powerEvents(ctx context.Context, consumer client.Client, previous, updated *fleetv1.Machine, served *servedPower, read machinePower, now time.Time) {
+// and UID derive from the Machine, the setting's generation and the reading
+// time. Live reads each name first, so a repeated pass or a restarted
+// projector records none twice; a nil live leaves that to the create.
+func powerEvents(ctx context.Context, live client.Reader, consumer client.Client, previous, updated *fleetv1.Machine, served *servedPower, read machinePower, now time.Time) {
 	if served == nil || !served.Asked || updated.Status.Power == nil {
 		return
 	}
@@ -56,15 +57,15 @@ func powerEvents(ctx context.Context, consumer client.Client, previous, updated 
 	before := previous.Status.Power
 	// Datum acted on a setting that waited, and a current reading shows it.
 	if before != nil && before.PendingSince != nil && power.PendingSince == nil && power.State == setting && power.ObservedAt != nil && actedOn(served, updated.Generation) {
-		powerEvent(ctx, consumer, updated, "applied", power.ObservedAt.Time, corev1.EventTypeNormal, EventPowerApplied, "Datum set the power to "+setting+".", nil, now)
+		powerEvent(ctx, live, consumer, updated, "applied", power.ObservedAt.Time, corev1.EventTypeNormal, EventPowerApplied, "Datum set the power to "+setting+".", nil, now)
 	}
 	if since := power.PendingSince; since != nil && !now.Before(since.Add(powerPendingAfter)) {
-		powerEvent(ctx, consumer, updated, "pending", since.Time, corev1.EventTypeWarning, EventPowerPending, "The power setting "+setting+" has not taken effect for 10 minutes.", nil, now)
+		powerEvent(ctx, live, consumer, updated, "pending", since.Time, corev1.EventTypeWarning, EventPowerPending, "The power setting "+setting+" has not taken effect for 10 minutes.", nil, now)
 	}
 	// An operation started this pass returns the server to a setting a
 	// current reading showed before, with nothing Datum ran since.
 	if operation := served.Operation; operation != nil && operation.Spec.ReadingAt != nil && reapplied(previous, served, read.lastFinished) {
-		powerEvent(ctx, consumer, updated, "reapplied", operation.Spec.ReadingAt.Time, corev1.EventTypeNormal, EventPowerReapplied,
+		powerEvent(ctx, live, consumer, updated, "reapplied", operation.Spec.ReadingAt.Time, corev1.EventTypeNormal, EventPowerReapplied,
 			"Datum set the power back to "+setting+".", map[string]string{AnnotationPower: setting}, now)
 	}
 }
@@ -96,15 +97,16 @@ func reapplied(previous *fleetv1.Machine, served *servedPower, lastFinished *met
 	return lastFinished == nil || !met.LastTransitionTime.Before(lastFinished)
 }
 
-func powerEvent(ctx context.Context, consumer client.Client, machine *fleetv1.Machine, key string, at time.Time, eventType, reason, message string, annotations map[string]string, now time.Time) {
+func powerEvent(ctx context.Context, live client.Reader, consumer client.Client, machine *fleetv1.Machine, key string, at time.Time, eventType, reason, message string, annotations map[string]string, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, powerEventTimeout)
 	defer cancel()
 	stamp := metav1.NewTime(at)
 	if at.IsZero() {
 		stamp = metav1.NewTime(now)
 	}
+	name, uid := powerEventIdentity(machine, key, at)
 	event := &corev1.Event{
-		ObjectMeta:          metav1.ObjectMeta{Namespace: machine.Namespace, Name: powerEventName(machine, key, at), Annotations: annotations},
+		ObjectMeta:          metav1.ObjectMeta{Namespace: machine.Namespace, Name: name, UID: uid, Annotations: annotations},
 		InvolvedObject:      corev1.ObjectReference{APIVersion: fleetv1.GroupVersion.String(), Kind: "Machine", Namespace: machine.Namespace, Name: machine.Name, UID: machine.UID},
 		Reason:              reason,
 		Message:             message,
@@ -116,18 +118,22 @@ func powerEvent(ctx context.Context, consumer client.Client, machine *fleetv1.Ma
 		LastTimestamp:       stamp,
 		Count:               1,
 	}
-	if err := consumer.Create(ctx, event); err != nil && !apierrors.IsAlreadyExists(err) {
+	// A failed read skips the Event, since it may exist. The status it
+	// follows is already written, so a later pass does not record it.
+	if err := recordOnce(ctx, live, consumer, event); err != nil {
 		log.FromContext(ctx).Info("the Machine's power Event could not be recorded", "namespace", machine.Namespace, "machine", machine.Name, "reason", reason, "error", err.Error())
 	}
 }
 
-// powerEventName derives from the Machine, its generation, the Event's kind
-// and the reading time.
-func powerEventName(machine *fleetv1.Machine, key string, at time.Time) string {
+// powerEventIdentity is a power Event's object name and UID. The name is the
+// Machine's name and a digest of the Machine's UID, its generation, the
+// Event's kind and the reading time. The UID is a UUID made from the same
+// digest, so a store that keeps a client-set UID drops a copy written again.
+func powerEventIdentity(machine *fleetv1.Machine, key string, at time.Time) (string, types.UID) {
 	sum := sha256.Sum256([]byte(string(machine.UID) + "/" + strconv.FormatInt(machine.Generation, 10) + "/" + key + "/" + strconv.FormatInt(at.Unix(), 10)))
 	prefix := machine.Name
 	if len(prefix) > 200 {
 		prefix = prefix[:200]
 	}
-	return strings.TrimRight(prefix, ".-") + ".power." + hex.EncodeToString(sum[:])[:16]
+	return strings.TrimRight(prefix, ".-") + ".power." + hex.EncodeToString(sum[:])[:16], digestUID(sum[:])
 }

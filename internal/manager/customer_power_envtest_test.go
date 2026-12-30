@@ -487,7 +487,7 @@ func TestCustomerPower(t *testing.T) {
 			t.Helper()
 			project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
 			request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
-			projector := PowerProjector{Client: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
+			projector := PowerProjector{Client: e.admin, Live: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
 			if outcome := projector.ReconcileEvent(e.ctx, request); outcome.RetryError != nil {
 				t.Fatal(outcome.RetryError)
 			}

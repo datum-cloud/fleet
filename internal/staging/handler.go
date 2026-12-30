@@ -1053,7 +1053,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		// The power projector reads the custody of the Machine's allocation
 		// in the provider project, and asks for the Machine's power intent
 		// where the site serves it.
-		power := manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		power := manager.PowerProjector{Client: binding.Client, Live: binding.Live, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
 		if template.ServePower {
 			power.Requests = template.Allocator
 		}

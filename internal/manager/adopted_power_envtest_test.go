@@ -88,7 +88,7 @@ func (p *powered) event() {
 	p.e.t.Helper()
 	project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
 	request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
-	projector := PowerProjector{Client: p.e.admin, Project: project, Provider: p.e.admin, Namespace: namespace, Requests: p.e.allocator}
+	projector := PowerProjector{Client: p.e.admin, Live: p.e.admin, Project: project, Provider: p.e.admin, Namespace: namespace, Requests: p.e.allocator}
 	if outcome := projector.ReconcileEvent(p.e.ctx, request); outcome.RetryError != nil {
 		p.e.t.Fatal(outcome.RetryError)
 	}

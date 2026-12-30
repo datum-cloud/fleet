@@ -33,7 +33,11 @@ import (
 // its value, and nothing is decided on it: the projector wakes the Machine
 // when its reading turns stale, so the condition says so then.
 type PowerProjector struct {
-	Client  client.Client
+	Client client.Client
+	// Live reads the consumer project past any cache. The projector reads
+	// each power Event by name through it before it creates the Event. Nil
+	// skips the read.
+	Live    client.Reader
 	Project controller.ProjectIdentity
 	// Provider reads the provider project. It must read through.
 	Provider client.Reader
@@ -91,7 +95,7 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 			return Outcome{RetryError: err}
 		}
 	}
-	powerEvents(ctx, p.Client, current, updated, served, read, now)
+	powerEvents(ctx, p.Live, p.Client, current, updated, served, read, now)
 	return Outcome{WakeAfter: powerWake(updated, read, now)}
 }
 

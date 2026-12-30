@@ -245,7 +245,8 @@ the Installation's `spec.creator`; the label from `status.resolvedImage.displayN
 `progress.steps` ([operation progress](../operation-progress/README.md#the-kept-step-record)), or for `DisksErased` from the Machine's
 `status.release.erase.step` ([erase progress](../machine-lifecycle/README.md#erase-progress-during-release)), at most five. `PowerReapplied`
 carries `metal.datumapis.com/power: On` or `Off`. Power Events keep the names
-the [power design](../machine-lifecycle/README.md#power-readings-and-settings) gives them.
+the [power design](../machine-lifecycle/README.md#power-readings-and-settings) gives them, and like the result Events
+each is read by name before it is created and carries a UID derived with its name.
 
 #### ActivityPolicy
 
@@ -304,9 +305,9 @@ Not confirmed:
 
 - whether Milo's project events proxy keeps a client-set `metadata.uid`;
 - whether project members may create Events in their projects;
-- whether the Metal provider identity may create Events in consumer projects.
-  The custody coordinator's role holds `core.miloapis.com/events.create` in the
-  provider project; the consumer-project role needs the same.
+- whether the manager's role takes effect in every consumer project. It holds
+  `core.miloapis.com/events.create` and `core.miloapis.com/events.get`, as the
+  custody coordinator's role does in the provider project.
 
 The custody coordinator's Events follow the same rule as the result Events: each
 is read by name before it is created and carries a UID derived with its name, so a
@@ -530,9 +531,10 @@ must approve this questionnaire before the enhancement becomes implementable.
 #### How do operators enable or disable the feature in a live cluster?
 
 Apply the new policies with the Fleet bundle's activity policies, grant the
-Metal provider `core.miloapis.com/events.create` in consumer projects, and
-deploy the manager and webhooks that write Events and the label. Removing the
-event rules stops result entries; the Events are still recorded.
+Metal provider `core.miloapis.com/events.create` and
+`core.miloapis.com/events.get` in consumer projects, and deploy the manager and
+webhooks that write Events and the label. Removing the event rules stops result
+entries; the Events are still recorded.
 
 #### Does enabling the feature change any default behavior?
 
