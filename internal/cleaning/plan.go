@@ -23,6 +23,12 @@ var (
 
 var virtualMediaModels = []string{"Virtual Cdrom Device", "Virtual HDisk Device"}
 
+// VirtualMedia reports whether drive is the BMC's virtual media device
+// rather than a physical drive.
+func VirtualMedia(drive inventory.ObservedDrive) bool {
+	return drive.Protocol == "USB" && slices.Contains(virtualMediaModels, drive.Model)
+}
+
 // MaxDrives bounds a manifest and a plan.
 const MaxDrives = 16
 
@@ -330,7 +336,7 @@ func StorageOf(device *inventory.Device) *inventory.ObservedStorage {
 		return nil
 	}
 	empty := func(drive inventory.ObservedDrive) bool {
-		return drive.CapacityBytes == 0 && (drive.Absent || drive.Protocol == "USB" && slices.Contains(virtualMediaModels, drive.Model))
+		return drive.CapacityBytes == 0 && (drive.Absent || VirtualMedia(drive))
 	}
 	if !slices.ContainsFunc(found.Storage.Drives, empty) {
 		return found.Storage

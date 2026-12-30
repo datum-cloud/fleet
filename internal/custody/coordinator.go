@@ -523,7 +523,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		custody.Spec.ActiveOperation = nil
 		withdrawn := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: message, FinishedAt: metav1.NewTime(c.now())}
 		c.recordOutcome(ctx, custody, *active, withdrawn, nil)
-		c.recordDisk(&custody.Spec, *withdrawn, nil)
+		c.recordDisk(&custody.Spec, *withdrawn, nil, nil)
 		*c.resultSlot(&custody.Spec, active.Kind) = withdrawn
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
@@ -805,7 +805,10 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 //
 // operation is the operation the result is for, as the coordinator read it to
 // check the evidence, or nil.
-func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte, report *SiteResult, operation ops.Operation) {
+//
+// device is the Device as read for a success, or nil. The boot disk record
+// keeps the drives discovery last read in it.
+func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte, report *SiteResult, operation ops.Operation, device *inventory.Device) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
 	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
@@ -813,7 +816,7 @@ func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCusto
 		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
 	c.recordOutcome(ctx, custody, active, result, report)
-	c.recordDisk(spec, *result, operation)
+	c.recordDisk(spec, *result, operation, device)
 	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
@@ -868,7 +871,7 @@ func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
 // result it can accept: the deadline passed, or the evidence is invalid. It
 // raises the fence, so nothing the old worker sends later matches.
 func (c *Coordinator) failActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, reason, message string, report *SiteResult) {
-	c.finishActive(ctx, custody, active, ops.PhaseFailed, reason, message, nil, report, nil)
+	c.finishActive(ctx, custody, active, ops.PhaseFailed, reason, message, nil, report, nil, nil)
 	custody.Spec.Fence++
 }
 

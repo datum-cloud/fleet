@@ -132,6 +132,17 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			return err
 		}
 	}
+	// A success of a kind that writes the boot disk records the drives
+	// discovery last read in the server on its boot disk record. No other
+	// result reads the Device.
+	var device *inventory.Device
+	if kind := c.Registry.Kind(result.Operation.Kind); result.Phase == ops.PhaseSucceeded && kind != nil && kind.Disk != "" {
+		found, err := c.device(ctx, result.Device)
+		if err != nil {
+			return err
+		}
+		device = found
+	}
 	var err error
 	stale := false
 	err = c.update(ctx, result.Device, func(custody *ops.DeviceCustody) error {
@@ -219,7 +230,11 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 				return nil
 			}
 		}
-		c.finishActive(ctx, custody, *active, result.Phase, result.Reason, result.Message, evidence, &result, operation)
+		device := device
+		if device != nil && custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
+			device = nil
+		}
+		c.finishActive(ctx, custody, *active, result.Phase, result.Reason, result.Message, evidence, &result, operation, device)
 		return nil
 	})
 	if err := ignoreNoChange(err); err != nil {
@@ -393,7 +408,7 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		}
 		spec.Holder = holder
 		if mode == claimAdopted {
-			spec.OperatingSystem = diskAdopted(spec.OperatingSystem, allocation, c.now())
+			spec.OperatingSystem = diskAdopted(spec.OperatingSystem, allocation, c.now(), cleanDrives(device))
 		}
 		if neverHeld || wipe != "" {
 			if err := c.keepsMark(ctx, custody); err != nil {

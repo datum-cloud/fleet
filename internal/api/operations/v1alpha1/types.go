@@ -109,6 +109,16 @@ type DiskOperatingSystem struct {
 	Reason DiskOSReason `json:"reason,omitempty"`
 	// Since is when the state was recorded. Only NotRecorded has none.
 	Since *metav1.Time `json:"since,omitempty"`
+	// DriveSerials are the drives the record was made on, in lowercase: the
+	// drives a wipe proved erased, or those discovery last read in the
+	// server when an install or an adoption's claim recorded it. Only these
+	// drives, read in another server, end the record, and a read of the
+	// server that lists another set ends it too.
+	DriveSerials []string `json:"driveSerials,omitempty"`
+	// DrivesUnread says the record was made with no clean read of the
+	// server's drives, so it lists none. The server's own read does not end
+	// it; the first clean read after it records its drives.
+	DrivesUnread bool `json:"drivesUnread,omitempty"`
 	// Adoption is set only on ExistingSystem: the claim that recorded it,
 	// and the record it replaced, so undoing the claim puts that back.
 	Adoption *DiskAdoption `json:"adoption,omitempty"`
@@ -118,16 +128,23 @@ type DiskOperatingSystem struct {
 type DiskAdoption struct {
 	// Allocation is the allocation whose claim recorded it.
 	Allocation string `json:"allocation"`
-	// Replaced is the Unknown record the claim replaced. Absent means
-	// there was none. A claim never replaces a proven record.
-	Replaced *DiskUnknown `json:"replaced,omitempty"`
+	// Replaced is the record the claim replaced, whatever its state. Absent
+	// means there was none.
+	Replaced *DiskReplaced `json:"replaced,omitempty"`
 }
 
-// DiskUnknown is an Unknown record, kept while an adoption replaces it.
-type DiskUnknown struct {
-	Reason    DiskOSReason     `json:"reason"`
-	Operation *FencedOperation `json:"operation,omitempty"`
-	Since     *metav1.Time     `json:"since,omitempty"`
+// DiskReplaced is a record an adoption replaced, kept to put back when the
+// claim is undone. It is never ExistingSystem: an adoption over another keeps
+// what that one replaced. A stored one without a state is an Unknown record.
+type DiskReplaced struct {
+	State        DiskOSState      `json:"state,omitempty"`
+	Image        *DiskImage       `json:"image,omitempty"`
+	InstalledAt  *metav1.Time     `json:"installedAt,omitempty"`
+	Operation    *FencedOperation `json:"operation,omitempty"`
+	Reason       DiskOSReason     `json:"reason,omitempty"`
+	Since        *metav1.Time     `json:"since,omitempty"`
+	DriveSerials []string         `json:"driveSerials,omitempty"`
+	DrivesUnread bool             `json:"drivesUnread,omitempty"`
 }
 
 // DiskOSState is what a server's boot disk holds.
@@ -172,6 +189,9 @@ const (
 	// DiskOSDriveMoved: one of the server's drives was read in another
 	// server since.
 	DiskOSDriveMoved DiskOSReason = "DriveMoved"
+	// DiskOSDrivesChanged: a read of the server lists other drives than
+	// the record was made on.
+	DiskOSDrivesChanged DiskOSReason = "DrivesChanged"
 	// DiskOSDeviceRecreated: the Device was recorded again under the same
 	// name, which may be another server.
 	DiskOSDeviceRecreated DiskOSReason = "DeviceRecreated"
