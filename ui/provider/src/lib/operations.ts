@@ -19,6 +19,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
+import type { DeviceOperationStatus } from '../../../shared/machine-status';
 import { OPERATIONS_WORDS as W } from '../../../shared/wording';
 import { useCustody } from './device-power';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
@@ -37,6 +38,60 @@ const PLURAL: Record<OperationKind, string> = {
   DeviceInstallation: 'deviceinstallations',
 };
 
+// The status fields an ended or running operation carries for the shared
+// readers (internal/api/operations/v1alpha1 types.go and outcome.go). Each
+// closed set is as the API declares it; a value it adds later still reads,
+// as its name.
+
+/** status.outcome.result. */
+export type OutcomeResult = 'Succeeded' | 'Failed' | 'Refused' | 'Interrupted' | 'Unknown' | 'Stopped' | 'Cancelled';
+/** status.outcome.cause.side. */
+export type CauseSide = 'Customer' | 'Datum' | 'Site' | 'Server';
+/** status.outcome.diskEffect. */
+export type DiskEffect = 'NothingSent' | 'Unchanged' | 'MayHaveChanged' | 'Written';
+/** status.outcome.diskProof. */
+export type DiskProof = 'NotAdmitted' | 'NotDelivered' | 'BootWindowNeverOpened' | 'InstallerConfigNeverTaken' | 'InstallerBeforeWrite' | 'InstallerWritten' | 'Erased' | 'None';
+/** status.outcome.retry.safety. */
+export type RetrySafety = 'Safe' | 'AfterFix' | 'Unsafe';
+/** status.outcome.next. */
+export type NextRequest = 'Retry' | 'ResetBMC' | 'Reinstall' | 'Wipe' | 'FixServer' | 'ChooseImage' | 'None';
+
+/** How an operation ended, written once in the write that ends it. */
+export interface OperationOutcomeStatus {
+  result: OutcomeResult;
+  /** The step it stopped in. */
+  stoppedAt?: string;
+  cause?: { reason: string; side?: CauseSide; message: string };
+  diskEffect?: DiskEffect;
+  diskProof?: DiskProof;
+  retry?: { safety: RetrySafety; reason?: string };
+  next: NextRequest;
+  /** The staff sentence for what to do next. */
+  nextMessage?: string;
+}
+
+/** status.steps[].state: how a kept step ended, or Running for the open one. */
+export type StepState = 'Running' | 'Done' | 'Failed' | 'Skipped' | 'Cancelled' | 'Unknown';
+/** One step the operation took, kept after it ends. */
+export interface OperationStep { step: string; startedAt: string; endedAt?: string; state: StepState }
+
+/** status.waiting.reason: why an accepted operation has not started. */
+export type WaitingReason = 'PredecessorInstalling' | 'ServerBusy' | 'ServerCheck' | 'SiteUnavailable' | 'AddressUnavailable' | 'WaitingForSite' | 'Delayed';
+export interface OperationWaiting { reason: WaitingReason; since: string }
+
+/** status.progress.drives[].state. */
+export type DriveEraseState = 'Waiting' | 'Erasing' | 'Verifying' | 'Complete';
+/** A wipe's planned drive, by the plan's name: progress, never proof. */
+export interface DriveProgress {
+  name: string;
+  state: DriveEraseState;
+  method?: string;
+  erasedPercent: number;
+  verifiedPercent: number;
+  startedAt?: string;
+  completedAt?: string;
+}
+
 /** What the page reads of any operation kind: the envelope and the coordinator's status. */
 export interface RawOperation {
   kind?: string;
@@ -50,11 +105,29 @@ export interface RawOperation {
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
   };
-  status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } };
+    outcome?: OperationOutcomeStatus;
+    steps?: OperationStep[];
+    /** Entries dropped from steps to keep its bound. */
+    omittedSteps?: number;
+    waiting?: OperationWaiting;
+  };
 }
 
 /** The site's latest report of a running operation's step: status, never evidence. */
-export interface OperationProgress { step: string; stepStartedAt: string; stepDeadline?: string; lastReportAt?: string }
+export interface OperationProgress {
+  step: string;
+  stepStartedAt: string;
+  stepDeadline?: string;
+  lastReportAt?: string;
+  /** The step expects the server to report: only then can it stall. */
+  reportExpected?: boolean;
+  /** The step's fixed staff sentences for a stalled step, and for one past a deadline. */
+  stalledMessage?: string;
+  overdueMessage?: string;
+  /** A wipe's drives. */
+  drives?: DriveProgress[];
+}
 
 /** The steps in which the installer posts: a wipe in one is stalled once its last report is older than STALL_MS. */
 const REPORTING_STEPS = new Set(['InstallerRunning', 'Erasing', 'Verifying']);
@@ -95,6 +168,13 @@ export interface OperationRecord {
   fence?: number;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
   qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
+  /** How it ended, once it has. */
+  outcome?: OperationOutcomeStatus;
+  /** Every step it took, kept after it ends, and how many were dropped to keep the bound. */
+  steps?: OperationStep[];
+  omittedSteps?: number;
+  /** Why it has not started yet. */
+  waiting?: OperationWaiting;
 }
 
 const ENDED = new Set<RecordPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
@@ -131,6 +211,10 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.fence !== undefined && { fence: raw.status.fence }),
     ...(raw.status?.progress?.step && !ENDED.has(raw.status.phase) && { progress: progressOf(raw.status.progress) }),
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
+    ...(raw.status?.outcome && { outcome: raw.status.outcome }),
+    ...(raw.status?.steps?.length && { steps: raw.status.steps }),
+    ...(raw.status?.omittedSteps && { omittedSteps: raw.status.omittedSteps }),
+    ...(raw.status?.waiting && { waiting: raw.status.waiting }),
     ...(raw.spec.action && { action: raw.spec.action }),
     ...(requestId && { requestId }),
     ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
@@ -154,7 +238,41 @@ const progressOf = (progress: OperationProgress): OperationProgress => ({
   stepStartedAt: progress.stepStartedAt,
   ...(progress.stepDeadline && { stepDeadline: progress.stepDeadline }),
   ...(progress.lastReportAt && { lastReportAt: progress.lastReportAt }),
+  ...(progress.reportExpected && { reportExpected: true }),
+  ...(progress.stalledMessage && { stalledMessage: progress.stalledMessage }),
+  ...(progress.overdueMessage && { overdueMessage: progress.overdueMessage }),
+  ...(progress.drives?.length && { drives: progress.drives }),
 });
+
+/**
+ * The record as the shared readers take it (ui/shared/machine-status.ts
+ * readDeviceOperationOutcome and readDeviceOperationSteps): the phase, the
+ * deadline and end, the outcome, the kept steps and the open one. A record
+ * read from custody alone has no outcome or steps, so the readers find none.
+ */
+export function deviceOperationStatus(record: OperationRecord): DeviceOperationStatus {
+  const progress = record.progress;
+  return {
+    ...(record.phase && { phase: record.phase }),
+    ...(record.deadline && { deadline: record.deadline }),
+    ...(record.finishedAt && { finishedAt: record.finishedAt }),
+    ...(record.outcome && { outcome: record.outcome }),
+    ...(progress && {
+      progress: {
+        step: progress.step,
+        stepStartedAt: progress.stepStartedAt,
+        ...(progress.stepDeadline && { stepDeadline: progress.stepDeadline }),
+        ...(progress.lastReportAt && { lastReportAt: progress.lastReportAt }),
+        ...(progress.reportExpected && { reportExpected: true }),
+        ...(progress.stalledMessage && { stalledMessage: progress.stalledMessage }),
+        ...(progress.overdueMessage && { overdueMessage: progress.overdueMessage }),
+      },
+    }),
+    ...(record.steps && { steps: record.steps }),
+    ...(record.omittedSteps && { omittedSteps: record.omittedSteps }),
+    ...(record.waiting && { waiting: record.waiting }),
+  };
+}
 
 export type OperationTiming = 'normal' | 'slow' | 'stalled' | 'overdue';
 
