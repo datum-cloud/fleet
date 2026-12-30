@@ -9,9 +9,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -34,6 +36,42 @@ type bench struct {
 	now                time.Time
 	writes             int
 	deny               error
+	// statusErr fails the Machine's status writes while set.
+	statusErr error
+	// events stands in for Milo's Events API, which keeps every copy of a
+	// name. The projector reads it live.
+	milo *miloEvents
+}
+
+// miloEvents stands in for Milo's Events API, which does not refuse a second
+// Event of one name: every create stores a copy. A read by name finds any.
+type miloEvents struct {
+	stored map[string][]corev1.Event
+	// readErr, while set, fails every read by name.
+	readErr error
+}
+
+func (m *miloEvents) create(ctx context.Context, under client.WithWatch, object client.Object, options ...client.CreateOption) error {
+	event, ok := object.(*corev1.Event)
+	if !ok {
+		return under.Create(ctx, object, options...)
+	}
+	m.stored[event.Name] = append(m.stored[event.Name], *event.DeepCopy())
+	return nil
+}
+
+func (m *miloEvents) get(ctx context.Context, under client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+	if _, ok := object.(*corev1.Event); !ok {
+		return under.Get(ctx, key, object, options...)
+	}
+	if m.readErr != nil {
+		return m.readErr
+	}
+	if copies := m.stored[key.Name]; len(copies) > 0 {
+		copies[0].DeepCopyInto(object.(*corev1.Event))
+		return nil
+	}
+	return apierrors.NewNotFound(schema.GroupResource{Resource: "events"}, key.Name)
 }
 
 const benchDevice = "server-example-001"
@@ -49,8 +87,13 @@ func startBench(t *testing.T, spec fleetv1.MachineSpec, power string) *bench {
 	b := &bench{t: t, now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC),
 		owner: allocation.Machine{Consumer: tenancy.Project("consumer-example"), ConsumerUID: "00000000-0000-4000-8000-000000000501", Namespace: "default", Name: "machine-example", UID: "00000000-0000-4000-8000-000000000601"}}
 	machine := &fleetv1.Machine{ObjectMeta: metav1.ObjectMeta{Name: b.owner.Name, Namespace: b.owner.Namespace, UID: b.owner.UID, Generation: 1}, Spec: spec}
+	b.milo = &miloEvents{stored: map[string][]corev1.Event{}}
 	b.consumer = fake.NewClientBuilder().WithScheme(s).WithObjects(machine).WithStatusSubresource(machine).WithInterceptorFuncs(interceptor.Funcs{
+		Create: b.milo.create, Get: b.milo.get,
 		SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, options ...client.SubResourceUpdateOption) error {
+			if b.statusErr != nil {
+				return b.statusErr
+			}
 			b.writes++
 			return c.SubResource(name).Update(ctx, object, options...)
 		}}).Build()
@@ -76,15 +119,21 @@ func startBench(t *testing.T, spec fleetv1.MachineSpec, power string) *bench {
 	return b
 }
 
+// event runs one pass of a projector made for it, as a restarted manager
+// would: the projector keeps nothing between passes.
 func (b *bench) event() Outcome {
 	b.t.Helper()
-	project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: b.owner.Consumer.Name, UID: b.owner.ConsumerUID}
-	projector := PowerProjector{Client: b.consumer, Project: project, Provider: b.provider, Namespace: namespace, Requests: b.allocator, Now: func() time.Time { return b.now }}
-	outcome := projector.ReconcileEvent(context.Background(), ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: b.owner.Namespace, Name: b.owner.Name, UID: b.owner.UID})
+	outcome := b.pass()
 	if outcome.RetryError != nil {
 		b.t.Fatal(outcome.RetryError)
 	}
 	return outcome
+}
+
+func (b *bench) pass() Outcome {
+	project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: b.owner.Consumer.Name, UID: b.owner.ConsumerUID}
+	projector := PowerProjector{Client: b.consumer, Live: b.consumer, Project: project, Provider: b.provider, Namespace: namespace, Requests: b.allocator, Now: func() time.Time { return b.now }}
+	return projector.ReconcileEvent(context.Background(), ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: b.owner.Namespace, Name: b.owner.Name, UID: b.owner.UID})
 }
 
 func (b *bench) machine() *fleetv1.Machine {
@@ -198,20 +247,21 @@ func (b *bench) custody(change func(*ops.DeviceCustody)) {
 // the setting each PowerReapplied restores.
 func (b *bench) events() []string {
 	b.t.Helper()
-	var list corev1.EventList
-	if err := b.consumer.List(context.Background(), &list); err != nil {
-		b.t.Fatal(err)
-	}
 	var out []string
-	for _, event := range list.Items {
-		if event.InvolvedObject.UID != b.owner.UID || event.InvolvedObject.Kind != "Machine" {
-			b.t.Fatalf("an Event names %+v", event.InvolvedObject)
+	for _, copies := range b.milo.stored {
+		for _, event := range copies {
+			if event.InvolvedObject.UID != b.owner.UID || event.InvolvedObject.Kind != "Machine" {
+				b.t.Fatalf("an Event names %+v", event.InvolvedObject)
+			}
+			if event.UID == "" {
+				b.t.Fatalf("Event %s carries no UID", event.Name)
+			}
+			reason := event.Reason
+			if power := event.Annotations[AnnotationPower]; power != "" {
+				reason += ":" + power
+			}
+			out = append(out, reason)
 		}
-		reason := event.Reason
-		if power := event.Annotations[AnnotationPower]; power != "" {
-			reason += ":" + power
-		}
-		out = append(out, reason)
 	}
 	slices.Sort(out)
 	return out

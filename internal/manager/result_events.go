@@ -98,8 +98,13 @@ func (e ResultEvent) Name() string {
 
 // UID is a UUID made from the same digest, so a store that keeps a
 // client-set UID drops a retried copy.
-func (e ResultEvent) UID() types.UID {
-	sum := e.digest()
+func (e ResultEvent) UID() types.UID { return digestUID(e.digest()) }
+
+// digestUID is a version 5 style UUID made from the first 16 bytes of an
+// Event's name digest.
+func digestUID(digest []byte) types.UID {
+	sum := make([]byte, 16)
+	copy(sum, digest)
 	sum[6] = sum[6]&0x0f | 0x50
 	sum[8] = sum[8]&0x3f | 0x80
 	return types.UID(fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16]))
@@ -118,21 +123,13 @@ func (e ResultEvent) digest() []byte {
 func RecordResult(ctx context.Context, live client.Reader, writer client.Client, e ResultEvent) error {
 	ctx, cancel := context.WithTimeout(ctx, resultEventTimeout)
 	defer cancel()
-	key := client.ObjectKey{Namespace: e.Namespace, Name: e.Name()}
-	if live != nil {
-		if err := live.Get(ctx, key, &corev1.Event{}); err == nil {
-			return nil
-		} else if !apierrors.IsNotFound(err) {
-			return err
-		}
-	}
 	at := e.At
 	if at.IsZero() {
 		at = time.Now()
 	}
 	stamp := metav1.NewTime(at.UTC().Truncate(time.Second))
 	event := &corev1.Event{
-		ObjectMeta:          metav1.ObjectMeta{Namespace: e.Namespace, Name: key.Name, UID: e.UID(), Annotations: e.Annotations},
+		ObjectMeta:          metav1.ObjectMeta{Namespace: e.Namespace, Name: e.Name(), UID: e.UID(), Annotations: e.Annotations},
 		InvolvedObject:      corev1.ObjectReference{APIVersion: fleetv1.GroupVersion.String(), Kind: "Machine", Namespace: e.Namespace, Name: e.Machine, UID: e.MachineUID},
 		Related:             e.Installation,
 		Reason:              e.Reason,
@@ -144,6 +141,21 @@ func RecordResult(ctx context.Context, live client.Reader, writer client.Client,
 		FirstTimestamp:      stamp,
 		LastTimestamp:       stamp,
 		Count:               1,
+	}
+	return recordOnce(ctx, live, writer, event)
+}
+
+// recordOnce creates an Event that carries its own name and UID, unless live
+// finds the name. Milo's Events API does not refuse a second Event of one
+// name, so the read is what keeps a retry from recording a copy; a nil live
+// skips it, and a create that finds the name taken is done too.
+func recordOnce(ctx context.Context, live client.Reader, writer client.Client, event *corev1.Event) error {
+	if live != nil {
+		if err := live.Get(ctx, client.ObjectKeyFromObject(event), &corev1.Event{}); err == nil {
+			return nil
+		} else if !apierrors.IsNotFound(err) {
+			return err
+		}
 	}
 	if err := writer.Create(ctx, event); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err

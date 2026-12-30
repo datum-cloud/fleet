@@ -245,7 +245,8 @@ the Installation's `spec.creator`; the label from `status.resolvedImage.displayN
 `progress.steps` ([operation progress](../operation-progress/README.md#the-kept-step-record)), or for `DisksErased` from the Machine's
 `status.release.erase.step` ([erase progress](../machine-lifecycle/README.md#erase-progress-during-release)), at most five. `PowerReapplied`
 carries `metal.datumapis.com/power: On` or `Off`. Power Events keep the names
-the [power design](../machine-lifecycle/README.md#power-readings-and-settings) gives them.
+the [power design](../machine-lifecycle/README.md#power-readings-and-settings) gives them, and like the result Events
+each is read by name before it is created and carries a UID derived with its name.
 
 #### ActivityPolicy
 
