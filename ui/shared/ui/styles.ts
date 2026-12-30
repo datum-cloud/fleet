@@ -3,6 +3,9 @@
 // from the host theme's variables, so dark mode follows.
 
 export const FLEET_SHARED_CSS = `
+/* An OS status cut at its container's width: every box down to the text, the tooltip's wrapper included, may shrink to it. The touch tooltip inside that wrapper keeps its own width. */
+.fleet-os-cut, .fleet-os-cut :not([role="tooltip"], [role="tooltip"] *) { min-width: 0; max-width: 100%; }
+.fleet-os-cut { display: block; }
 /* Badges whose text reads at 4.5:1. datum-ui's light badges draw a pale colour on a tint of itself. */
 .fleet-chip { --tone: var(--muted-foreground); background: color-mix(in srgb, var(--tone) 12%, var(--background)); color: color-mix(in srgb, var(--tone) 60%, var(--foreground)); }
 .fleet-chip[data-tone="quiet"] { color: color-mix(in srgb, var(--tone) 80%, var(--foreground)); }

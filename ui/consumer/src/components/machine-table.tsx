@@ -155,7 +155,7 @@ function OsCell({ machine }: { machine: MachineRow }) {
   const tip = image && <TipContent title={image.title} time={image.name} />;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 whitespace-nowrap">
-      <span className={os.tone === 'settled' ? 'min-w-0 max-w-48' : undefined} data-testid="fleet-plugin-os-cell">
+      <span className={os.tone === 'settled' ? 'min-w-0 max-w-44' : undefined} data-testid="fleet-plugin-os-cell">
         <OsStatus os={os} tip={tip} truncate />
       </span>
       {failure && (

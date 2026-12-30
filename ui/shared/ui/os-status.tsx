@@ -44,14 +44,15 @@ export function OsStatus({ os, withImage = true, tip, prominent = false, truncat
 }) {
   const text = osStatusText(os, withImage);
   if (os.tone === 'settled') {
-    const cut = truncate ? ' block min-w-0 max-w-full truncate' : '';
-    return (
-      <Tip tip={tip} className={truncate ? 'block min-w-0 max-w-full' : undefined}>
-        <span className={`${prominent ? 'text-base font-semibold' : 'text-muted-foreground text-sm'}${cut}`} data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
+    const status = (
+      <Tip tip={tip} className={truncate ? 'block' : undefined}>
+        <span className={`${prominent ? 'text-base font-semibold' : 'text-muted-foreground text-sm'}${truncate ? ' block truncate' : ''}`} data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
           {text}
         </span>
       </Tip>
     );
+    // The tooltip adds a wrapper of its own, so the cut is set on every box down to the text (FLEET_SHARED_CSS).
+    return truncate ? <span className="fleet-os-cut">{status}</span> : status;
   }
   const mark =
     os.tone === 'attention' ? (

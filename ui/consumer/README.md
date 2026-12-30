@@ -12,7 +12,7 @@ list; the layout follows network-services-operator's NLB pages.
   (the first interface address, the rest behind "+N") appears only when some
   Machine has an address. The status is the one the Machine's page shows,
   without the power, which has its own column. A settled operating system is cut
-  at 12rem with an ellipsis, and its tooltip names the image. Search matches the
+  at 11rem with an ellipsis, and its tooltip names the image. Search matches the
   statuses shown and the addresses. **Status**, **Location** and **Class**
   filters (datum-ui `DataTable.SelectFilter`) offer the values the rows show.
   The table is as wide as its columns and scrolls when the page is narrower. The
