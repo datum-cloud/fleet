@@ -1775,6 +1775,59 @@ status that has one.
 
 [results]: ../enhancements/device-operations/README.md#operation-results
 
+### What is on the boot disk
+
+**Implemented and verified** by unit tests and by tests against a real API
+server. No staff page reads it yet.
+
+Staff need to know what is on a server's boot disk whether or not a customer
+holds it. Only a Machine recorded it before, so a free server, one held for
+staff work, and one after a staff install showed nothing.
+
+- **One owner.** The coordinator records it, as `operatingSystem` on custody.
+  It already decides how every operation that can write the disk ended
+  (installs, wipes, disk wipes and recovery wipes), one at a time and in
+  fence order. It changes the record in the same write that records that
+  end, so the record and the end are never apart, a retry or a restart
+  changes nothing, and two coordinators cannot record two answers. The server
+  summary copies it to `status.operatingSystem`; it decides nothing itself.
+  It is not on the Device, whose status BMC discovery writes.
+- **Shape.** Like a Machine's: a `state`; for `Installed` the `image` name,
+  with its label and build date when the install recorded them, and
+  `installedAt`; the `operation` whose end set it, by kind, name and fence;
+  a `reason` only for `Unknown`; and `since`.
+- **Starts unknown.** Nothing is backfilled from history, so custody from
+  before the record, or created again after it was lost, records nothing, and
+  the summary reads `Unknown` with `NotRecorded`. A new server reads the same
+  until a wipe proves it blank: Fleet cannot see what the factory or an
+  earlier owner left on it.
+
+| What ended | The record becomes |
+| --- | --- |
+| An install that succeeded and wrote the disk | `Installed`, with its image |
+| An install that may have written the disk and did not succeed, or passed its deadline | `Unknown`, `InstallNotCompleted` |
+| A wipe that succeeded with evidence for each drive by serial number | `NotInstalled` |
+| A wipe that succeeded naming its drives only by name | `Unknown`, `WipeNotProven` |
+| A wipe that may have changed the disk and did not succeed | `Unknown`, `WipeNotCompleted` |
+| A disk wipe, even one that succeeded | `Unknown`, `DisksWiped`: it never touches the install target, so it proves nothing about the boot disk, but it changes the server's other disks |
+| Anything whose outcome says nothing was sent or the disk is unchanged | No change |
+| A power operation, a burn-in, a session or a BMC reset | No change |
+| An adoption's claim | `ExistingSystem`, as on the Machine |
+| One of the server's drives read in another server | `Unknown`, `DriveMoved` |
+| Custody following a Device recorded again under the same name | `Unknown`, `DeviceRecreated` |
+
+- **While an operation runs** the record keeps its last value. Custody, and
+  the summary's `operation`, already name the running install or wipe, so
+  nothing else marks it. A separate `Installing` state would need a second
+  write at admission and a way back on every end, withdrawal and deadline,
+  for no information custody lacks.
+- **What it does not follow.** A running system changes its own disk, and a
+  customer with a login can install another system. The record says what
+  Fleet's operations last proved, as the Machine's does.
+- **Rollout.** Apply the custody and summary definitions before the manager.
+  An older manager drops the record at its next write of custody, and an
+  older definition prunes it; both leave it unrecorded, never wrong.
+
 ### Missing custody
 
 Missing custody is created with holder `None` and fence zero, and it is usable
@@ -2594,7 +2647,12 @@ four seams. It needs no change to the coordinator. The test-only kinds in
      in time, as a session does;
    - `BMCOnly`, if the kind acts on the BMC and leaves the server's disks and
      power alone, as a BMC reset does. See [BMC resets](#bmc-resets) for what
-     that changes at admission and in custody.
+     that changes at admission and in custody;
+   - `Disk`, exactly when its outcome records a disk effect: what the kind
+     does to the boot disk (`DiskInstalls`, `DiskErases` or
+     `DiskClearsOthers`), which decides the [boot disk
+     record](#what-is-on-the-boot-disk). Registration refuses a kind that
+     records a disk effect without one.
 
    Embed `OperationEnvelope` inline in the spec, and use `OperationStatus` as
    the status. Add the CRD with the same envelope, the immutable-spec rule and

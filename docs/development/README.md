@@ -68,7 +68,10 @@ the coordinator records how each install, wipe, disk wipe, burn-in and BMC
 reset ended, and every kind's final power reading, on custody and on the
 operation's status. The Installation maps an install's outcome to its own, and
 the Machine's OS status reads them; see
-[how an Installation ends](#how-an-installation-ends).
+[how an Installation ends](#how-an-installation-ends). From the same outcomes
+the coordinator records [what is on each server's boot
+disk](device-custody.md#what-is-on-the-boot-disk), held or free, and the server
+summary publishes it.
 
 The [server status summary](server-status.md) is **implemented and verified
 against envtest**: a read-only `ServerStatus` per physical server, written by

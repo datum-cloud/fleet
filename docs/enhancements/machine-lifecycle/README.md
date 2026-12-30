@@ -1571,6 +1571,7 @@ carries these fields forward unchanged, as it does `power` today.
 | Field | Only writer |
 | --- | --- |
 | Machine `status.operatingSystem` | The OS projector |
+| Device custody `spec.operatingSystem`, the boot disk for staff | The custody coordinator; see [what is on the boot disk](../../development/device-custody.md#what-is-on-the-boot-disk) |
 | Machine `status.currentInstallationRef` | The Installation controller, unchanged |
 | Machine `status.power`, `PowerRequestFulfilled` | The power projector, guarded by the Machine power webhook |
 | Machine `status.storage`, `status.release.erase` | The Machine status reconciler |
