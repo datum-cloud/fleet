@@ -980,7 +980,7 @@ export const SERVER_PAGE = {
     firmware: { title: 'Firmware', bmc: 'BMC', drives: 'Drives', notRecorded: (labels: string) => `Not recorded: ${labels}` },
     components: { title: 'Components and cabling' },
     discovery: { title: 'BMC and discovery' },
-    history: { title: 'History' },
+    history: { title: 'History', allOperations: 'All operations' },
     records: { title: 'Records' },
     lifecycle: {
       title: 'Lifecycle',
@@ -989,17 +989,17 @@ export const SERVER_PAGE = {
       since: (age: string) => `for ${age}`,
       record: 'Record',
     },
-    operations: {
-      title: 'Recent operations',
-      all: 'All operations',
-      operation: 'Operation',
-      result: 'Result',
-      started: 'Started',
-      finished: 'Finished',
-      detail: 'Detail',
-      running: 'Running',
-      none: 'No operations recorded for this server.',
-      unreadable: (kinds: string) => `Not readable: ${kinds}`,
+    /** The Lifecycle card's OS row, under Sale record. It reads the customer Machine's status.operatingSystem only. */
+    os: {
+      label: 'OS',
+      /** "Debian 12 · 15 Dec build · installed" before the relative time. */
+      installed: 'installed',
+      notYet: 'Not installed yet',
+      unknown: 'Unknown',
+      notRecorded: "The server's OS is not recorded yet.",
+      unreadable: "The server's OS could not be read.",
+      /** After an outcome that may have changed the disk. */
+      mayHaveChanged: (result?: string) => `${result ? `${result}. ` : ''}The disk may have changed.`,
     },
   },
   records: {
@@ -1628,7 +1628,7 @@ export const QUALIFY_WORDS = {
     notSent: 'Nothing was sent. Try again.',
     sessionChanged: 'The session changed. Nothing was sent.',
     changed: 'Something changed since the check. Nothing was sent; look again.',
-    unknown: 'Fleet’s answer never came, so the qualification may have been requested. Look in Recent operations before you do anything else. Reload the page to ask again.',
+    unknown: 'Fleet’s answer never came, so the qualification may have been requested. Look in All operations before you do anything else. Reload the page to ask again.',
   },
 } as const;
 
@@ -1851,6 +1851,12 @@ export const OPERATIONS_WORDS = {
     Verifying: 'Verifying',
     CheckingEvidence: 'Checking evidence',
     Undoing: 'Undoing',
+    Inspecting: 'Inspecting',
+    BurningIn: 'Burning in',
+    WritingImage: 'Writing image',
+    WritingBootData: 'Writing boot data',
+    RestartingToDisk: 'Restarting to disk',
+    AwaitingFirstBoot: 'Awaiting first boot',
   } as Record<string, string>,
   /** Since the server's last report: "report 2 min ago". */
   reported: (age: string) => `report ${age} ago`,
@@ -1865,14 +1871,17 @@ export const OPERATIONS_WORDS = {
     overdueHint: (deadline: string) => `Past the deadline Fleet set when it admitted the operation (${deadline}). Fleet fails it shortly after; check the site.`,
   },
   columns: { server: 'Server', operation: 'Operation', started: 'Started (UTC)', deadline: 'Deadline (UTC)', request: 'Request', outcome: 'Outcome' },
-  filters: { kind: 'Kind', facility: 'Facility', request: 'Request', all: 'All' },
+  filters: { kind: 'Kind', facility: 'Facility', request: 'Request', server: 'Server', clear: 'Show all servers', all: 'All' },
   none: 'No operations running or ended in the last 24 hours.',
+  noneForServer: 'No operations recorded for this server.',
   noneMatch: 'No operations match these filters.',
   unreadable: (kinds: string) => `These could not be read, so they are not listed: ${kinds}.`,
   blank: '—',
   unknown: 'Not known: custody could not be read',
   running: (count: number) => `${count.toLocaleString('en-US')} running`,
   ended: (count: number) => `${count.toLocaleString('en-US')} ended in the last 24 h`,
+  /** One server's: every ended operation, however old. */
+  endedAll: (count: number) => `${count.toLocaleString('en-US')} ended`,
   bulk: {
     title: 'Bulk requests',
     line: (action: string, done: number, total: number, running: boolean) => `${action} · ${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} sent${running ? '' : ' · finished'}`,
@@ -1880,6 +1889,54 @@ export const OPERATIONS_WORDS = {
     filter: 'Show its operations',
     hint: 'A bulk request runs in this tab and is one group here; its power operations carry its request ID.',
   },
+} as const;
+
+/**
+ * The Server page's operation banner: one row under the header's facts line
+ * while an install, wipe, BMC reset or qualification runs, or after one ended
+ * in a way that needs action. Leads are noun-first ("Install stalled"); only a
+ * running step leads with a verb ("Installing Debian 12"). The Next text is
+ * the API's own sentence (progress.stalledMessage, progress.overdueMessage,
+ * outcome.nextMessage), never written here. Staff only.
+ */
+export const OPERATION_BANNER_WORDS = {
+  kinds: {
+    DeviceInstallation: { noun: 'Install', running: 'Installing', rerun: 'Reinstalling' },
+    DeviceWipe: { noun: 'Wipe', running: 'Wiping', rerun: 'Wiping' },
+    DeviceBMCReset: { noun: 'BMC reset', running: 'Resetting the BMC', rerun: 'Resetting the BMC' },
+    DeviceCommissioning: { noun: 'Qualification', running: 'Qualifying', rerun: 'Qualifying' },
+  },
+  waiting: (noun: string) => `${noun} waiting to start`,
+  starting: (noun: string) => `${noun} starting`,
+  resuming: (noun: string) => `${noun} resuming`,
+  stopping: (noun: string) => `${noun} stopping`,
+  stalled: (noun: string) => `${noun} stalled`,
+  overdue: (noun: string) => `${noun} overdue`,
+  /** An ended lead: "Install failed". */
+  ended: { Failed: 'failed', Refused: 'refused', Unknown: 'result unknown', Interrupted: 'interrupted', Stopped: 'stopped' } as Record<string, string>,
+  /** After an ended lead, muted: "at Writing image". */
+  at: (step: string) => `at ${step}`,
+  soFar: (duration: string) => `${duration} so far`,
+  noReport: (duration: string) => `No report for ${duration}`,
+  /** Before an absolute time. */
+  mustFinishBy: 'Must finish by',
+  wasDue: 'Was due',
+  /** An ended operation's disk effect. */
+  disk: { NothingSent: 'Nothing sent', Unchanged: 'Disk unchanged', MayHaveChanged: 'Disk may have changed', Written: 'Disk written' } as Record<string, string>,
+  /** status.waiting.reason, as staff read it. */
+  waitingFor: {
+    PredecessorInstalling: 'Waiting for the install before it',
+    ServerBusy: 'Waiting for earlier work',
+    ServerCheck: 'Checking the server',
+    SiteUnavailable: 'Site not ready',
+    AddressUnavailable: 'Waiting for an address',
+    WaitingForSite: 'Waiting for the site',
+    Delayed: 'Delayed',
+  } as Record<string, string>,
+  next: 'Next:',
+  open: 'Open detail',
+  unreadable: 'Operations could not be read',
+  unreadableTip: "This server's operations could not be listed, so one may be running. Reload to try again.",
 } as const;
 
 /** Server page › History (proposal slice P5): changes, operations and notes in one timeline, newest first. */

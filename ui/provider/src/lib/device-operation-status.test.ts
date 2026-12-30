@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readDeviceOperationOutcome, readDeviceOperationSteps } from '../../../shared/machine-status';
 import type { DeviceCustody } from '../../../shared/fleet-api';
 import { fixtureDeviceOperations, type DeviceOperationFixture } from './operation-fixtures';
-import { OPERATION_KINDS, custodyOperation, deviceOperationStatus, fetchOperations, operationRecord, operationView } from './operations';
+import { DEVICE_OPERATION_KINDS, OPERATION_KINDS, custodyOperation, deviceOperationStatus, fetchDeviceOperations, fetchOperations, operationRecord, operationView } from './operations';
 
 const NOW = Date.parse('2026-12-10T12:00:00Z');
 const fixtures = fixtureDeviceOperations(NOW);
@@ -125,5 +125,21 @@ describe('DeviceBMCReset', () => {
     const read = await fetchOperations();
     expect(read.unreadable).toEqual(['DeviceBMCReset']);
     expect(read.records.map((r) => r.name)).toEqual(['node7-wipe-run1']);
+  });
+});
+
+describe('fetchDeviceOperations: one Device incarnation\'s operations', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('lists each of the four banner kinds by the device-uid label, and no other kind', async () => {
+    const fetch = vi.fn(async (url: string) => Response.json({ data: { items: url.includes('/devicewipes?') ? [fixtures.running.raw] : [] } }));
+    vi.stubGlobal('fetch', fetch);
+    const read = await fetchDeviceOperations({ name: 'node7', uid: 'uid-node7' });
+    expect(DEVICE_OPERATION_KINDS).toEqual(['DeviceInstallation', 'DeviceWipe', 'DeviceBMCReset', 'DeviceCommissioning']);
+    const urls = fetch.mock.calls.map(([url]) => String(url));
+    const plural = urls.map((url) => /\/namespaces\/[^/]+\/([a-z]+)\?/.exec(url)?.[1]);
+    expect(plural.sort()).toEqual(['devicebmcresets', 'devicecommissionings', 'deviceinstallations', 'devicewipes']);
+    for (const url of urls) expect(url).toContain('labelSelector=fleet.datumapis.com%2Fdevice-uid%3Duid-node7');
+    expect(read).toEqual({ records: [expect.objectContaining({ name: 'node7-wipe-run1' })], unreadable: [] });
   });
 });

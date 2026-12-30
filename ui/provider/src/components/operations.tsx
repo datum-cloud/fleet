@@ -53,11 +53,13 @@ interface Row { record: OperationRecord; server?: OperationServer }
 /** A typed cell: the column's renderer for one row. */
 const cell = (render: (row: Row) => ReactNode) => ({ row }: { row: { original: Row } }) => render(row.original);
 
-const FILTERS = { kind: 'op_kind', facility: 'op_facility', request: 'op_request' } as const;
+const FILTERS = { kind: 'op_kind', facility: 'op_facility', request: 'op_request', server: 'op_server' } as const;
 
 /**
  * Servers › Operations: every running operation and every one that ended in
  * the last day, newest first, filtered by kind, facility and request ID. A
+ * server filter (the Server page's All operations and its banner's Open
+ * detail) lists every operation of that one Device, however old. A
  * bulk batch running in this tab is one group above them (D15 A); its power
  * operations carry its request ID, so the request filter shows them.
  */
@@ -68,9 +70,10 @@ export function OperationsTab({ read, serverOf, allServersHref }: { read: Operat
   const kind = params.get(FILTERS.kind) ?? '';
   const facility = params.get(FILTERS.facility) ?? '';
   const request = params.get(FILTERS.request) ?? '';
+  const server = params.get(FILTERS.server) ?? '';
   const setFilter = useCallback((key: keyof typeof FILTERS, value: string) => setParams((previous) => { const next = new URLSearchParams(previous); if (value) next.set(FILTERS[key], value); else next.delete(FILTERS[key]); return next; }, { replace: true }), [setParams]);
 
-  const rows = useMemo<Row[]>(() => (read ? recentOperations(read.records, now) : []).map((record) => ({ record, server: serverOf(record.device) })), [read, now, serverOf]);
+  const rows = useMemo<Row[]>(() => (!read ? [] : server ? recentOperations(read.records.filter((record) => record.device === server), now, Infinity) : recentOperations(read.records, now)).map((record) => ({ record, server: serverOf(record.device) })), [read, now, serverOf, server]);
   const shown = rows.filter((row) => (!kind || row.record.kind === kind) && (!facility || row.server?.facility?.key === facility) && (!request || row.record.requestId === request));
   const facilities = [...new Map(rows.flatMap((row) => row.server?.facility ? [[row.server.facility.key, row.server.facility.label] as const] : [])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const requests = [...new Set([...rows.flatMap((row) => row.record.requestId ? [row.record.requestId] : []), ...(bulk.batch ? [bulk.batch.requestId] : [])])].sort();
@@ -112,12 +115,15 @@ export function OperationsTab({ read, serverOf, allServersHref }: { read: Operat
         <Label className="flex flex-col items-stretch gap-1">{W.filters.request}
           <FieldSelect value={request || 'all'} onValueChange={(value) => setFilter('request', value === 'all' ? '' : value)} options={[{ value: 'all', label: W.filters.all }, ...requests.map((id) => ({ value: id, label: id }))]} />
         </Label>
-        <Text size="sm" textColor="muted" className="ml-auto" data-testid="fleet-plugin-operations-counts">{W.running(running)} · {W.ended(rows.length - running)}</Text>
+        {server && <span className="flex flex-col gap-1 text-sm font-medium" data-testid="fleet-plugin-operations-server">{W.filters.server}
+          <span className="inline-flex h-9 items-center gap-2 font-normal">{serverOf(server)?.label ?? server}<Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={() => setFilter('server', '')}>{W.filters.clear}</Button></span>
+        </span>}
+        <Text size="sm" textColor="muted" className="ml-auto" data-testid="fleet-plugin-operations-counts">{W.running(running)} · {server ? W.endedAll(rows.length - running) : W.ended(rows.length - running)}</Text>
       </div>
       <Panel flush title={W.tab} count={<Text size="xs" textColor="muted">{shown.length.toLocaleString('en-US')}</Text>} testId="fleet-plugin-operations-table">
         <DataTable.Client data={shown} columns={columns} getRowId={(row) => `${row.record.kind}/${row.record.name}`} pageSize={50} className="space-y-2">
           <ScrollFrame className="fleet-table overflow-hidden">
-            <DataTable.Content emptyMessage={<Text textColor="muted">{rows.length ? W.noneMatch : W.none}</Text>} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
+            <DataTable.Content emptyMessage={<Text textColor="muted">{rows.length ? W.noneMatch : server ? W.noneForServer : W.none}</Text>} density="compact" headerCellClassName="h-8 px-2" cellClassName="px-2 py-1" />
           </ScrollFrame>
           {shown.length > 50 && <DataTable.Pagination />}
         </DataTable.Client>

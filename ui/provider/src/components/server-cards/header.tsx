@@ -10,19 +10,20 @@ import { deviceModelLabel } from '../../lib/hardware-catalog';
 import { PowerReading, usePowerReading } from '../device-power';
 import { healthTone, Pill, stageTone } from '../fleet-ui';
 import type { DetailHelpers } from '../inventory-record-detail';
+import { OperationBanner } from './operation-banner';
 import { HEALTH_KEY, usePlace, useStage, W, type CardScope } from './shared';
 
-/** The header: back link, name with stage and health, then model · location · power, and the Power action. */
+/** The header: back link, name with stage and health, then model · location · power, the Power action, and the operation banner. */
 export function ServerHeader({ device, helpers, title, back, backLabel, actions, headingRef }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions: ReactNode; headingRef?: React.Ref<HTMLDivElement> }) {
   const { stage, label, health } = useStage(device);
   const power = usePowerReading(device);
   return <RecordHeader device={device} helpers={helpers} title={title} back={back} backLabel={backLabel} actions={actions} headingRef={headingRef} scope="server"
     badges={<>{stage && label && <Pill tone={stageTone(stage)}>{label}</Pill>}<Pill tone={healthTone(health)}>{HEALTH_WORDS[HEALTH_KEY[health]].staff}</Pill></>}
-    power={power && <PowerReading reading={power} />} />;
+    power={power && <PowerReading reading={power} />} banner={<OperationBanner device={device} />} />;
 }
 
-/** The header every Device page shares: back link, name and badges, then model · location · power, and its actions at the right. */
-export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: ReactNode; scope: CardScope }) {
+/** The header every Device page shares: back link, name and badges, then model · location · power, its actions at the right, and the `banner` under them. */
+export function RecordHeader({ device, helpers, title, back, backLabel, actions, headingRef, badges, power, scope, banner }: { device: RawDevice; helpers: DetailHelpers; title: string; back: string; backLabel: string; actions?: ReactNode; headingRef?: React.Ref<HTMLDivElement>; badges: ReactNode; power?: ReactNode; scope: CardScope; banner?: ReactNode }) {
   const { placement, facility, units } = usePlace(device, helpers);
   const named = (kind: 'Facility' | 'Rack', name?: string) => { const record = name ? helpers.find(kind, device.metadata.namespace, name)?.record : undefined; return record ? displayLabel(record as PhysicalRecord) : name; };
   const where = [named('Facility', facility), named('Rack', placement?.rackRef?.name), units].filter(Boolean).join(' › ');
@@ -42,5 +43,6 @@ export function RecordHeader({ device, helpers, title, back, backLabel, actions,
       </div>
       {actions && <div className="fleet-site-header-actions ml-auto flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
+    {banner}
   </div>;
 }

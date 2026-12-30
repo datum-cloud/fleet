@@ -8,7 +8,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HEALTH_WORDS, SERVER_PAGE, STAGES } from '../../../shared/wording';
+import { HEALTH_WORDS, OPERATION_BANNER_WORDS, SERVER_PAGE, STAGES } from '../../../shared/wording';
 import { PhysicalInventory } from './physical-inventory';
 import { serverDetail } from './server-page';
 import type { DetailView } from './inventory-record-detail';
@@ -19,8 +19,11 @@ import { fixtureInventory } from '../lib/inventory-fixtures';
 import { SERVER_STATUS_QUERY_KEY, SUMMARY_MAX_AGE_MS, type RawServerStatus } from '../lib/server-status';
 import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import { toMachineCapacity, toMachineOffering } from '../types';
-import { OPERATIONS_QUERY_KEY, type OperationRecord } from '../lib/operations';
-import { FIXTURE_QUALIFICATION, fixtureOperations } from '../lib/operation-fixtures';
+import { deviceOperationsKey, OPERATIONS_QUERY_KEY, operationRecord, type OperationKind, type OperationRecord } from '../lib/operations';
+import { POWER_QUERY_KEY } from '../lib/device-power';
+import { fixtureDeviceOperations } from '../lib/operation-fixtures';
+import { heldMachineKey } from '../lib/server-os';
+import type { Machine } from '../../../shared/fleet-api';
 
 const BASE = '/plugins/metal/inventory';
 const HEALTHY = 'example-srv-a02-03';
@@ -31,7 +34,7 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory() }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory> } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory(), machine, active, unreadable = [] }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory>; machine?: Machine; active?: OperationRecord; unreadable?: OperationKind[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], allocations);
@@ -39,6 +42,14 @@ function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), saleP
   client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
   client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
   if (operations) client.setQueryData(OPERATIONS_QUERY_KEY, { records: operations, unreadable: [] });
+  // The banner's reads: this Device's operations by its incarnation, and its custody, naming `active` when one runs.
+  const device = [...inventory.slots.flatMap(slot => slot.devices), ...inventory.unboundDevices].find(item => item.metadata.name === name);
+  if (device) {
+    client.setQueryData(deviceOperationsKey(device), { records: (operations ?? []).filter(record => record.device === name), unreadable });
+    client.setQueryData([...POWER_QUERY_KEY, 'custody', name, device.metadata.uid], active ? { metadata: { name }, spec: { deviceRef: { name }, holder: { type: 'Service' }, fence: 4, activeOperation: { kind: active.kind, name: active.name, fence: 4, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline, creator: { username: 'staff@example.com' } } } } : null);
+  }
+  // The customer Machine that holds the server, as its project serves it.
+  if (machine) client.setQueryData(heldMachineKey({ project: 'example-project-alpha', namespace: machine.metadata.namespace, name: machine.metadata.name }), machine);
   // The host labels a project "Organization / Project".
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-alpha'], 'Example Org / Alpha');
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-bravo'], 'Example Org / Bravo');
@@ -135,39 +146,59 @@ describe('Server page: header and cards', () => {
     expect(card('hardware').queryByText(C.hardware.cpu, { selector: 'dt' })).toBeNull();
   });
 
-  it('lists the newest operations on this server, with the action of a power operation', () => {
-    show(FIXTURE_QUALIFICATION.device, { operations: fixtureOperations(Date.now()) });
-    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
-    expect(rows.length).toBe(2);
-    expect(rows.some(row => /Power cycle/i.test(row) && row.includes('Succeeded'))).toBe(true);
-    expect(card('operations').getByRole('link', { name: C.operations.all })).toHaveAttribute('href', '/plugins/metal/operations');
+  it('shows a stalled install as one banner under the header, with the API\'s Next as written', () => {
+    const ops = fixtureDeviceOperations(Date.now());
+    const stalled = { ...operationRecord(ops.stalled.kind, ops.stalled.raw), device: HEALTHY };
+    const failed = { ...operationRecord(ops.failed.kind, ops.failed.raw), device: HEALTHY };
+    show(HEALTHY, { operations: [failed, stalled], active: stalled });
+    const header = within(screen.getByTestId('fleet-plugin-server-header'));
+    const banner = header.getByTestId('fleet-plugin-operation-banner');
+    expect(banner).toHaveAttribute('data-state', 'stalled');
+    expect(banner).toHaveTextContent(/^Install stalled · Installer running · No report for \d+m \d+s/);
+    expect(within(banner).getByTestId('fleet-plugin-operation-banner-next').textContent).toBe(ops.stalled.raw.status!.progress!.stalledMessage);
+    expect(within(banner).getByRole('link', { name: OPERATION_BANNER_WORDS.open })).toHaveAttribute('href', `/plugins/metal/operations?op_server=${HEALTHY}`);
+    // One banner, and it is the header's only status: nothing else says what runs.
+    expect(screen.getAllByTestId('fleet-plugin-operation-banner')).toHaveLength(1);
+    expect(header.getAllByRole('status')).toEqual([banner]);
+    expect(screen.queryByTestId('fleet-plugin-server-operations')).toBeNull();
   });
 
-  it('shows a qualification as Passed, Failed with why, or Refused, and another kind as Refused only if it never ran', () => {
-    const at = { createdAt: '2026-12-10T10:00:00Z', admittedAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z' };
-    show(HEALTHY, { operations: [
-      { kind: 'DeviceCommissioning', name: 'passed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Passed' } },
-      { kind: 'DeviceCommissioning', name: 'failed', device: HEALTHY, phase: 'Succeeded', ...at, qualification: { result: 'Failed', failedPhase: 'Inspect', mismatches: ['memory 384Gi'] } },
-      { kind: 'DeviceCommissioning', name: 'refused', device: HEALTHY, phase: 'Failed', createdAt: at.createdAt, message: 'no current plan' },
-      { kind: 'DeviceCommissioning', name: 'running', device: HEALTHY, phase: 'Dispatched', createdAt: at.createdAt },
-      { kind: 'DeviceWipe', name: 'wipe', device: HEALTHY, phase: 'Succeeded', ...at },
-    ] });
-    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
-    for (const pattern of [/^QualificationPassed/, /^QualificationFailed.*Failed the hardware inspection: memory 384Gi$/, /^QualificationRefused.*no current plan$/, /^QualifyingDispatched/, /^WipeSucceeded/]) expect(rows.filter(row => pattern.test(row))).toHaveLength(1);
+  it('shows no banner once the newest operation succeeded or was cancelled, and none with no operation', () => {
+    const ops = fixtureDeviceOperations(Date.now());
+    for (const key of ['succeeded', 'cancelled'] as const) {
+      const { unmount } = show(HEALTHY, { operations: [{ ...operationRecord(ops[key].kind, ops[key].raw), device: HEALTHY }] });
+      expect(screen.queryByTestId('fleet-plugin-operation-banner')).toBeNull();
+      unmount();
+    }
+    show(HEALTHY, { operations: [] });
+    expect(screen.queryByTestId('fleet-plugin-operation-banner')).toBeNull();
   });
 
-  it('shows an install, wipe or power operation that was never admitted as Refused, and one that ran as Failed', () => {
-    const at = { createdAt: '2026-12-10T10:00:00Z', finishedAt: '2026-12-10T10:30:00Z', phase: 'Failed' as const, device: HEALTHY };
-    show(HEALTHY, { operations: [
-      { kind: 'DeviceInstallation', name: 'install', ...at, message: 'the server is held' },
-      { kind: 'DeviceWipe', name: 'wipe', ...at },
-      { kind: 'DevicePowerOperation', name: 'power', ...at, reason: 'NotPoweredOn' },
-      { kind: 'DeviceWipe', name: 'ran', ...at, admittedAt: at.createdAt },
-    ] });
-    const rows = within(card('operations').getByRole('table', { name: C.operations.title })).getAllByRole('row').slice(1).map(row => row.textContent ?? '');
-    expect(rows.filter(row => row.includes('Refused'))).toHaveLength(3);
-    expect(rows.filter(row => row.includes('Failed'))).toHaveLength(1);
-    expect(rows.some(row => row.includes('Refused') && row.endsWith('the server is held'))).toBe(true);
+  it('does not read a listed run as running when custody names none', () => {
+    const ops = fixtureDeviceOperations(Date.now());
+    show(HEALTHY, { operations: [{ ...operationRecord(ops.stalled.kind, ops.stalled.raw), device: HEALTHY }] });
+    expect(screen.queryByTestId('fleet-plugin-operation-banner')).toBeNull();
+  });
+
+  it('says the operations could not be read, rather than nothing', () => {
+    show(HEALTHY, { operations: [], unreadable: ['DeviceWipe'] });
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveAttribute('data-state', 'unreadable');
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveTextContent(OPERATION_BANNER_WORDS.unreadable);
+  });
+
+  it('ends the History card with All operations, filtered to this server', () => {
+    show(HEALTHY);
+    fireEvent.click(screen.getByRole('button', { name: C.history.title }));
+    expect(within(screen.getByTestId('fleet-plugin-server-history-card')).getByRole('link', { name: C.history.allOperations })).toHaveAttribute('href', `/plugins/metal/operations?op_server=${HEALTHY}`);
+  });
+
+  it('reads the OS from the customer Machine, and Unknown without one', () => {
+    const machine = { metadata: { name: 'web-01', namespace: 'default' }, spec: {}, status: { operatingSystem: { state: 'Installed', current: { installationRef: { name: 'web-01-install' }, image: { name: 'debian-12-20261215', displayName: 'Debian 12', buildDate: '2026-12-15' }, installedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() } } } };
+    const { unmount } = show(IN_USE, { machine: machine as unknown as Machine });
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Debian 12 · 15 Dec build · installed 3 hours ago$/);
+    unmount();
+    show(HEALTHY);
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Unknown$/);
   });
 
   it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {

@@ -71,11 +71,12 @@ describe('Device page: cards by function', () => {
     expect(screen.getByTestId('fleet-plugin-device-records')).toHaveTextContent(FIXTURE_NAMES.leaf);
   });
 
-  it("shows a switch's recent operations only when there are some", () => {
+  it("lists a switch's operations on the Operations page, from the History card, not a card of their own", () => {
     const [operation] = fixtureOperations();
     show(FIXTURE_NAMES.leaf, [{ ...operation, device: FIXTURE_NAMES.leaf }]);
-    expect(cards()).toContain(C.operations.title);
-    expect(within(screen.getByTestId('fleet-plugin-device-operations')).getAllByRole('row')).toHaveLength(2);
+    expect(screen.queryByTestId('fleet-plugin-device-operations')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: C.history.title }));
+    expect(within(screen.getByTestId('fleet-plugin-device-history-card')).getByRole('link', { name: C.history.allOperations })).toHaveAttribute('href', expect.stringContaining(`/operations?op_server=${FIXTURE_NAMES.leaf}`));
   });
 
   it("gives a PDU its outlets and what each one powers, inlets first", () => {
