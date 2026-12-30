@@ -11,6 +11,7 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import {
   HEALTH_WORDS,
+  MACHINE_PAGE_WORDS,
   MACHINE_STEP_WORDS,
   MACHINE_WORDS,
   INSTALL_RESULT_WORDS,
@@ -24,7 +25,8 @@ import {
   type MachineWordKey,
 } from '../../shared/wording';
 import { MACHINE_WORD_FIXTURES, fixtureMachine } from '../../shared/wording-fixtures';
-import { machineStatus, reasonText, toMachine } from '../../consumer/src/types';
+import { machineStatus, reasonText, toMachine, toMachineDetail } from '../../consumer/src/types';
+import { machineChip } from '../../consumer/src/machine-chip';
 import { MachineStatus } from '../../consumer/src/components/machine-status';
 import { MachineStateText } from './components/machine-table';
 import { MACHINE_REASON, machineState } from './lib/machine-state';
@@ -72,9 +74,13 @@ describe('the shared wording table', () => {
 describe.each(KEYS)('machine word %s', (key) => {
   const words = MACHINE_WORDS[key];
 
+  // A Machine that holds its server reads as on its own page instead (here,
+  // with no OS reported, Assigned); every other word is the customer word.
   it("shows on the customer's Machines page as the customer word", () => {
-    render(<MachineStatus machine={toMachine(fixtureMachine(key))} />);
-    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(words.customer);
+    const chip = machineChip(toMachineDetail(fixtureMachine(key)), [], true, true);
+    render(<MachineStatus chip={chip} />);
+    const bound = key === 'ready' || key === 'allocated';
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(bound ? MACHINE_PAGE_WORDS.assigned.Unknown : words.customer);
   });
 
   it('reads as the customer word on customer pages', () => {
