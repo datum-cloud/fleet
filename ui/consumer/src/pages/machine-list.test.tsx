@@ -351,6 +351,8 @@ describe('MachineList', () => {
     expect(settled).toHaveClass('truncate', 'block');
     expect(settled).toHaveTextContent(image.name);
     expect(settled.parentElement).toHaveAttribute('tabindex', '0');
+    // The tooltip's own wrapper sits between, so the cut covers every box below it.
+    expect(settled.closest('.fleet-os-cut')).not.toBeNull();
     expect(within(cell('working')).getByTestId('fleet-os-status')).not.toHaveClass('truncate');
   });
 
