@@ -21,7 +21,7 @@ export function MachinesEmptyState({
   const options = deployOptions(offerings);
 
   return (
-    <Card className="flex flex-col items-center gap-6 px-6 py-10 text-center sm:px-10" data-testid="fleet-plugin-machine-empty">
+    <Card className="flex flex-col items-center gap-6 px-6 py-10 text-center md:px-10" data-testid="fleet-plugin-machine-empty">
       <span className="bg-muted fleet-accent flex size-14 items-center justify-center rounded-xl">
         <Icon icon={ServerIcon} size={24} />
       </span>

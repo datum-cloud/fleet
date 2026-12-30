@@ -13,6 +13,8 @@ const FLEET_CSS = `
 .fleet-dot[data-tone="ok"] { background: var(--foreground); }
 .fleet-dot[data-tone="warning"] { background: var(--warning); }
 .fleet-dot[data-tone="danger"] { background: var(--destructive); }
+/* The OS column's cap in the Machines list; the host has no max-w-44 utility. */
+.fleet-os-cell { min-width: 0; max-width: 11rem; }
 .fleet-profile-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
 /* A tinted card for the one step the page asks for. */
 .fleet-next { background: color-mix(in srgb, var(--btn-primary) 10%, var(--card)); border-color: color-mix(in srgb, var(--btn-primary) 35%, var(--border)); }
