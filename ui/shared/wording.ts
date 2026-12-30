@@ -1843,7 +1843,7 @@ export const OPERATIONS_WORDS = {
     overdue: 'Needs action',
     overdueHint: (deadline: string) => `Past the deadline Fleet set when it admitted the operation (${deadline}). Fleet fails it shortly after; check the site.`,
   },
-  columns: { server: 'Server', operation: 'Operation', started: 'Started', deadline: 'Deadline', request: 'Request', outcome: 'Outcome' },
+  columns: { server: 'Server', operation: 'Operation', started: 'Started (UTC)', deadline: 'Deadline (UTC)', request: 'Request', outcome: 'Outcome' },
   filters: { kind: 'Kind', facility: 'Facility', request: 'Request', all: 'All' },
   none: 'No operations running or ended in the last 24 hours.',
   noneMatch: 'No operations match these filters.',

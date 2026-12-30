@@ -27,6 +27,7 @@ import { formatAge } from '../lib/telemetry';
 import { FieldSelect } from './field-select';
 import { InventoryDraftGuard, InventoryForm, InventoryFormSurface } from './inventory-form-surface';
 import { SmallTable } from './inventory-record-layout';
+import { StaffWhen } from './staff-when';
 import { ErrorState, RestrictedState } from './states';
 import { readFailure } from '../lib/device-capacity';
 
@@ -222,19 +223,13 @@ export function DevicePowerControl({ device, menu = false, label = 'Power' }: { 
 
 const HISTORY_LIMIT = 20;
 
-function Time({ value, now }: { value?: string; now: number }) {
-  const at = value ? Date.parse(value) : NaN;
-  if (!Number.isFinite(at)) return null;
-  return <time dateTime={value} title={value}>{formatAge((now - at) / 1000)}</time>;
-}
-
 function historyRow(operation: DevicePowerOperation, now: number) {
   const evidence = operation.status?.evidence;
   const change = powerChange(evidence);
   const note = evidenceNote(evidence);
   const reason = operation.spec.authority.serviceRequest?.reason;
   return [
-    <Time value={operation.metadata.creationTimestamp} now={now} />,
+    <StaffWhen at={operation.metadata.creationTimestamp} form="relative" now={now} />,
     ACTION_WORDS[operation.spec.action as PowerAction] ?? operation.spec.action,
     <PowerOutcomeBadge outcome={powerOutcome(operation)} />,
     change ? <span className="inventory-numeric" title={note}>{change}{note && <span className="inventory-visually-hidden">. {note}</span>}</span> : null,
