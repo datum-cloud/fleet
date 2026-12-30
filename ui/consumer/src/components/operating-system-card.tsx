@@ -193,7 +193,7 @@ function requestFor(machine: MachineDetail, installs: Install[] | undefined): Om
  * for a reinstall. A retry of the same image needs its own name, or the
  * command finds the failed request again.
  */
-export function actionCommand(action: Action, machine: MachineDetail, installs: Install[] | undefined, images: OsImage[] | undefined, project: string | undefined): { command: string; note?: string } {
+export function actionCommand(action: Action, machine: MachineDetail, installs: Install[] | undefined, images: OsImage[] | undefined, project: string | undefined): { command: string; verb: 'install' | 'reinstall'; note?: string } {
   const os = machine.os;
   const failed = namedInstall(machine, installs, os?.lastFailure?.installation);
   const current = namedInstall(machine, installs, os?.current?.installation);
@@ -206,8 +206,11 @@ export function actionCommand(action: Action, machine: MachineDetail, installs: 
   const keys = offered ? offered.takesKeys : from ? from.keys.length > 0 : true;
   const replaces = machine.currentInstallation;
   const again = !!failed && failed.image === image;
+  // With no current installation the command line takes a first install
+  // (predecessor None), even where an attempt may have written the disk.
+  const verb = replaces ? 'reinstall' : 'install';
   const command = installCommand({
-    verb: replaces ? 'reinstall' : 'install',
+    verb,
     machine: machine.name,
     image,
     keys,
@@ -215,7 +218,7 @@ export function actionCommand(action: Action, machine: MachineDetail, installs: 
     name: again ? retryName(failed.name, (installs ?? []).map((i) => i.name)) : undefined,
     project,
   });
-  return { command, note: image ? undefined : WORDS.imagesHint };
+  return { command, verb, note: image ? undefined : WORDS.imagesHint };
 }
 
 /** One action: a button once installs are offered in the portal, else its command with Copy. */
@@ -228,10 +231,12 @@ function ActionControl({ action, machine, installs, images, onInstall }: {
 }) {
   const { projectId } = useParams<{ projectId: string }>();
   if (!INSTALLS_OFFERED) {
-    const { command, note } = actionCommand(action, machine, installs, images, projectId);
+    const { command, verb, note } = actionCommand(action, machine, installs, images, projectId);
+    // The label names the command shown: a reinstall with nothing to replace is an install.
+    const label = action === 'retry' ? WORDS.actions.retry : WORDS.actions[verb];
     return (
       <div className="fleet-slot-action flex min-w-0 flex-col" data-testid="fleet-plugin-os-action" data-action={action}>
-        <CommandSnippet label={WORDS.actions[action]} command={command} note={note} />
+        <CommandSnippet label={label} command={command} note={note} />
       </div>
     );
   }

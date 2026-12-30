@@ -87,6 +87,11 @@ describe('while no installs are offered', () => {
     expect(place).toHaveAttribute('data-action', action);
     expect(within(place).getByRole('code', { hidden: true }) ?? null).toBeTruthy();
     expect(place.querySelector('code')?.textContent).toBe(command);
+    // The label names the command shown, not the action behind it.
+    const verb = command.split(' ')[2];
+    const label = action === 'retry' ? 'Try again' : verb === 'install' ? 'Install operating system' : 'Reinstall';
+    expect(place).toHaveTextContent(label);
+    if (verb === 'install') expect(place).not.toHaveTextContent('Reinstall');
     expect(within(place).getByRole('button', { name: `Copy ${command}` })).toBeInTheDocument();
   });
 });

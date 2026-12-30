@@ -46,7 +46,8 @@ const DESCRIPTION: Record<PowerState, string> = {
 /**
  * The header's Power menu: the one next power state, and Restart for a
  * server that is on. Restart is off while power is set to Off, which the
- * menu says, as Fleet refuses it then. All are off while an
+ * menu says: the server stays off, and Fleet ends a restart of a server that
+ * is off as failed. All are off while an
  * operating system is installing, because each would stop the installer. The
  * menu then says so, because a disabled item gets no hover or focus.
  */
@@ -67,7 +68,7 @@ export function PowerMenu({
   const noteId = useId();
   const refusedId = useId();
   const states: PowerState[] = [nextPower(machine)];
-  // Fleet refuses a restart while the lasting setting is Off, so the menu says why there is none.
+  // While the lasting setting is Off the server stays off, and a restart of it ends failed, so the menu says why there is none.
   const setOff = machine.powerIntent === 'Off';
   return (
     <DropdownMenu modal={false}>
