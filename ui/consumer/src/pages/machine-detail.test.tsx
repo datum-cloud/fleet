@@ -241,6 +241,19 @@ describe('MachineDetail power', () => {
     }
   });
 
+  it('refuses a restart while power is set to Off, and says to power on first', () => {
+    for (const observed of ['Off', 'On'] as const) {
+      mockResult({ data: toMachineDetail(withPower('Off', observed)) });
+      const { unmount } = renderPage();
+      openMenu('power');
+      expect(screen.getByTestId('fleet-plugin-restart-button')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByRole('menu')).toHaveAccessibleDescription(PAGE.menus.restartRefused);
+      fireEvent.click(screen.getByTestId('fleet-plugin-restart-button'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      unmount();
+    }
+  });
+
   it('offers no Console until its API exists', () => {
     mockResult({ data: toMachineDetail(example) });
     renderPage();
@@ -283,7 +296,7 @@ describe('MachineDetail without a server', () => {
     // The lost server's own hardware is not shown as this machine's.
     expect(document.body).not.toHaveTextContent('7 cores');
     expect(screen.queryByTestId('fleet-plugin-server-front')).toBeNull();
-    expect(document.body).not.toHaveTextContent(PAGE.dedicatedSince);
+    expect(document.body).not.toHaveTextContent('Dedicated to you since');
   });
 });
 
@@ -308,10 +321,9 @@ describe('MachineDetail', () => {
     const partial = { ...FIXTURE_MACHINES[3], status: { ...FIXTURE_MACHINES[3].status, requestedHardware: {}, allocatedHardware: {}, placement: {}, power: {}, network: { interfaces: [{ name: 'primary' }, {}] } } } as RawMachine;
     mockResult({ data: toMachineDetail(partial) });
     renderPage('web-1');
-    const primary = screen.getByTestId('fleet-plugin-interface-primary');
-    expect(primary).toHaveTextContent('No address');
-    expect(primary).not.toHaveTextContent('·');
-    expect(screen.getByTestId('fleet-plugin-interface-1')).toHaveTextContent('Unnamed interface');
+    const [primary] = within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port');
+    expect(primary).toHaveTextContent(/^primaryNot connected/);
+    expect(within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port')).toHaveLength(1);
     expect(screen.getByTestId('fleet-plugin-hardware-pending')).toBeInTheDocument();
   });
 
@@ -380,17 +392,10 @@ describe('MachineDetail', () => {
     expect(screen.queryByTestId('fleet-plugin-machine-hold')).toBeNull();
   });
 
-  it('says since when the server is dedicated only while Bound is True', () => {
-    const at = (status: 'True' | 'False'): RawMachine => ({
-      ...FIXTURE_MACHINES[0],
-      status: { ...FIXTURE_MACHINES[0].status, conditions: [{ type: 'Bound', status, lastTransitionTime: '2025-11-05T12:00:00Z' }] },
-    });
-    mockResult({ data: toMachineDetail(at('True')) });
-    const { unmount } = renderPage();
-    expect(screen.getByText(/^us-central-1 · Dedicated to you since/)).toHaveTextContent('5 Nov 2025');
-    unmount();
-    mockResult({ data: toMachineDetail(at('False')) });
+  it('says where the machine is, and no longer since when it is dedicated', () => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
+    expect(screen.getAllByText(/^us-central-1$/)[0].closest('[data-testid="fleet-plugin-machine-details"]')).toBeNull();
     expect(screen.queryByText(/Dedicated to you since/)).toBeNull();
   });
 
@@ -402,18 +407,18 @@ describe('MachineDetail', () => {
     expect(power).not.toHaveAttribute('data-stale');
   });
 
-  it('lists interfaces with their addresses, and marks one that is not ready', () => {
+  it('lists each port with its network and addresses, and marks only one that is not attached yet', async () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[3]) });
     renderPage('web-1');
-    const primary = screen.getByTestId('fleet-plugin-interface-primary');
-    expect(within(primary).getByText('192.0.2.10')).toBeInTheDocument();
-    expect(within(primary).getByText('primary · production')).toBeInTheDocument();
-    expect(within(primary).queryByText('Not ready')).toBeNull();
-    const storage = screen.getByTestId('fleet-plugin-interface-storage');
-    expect(within(storage).getByText('Not ready')).toHaveClass('fleet-warn');
-    expect(within(storage).getByText('No address')).toBeInTheDocument();
+    const [primary, storage] = within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port');
+    expect(primary).toHaveTextContent(/^primaryproduction192\.0\.2\.10Copy2001:db8::10Copy$/);
+    expect(within(primary).queryByTestId('fleet-port-mark')).toBeNull();
+    expect(within(primary).getByRole('button', { name: 'Copy 192.0.2.10' })).toBeInTheDocument();
+    const mark = within(storage).getByTestId('fleet-port-mark');
+    expect(mark).toHaveTextContent('Connecting');
+    fireEvent.focus(mark.parentElement as HTMLElement);
+    expect(await screen.findAllByText("The network hasn't given this port its addresses yet.")).not.toHaveLength(0);
     expect(screen.queryByText(/default\//)).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-figure-network')).toHaveTextContent('192.0.2.10');
     // Why it is not ready yet, which the removed progress steps used to say.
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(/^Network: /);
   });

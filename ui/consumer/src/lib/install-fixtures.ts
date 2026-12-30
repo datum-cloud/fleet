@@ -1,6 +1,6 @@
 import { ApiError } from './api-error';
 import type { Condition } from '../../../shared/conditions';
-import { MACHINE_FINALIZER, type Hardware, type MachineDrive, type MachineOperatingSystem, type MachineOSImage } from '../../../shared/fleet-api';
+import { MACHINE_FINALIZER, type Hardware, type MachineDrive, type MachineOperatingSystem, type MachineOSImage, type NetworkInterfaceStatus } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK_EFFECT,
@@ -24,7 +24,7 @@ const DIGEST = `sha256:${'0'.repeat(64)}`;
 const MINUTE = 60_000;
 const ago = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOString();
 
-const image = (name: string, family: string, version: string, available = true, loginUser: string | undefined = family): MachineImage => ({
+const image = (name: string, family: string, version: string, available = true, loginUser: string | undefined = family, buildDate = '2026-12-15'): MachineImage => ({
   metadata: { name, namespace: 'default' },
   spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, name } },
   status: {
@@ -32,7 +32,7 @@ const image = (name: string, family: string, version: string, available = true, 
       family,
       version,
       displayName: `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`,
-      buildDate: '2026-12-15',
+      buildDate,
       architecture: 'amd64',
       firmwareModes: ['UEFI'],
       digest: DIGEST,
@@ -151,7 +151,8 @@ export const CAUSES = {
   takenBack: { reason: 'ServerTakenBack', side: 'ProviderSide', message: 'The provider took the server back before the install started.' },
 } as const;
 
-const DISK_CHANGED = "The disk may have changed. Reinstall to replace what's on it.";
+// Retry reasons are clauses, as Fleet writes them.
+const DISK_CHANGED = 'the disk may have changed, so only a request that replaces what is on it helps';
 
 export function fixtureInstall(
   machine: string,
@@ -216,7 +217,7 @@ export function fixtureInstallList(): Installation[] {
       imageRef: { name: 'ubuntu-24-04' },
     }),
     fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed(ago(40), 3, { result: 'Interrupted', cause: CAUSES.interrupted, diskEffect: INSTALLATION_DISK_EFFECT.mayHaveChanged, retry: unsafe, next: 'Reinstall' })),
-    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused(ago(59), CAUSES.imageUnavailable, { safety: 'AfterFix', reason: "This image isn't available any more. Choose another image." }, 'ChooseImage'), { imageRef: { name: 'ubuntu-22-04' } }),
+    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused(ago(59), CAUSES.imageUnavailable, { safety: 'AfterFix', reason: 'the same image fails again' }, 'ChooseImage'), { imageRef: { name: 'ubuntu-22-04' } }),
     fixtureInstall('os-reinstall-failed', 'os-reinstall-failed-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall(
       'os-reinstall-failed',
@@ -234,8 +235,10 @@ export function fixtureInstallList(): Installation[] {
       replaces('os-reinstall-lost-a1')
     ),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
-    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused(ago(70), CAUSES.overtaken, { safety: 'AfterFix', reason: 'Another install on this machine came first. Reinstall to replace what the machine runs now.' }, 'Reinstall')),
-    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), STATUS.refused(ago(59), CAUSES.takenBack, { safety: 'Unsafe', reason: 'The provider took the server back before the install started. Create a new machine to install.' }, 'NewMachine')),
+    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused(ago(70), CAUSES.overtaken, { safety: 'AfterFix', reason: 'the Machine runs another install now' }, 'Reinstall')),
+    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), STATUS.refused(ago(59), CAUSES.takenBack, { safety: 'Unsafe', reason: 'the allocation has ended' }, 'NewMachine')),
+    fixtureInstall('os-reinstalling', 'os-reinstalling-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN), { imageRef: { name: 'debian-12-20261201' } }),
+    fixtureInstall('os-reinstalling', 'os-reinstalling-a2', ago(9), STATUS.installing(ago(8)), replaces('os-reinstalling-a1')),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
   ].map(acceptedEarlier);
 }
@@ -251,10 +254,12 @@ const CURRENT: Record<string, string> = {
   'os-reinstall-lost': 'os-reinstall-lost-a1',
   'os-two-at-once': 'os-two-at-once-a1',
   'os-releasing': 'os-releasing-a1',
+  'os-reinstalling': 'os-reinstalling-a1',
 };
 
 // The parts as a server's controller reports them: names padded or generic,
-// and no speed for a port. The drives are the Machine's drive summary.
+// and a speed only for the ports it reports one for. The drives are the
+// Machine's drive summary.
 const DRIVES = { small: 960197124096, large: 3840755982336 };
 const drives = (...sizes: (keyof typeof DRIVES)[]): MachineDrive[] =>
   sizes.map((size, index) => ({ name: `disk-${index}`, sizeBytes: DRIVES[size], type: 'NVMe', ...(index === 0 && { boot: true }) }));
@@ -262,7 +267,42 @@ const many = (count: number, size: keyof typeof DRIVES) => Array.from({ length: 
 const serverHardware = (): Hardware => ({
   cpu: { architecture: 'amd64', model: 'AMD EPYC 9745 128-Core Processor                ', cores: 128 },
   memory: { capacity: '1152Gi' },
-  interfaces: ['port-1', 'port-2', 'port-3', 'port-4'].map((name) => ({ name })),
+  interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2', speed: '25G' }, { name: 'port-3' }, { name: 'port-4' }],
+});
+
+const NETWORK_REF = (name: string) => ({ apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name });
+// The network's three attach conditions, as Fleet copies them: all True, the
+// second still Unknown, or the last False.
+const ATTACH: Record<'True' | 'False' | 'Unknown', Condition['status'][]> = {
+  True: ['True', 'True', 'True'],
+  Unknown: ['True', 'Unknown', 'Unknown'],
+  False: ['True', 'True', 'False'],
+};
+const attach = (state: 'True' | 'False' | 'Unknown' = 'True', since = ago(6 * DAY - 1)): Condition[] =>
+  (['Allocated', 'Prepared', 'Programmed'] as const).map((type, index) => ({ type, status: ATTACH[state][index], reason: 'Reported', lastTransitionTime: since }));
+
+/** The first port on the production network with a public address, as the network writes it. */
+const PRODUCTION_PORT: NetworkInterfaceStatus = {
+  name: 'port-1',
+  network: NETWORK_REF('production'),
+  macAddress: '02:00:00:00:00:01',
+  mtu: 9000,
+  addresses: [
+    { address: '198.51.100.24', family: 'IPv4', gateway: '198.51.100.1', primary: true },
+    { address: '2001:db8::24', family: 'IPv6', gateway: '2001:db8::1' },
+  ],
+  externalAddresses: [{ address: '203.0.113.7', family: 'IPv4', classRef: { name: 'public' } }],
+  routes: [{ destination: '0.0.0.0/0', gateway: '198.51.100.1' }, { destination: '::/0', gateway: '2001:db8::1' }],
+  dns: { servers: ['198.51.100.53', '198.51.100.54'] },
+  conditions: attach(),
+};
+
+/** A second port on the internal network: waiting for the network to prepare it, or failed at the switch. */
+const internalPort = (state: 'False' | 'Unknown'): NetworkInterfaceStatus => ({
+  name: 'port-2',
+  network: NETWORK_REF('internal'),
+  macAddress: '02:00:00:00:00:02',
+  conditions: attach(state, ago(2)),
 });
 
 /** A bound Machine for each state of the slot, then servers with other drives and machines without a server. */
@@ -276,6 +316,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       allocatedHardware: { observedAt: ago(4), hardware: serverHardware() },
       storage: { drives: drives('small', 'small', ...many(4, 'large')) },
       power: { state: 'On', observedAt: ago(1) },
+      network: { interfaces: [PRODUCTION_PORT] },
       ...(CURRENT[name] && { currentInstallationRef: { name: CURRENT[name] } }),
       ...status,
     },
@@ -292,6 +333,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     allocatedHardware: undefined,
     storage: undefined,
     power: undefined,
+    network: undefined,
   });
   return [
     machine('os-none'),
@@ -308,6 +350,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-reinstall-failed'),
     machine('os-reinstall-lost'),
     machine('os-two-at-once'),
+    machine('os-reinstalling'),
     {
       // Handed over as it is, off, with no power state asked for.
       ...machine('os-allocation-only', {}, { ...withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' }), power: { state: 'Off', observedAt: ago(2) } }),
@@ -329,6 +372,16 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
         })),
       },
     }),
+    // The wipe's result proved the erase: the step is gone and every drive reads Erased.
+    machine('release-erased', { deletionTimestamp: ago(40) }, {
+      ...withConditions({ type: 'Ready', status: 'False', reason: 'Releasing' }),
+      storage: {
+        drives: drives('small', 'small', 'large', 'large').map((drive, index) => ({ ...drive, erase: { state: 'Erased', startedAt: ago(30), erasedAt: ago(10 - index) } })),
+      },
+    }),
+    // Network: a second port the network still prepares, and one it failed to attach.
+    machine('network-waiting', {}, { network: { interfaces: [PRODUCTION_PORT, internalPort('Unknown')] } }),
+    machine('network-failing', {}, { network: { interfaces: [PRODUCTION_PORT, internalPort('False')] } }),
     // Power: a reading older than ten minutes, a setting on its way, and one that is slow.
     machine('power-stale', {}, { power: { state: 'Off', observedAt: ago(3 * 60) } }),
     { ...machine('power-pending', {}, { power: { state: 'On', observedAt: ago(0.5), pendingSince: ago(1) } }), spec: { ...spec, powerState: 'Off' } },
@@ -362,6 +415,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       allocatedHardware: undefined,
       storage: undefined,
       power: undefined,
+      network: undefined,
       conditions: [{ type: 'Accepted', status: 'False', reason: 'QuotaDenied', lastTransitionTime: ago(6 * DAY - 1) }],
     }),
   ];
@@ -422,8 +476,11 @@ export function installStore({
 
 const ACTIVE = new Set(['Pending', 'Installing']);
 
+/** An earlier build of Debian 12, which the catalog no longer lists but a Machine still runs. */
+const EARLIER_IMAGES: MachineImage[] = [image('debian-12-20261201', 'debian', '12', true, 'debian', '2026-12-01')];
+
 function osImage(name: string): MachineOSImage {
-  const resolved = FIXTURE_IMAGES.find((i) => i.metadata.name === name)?.status?.resolved;
+  const resolved = [...FIXTURE_IMAGES, ...EARLIER_IMAGES].find((i) => i.metadata.name === name)?.status?.resolved;
   return { name, displayName: resolved?.displayName, buildDate: resolved?.buildDate };
 }
 

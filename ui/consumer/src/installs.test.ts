@@ -172,7 +172,7 @@ describe('the install the page offers, from the OS status', () => {
 });
 
 describe('while no installs are offered', () => {
-  it('offers no install, reinstall or retry', () => {
+  it('still decides the install, reinstall or retry, which the page shows as a command', () => {
     const failed = install('b', 10, STATUS.failed(T(20), 2, { cause: CAUSES.installerNotStarted }));
     const cases = [
       [withOs({ state: 'NotInstalled' }), []],
@@ -180,9 +180,8 @@ describe('while no installs are offered', () => {
       [withOs({ state: 'NotInstalled', lastFailure: { ...ref('b'), outcome: 'Failed' } }), [failed]],
     ] as const;
     const actions = () => cases.map(([target, list]) => installAction(target, list.map(toInstall)));
-    expect(actions()).toEqual(['install', 'reinstall', 'retry']);
     installs.offered = false;
-    expect(actions()).toEqual([undefined, undefined, undefined]);
+    expect(actions()).toEqual(['install', 'reinstall', 'retry']);
     installs.offered = true;
   });
 });
@@ -190,10 +189,10 @@ describe('while no installs are offered', () => {
 describe('images', () => {
   it('offers only images that are published now and take SSH keys', () => {
     expect(FIXTURE_IMAGES.map(toImage)).toEqual([
-      { name: 'debian-12', label: 'Debian 12', offered: true },
-      { name: 'ubuntu-24-04', label: 'Ubuntu 24.04', offered: true },
-      { name: 'debian-11', label: 'Debian 11', offered: false },
-      { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false },
+      { name: 'debian-12', label: 'Debian 12', offered: true, takesKeys: true },
+      { name: 'ubuntu-24-04', label: 'Ubuntu 24.04', offered: true, takesKeys: true },
+      { name: 'debian-11', label: 'Debian 11', offered: false, takesKeys: false },
+      { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false, takesKeys: true },
     ]);
     const [debian] = FIXTURE_IMAGES;
     const resolved = debian.status?.resolved as NonNullable<NonNullable<typeof debian.status>['resolved']>;
@@ -201,7 +200,7 @@ describe('images', () => {
       expect(toImage({ ...debian, status: { ...debian.status, resolved: { ...resolved, ...changed } } }).offered).toBe(false);
     }
     expect(toImage({ ...debian, metadata: { ...debian.metadata, deletionTimestamp: T(1) } }).offered).toBe(false);
-    expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false });
+    expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false, takesKeys: false });
   });
 });
 

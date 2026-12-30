@@ -1,9 +1,10 @@
 // The shared Machine components of ui/shared/ui, each in its states. Vitest
 // runs only test files inside a plugin, so they are tested here.
 
-import { readOsStatus, readPower, readDrive, type PowerView } from '../../shared/machine-status';
-import { CommandSnippet, DriveRow, LastInstall, OperationOutcome, OperationSteps, OsStatus, PowerReading, When, type OperationStep } from '../../shared/ui';
-import { DRIVE_WORDS, LAST_INSTALL_WORDS, POWER_READING_WORDS, STEP_WORDS } from '../../shared/wording';
+import { readOsStatus, readPower, readDrive, readPorts, type OutcomeView, type PowerView } from '../../shared/machine-status';
+import { installCommand, retryName } from '../../shared/metal-commands';
+import { CommandSnippet, CopyButton, DriveRow, LastInstall, OperationOutcome, OperationSteps, OsStatus, OutcomeFacts, PortRow, PowerReading, When, type OperationStep } from '../../shared/ui';
+import { DRIVE_WORDS, LAST_INSTALL_WORDS, NETWORK_WORDS, POWER_READING_WORDS, STEP_WORDS } from '../../shared/wording';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -296,5 +297,138 @@ describe('When', () => {
       </>
     );
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('PortRow', () => {
+  const network = { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'production' };
+  const port = (conditions: { type: string; status: 'True' | 'False' | 'Unknown'; lastTransitionTime?: string }[], extra = {}) =>
+    readPorts({
+      status: {
+        allocatedHardware: { hardware: { interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2' }] } },
+        network: {
+          interfaces: [
+            {
+              name: 'port-1',
+              network,
+              macAddress: '02:00:00:00:00:01',
+              mtu: 9000,
+              addresses: [{ address: '198.51.100.24', family: 'IPv4', gateway: '198.51.100.1' }],
+              externalAddresses: [{ address: '203.0.113.24', family: 'IPv4', classRef: { name: 'public' } }],
+              routes: [{ destination: '0.0.0.0/0', gateway: '198.51.100.1' }],
+              dns: { servers: ['198.51.100.53'] },
+              conditions,
+              ...extra,
+            },
+          ],
+        },
+      },
+    });
+  const ready = ['Allocated', 'Prepared', 'Programmed'].map((type) => ({ type, status: 'True' as const }));
+
+  it('shows name, speed, network and each address with Copy, the public one marked, and no mark when attached', () => {
+    render(<PortRow port={port(ready)[0]} now={NOW} />);
+    const row = screen.getByTestId('fleet-port');
+    expect(row).toHaveTextContent(/^port-125 Gb\/sproduction203\.0\.113\.24PublicCopy198\.51\.100\.24Copy/);
+    expect(screen.queryByTestId('fleet-port-mark')).toBeNull();
+    expect(screen.getAllByTestId('fleet-port-address').map((a) => a.hasAttribute('data-public'))).toEqual([true, false]);
+    expect(screen.getByRole('button', { name: 'Copy 203.0.113.24' })).toBeInTheDocument();
+  });
+
+  it('opens the MAC, MTU, gateway, routes and DNS from the row', () => {
+    render(<PortRow port={port(ready)[0]} now={NOW} />);
+    const toggle = screen.getByRole('button', { name: NETWORK_WORDS.details('port-1') });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('02:00:00:00:00:01').closest('dl')).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const facts = screen.getByText('02:00:00:00:00:01').closest('dl') as HTMLElement;
+    expect(facts).toHaveTextContent('MAC02:00:00:00:00:01MTU9000Gateway198.51.100.1RoutesDefault via 198.51.100.1DNS198.51.100.53');
+  });
+
+  it('reads Not connected with nothing to open on a port with nothing attached', () => {
+    render(<PortRow port={port(ready)[1]} now={NOW} />);
+    expect(screen.getByTestId('fleet-port')).toHaveTextContent(/^port-2Not connected$/);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByTestId('fleet-port-mark')).toBeNull();
+  });
+
+  it.each([
+    ['waiting', [{ type: 'Allocated', status: 'Unknown' as const, lastTransitionTime: ago(2) }], NETWORK_WORDS.waiting, NETWORK_WORDS.waitingTitle, "The network hasn't given this port its addresses yet."],
+    ['failing', [...ready.slice(0, 2), { type: 'Programmed', status: 'False' as const, lastTransitionTime: ago(2) }], NETWORK_WORDS.failing, NETWORK_WORDS.failingTitle, "The switch port couldn't be set up."],
+  ])('marks a %s port once, with why in its tooltip', async (state, conditions, label, title, why) => {
+    render(<PortRow port={port(conditions)[0]} now={NOW} />);
+    const mark = screen.getByTestId('fleet-port-mark');
+    expect(mark).toHaveAttribute('data-state', state);
+    expect(mark).toHaveTextContent(label);
+    fireEvent.focus(mark.parentElement as HTMLElement);
+    expect((await screen.findAllByText(title)).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(why).length).toBeGreaterThan(0);
+  });
+});
+
+describe('OutcomeFacts', () => {
+  const outcome: OutcomeView = {
+    result: 'Failed',
+    label: 'Install failed',
+    tone: 'danger',
+    cause: "The server didn't start the installer.",
+    sideLabel: "On Datum's side",
+    disk: { effect: 'Unchanged', label: 'Unchanged', sentence: "The disk wasn't changed." },
+    endedAt: ago(40),
+  };
+
+  it('says the ending once, then the cause, the disk and what is next', () => {
+    render(<OutcomeFacts outcome={outcome} now={NOW} subject="Debian 12" next={<span>do this</span>} label="Last install" />);
+    const panel = screen.getByRole('group', { name: 'Last install' });
+    expect(panel).toHaveAttribute('data-tone', 'danger');
+    expect(within(panel).getAllByText('Install failed')).toHaveLength(1);
+    expect(panel).toHaveTextContent('Install failedDebian 1240 minutes ago');
+    // The cause sentence says whose side it is on, so the side label isn't repeated.
+    expect(panel).toHaveTextContent("CauseThe server didn't start the installer.DiskUnchangedNextdo this");
+  });
+
+  it('shows whose side only when asked for', () => {
+    render(<OutcomeFacts outcome={outcome} now={NOW} side label="Last install" />);
+    expect(screen.getByRole('group', { name: 'Last install' })).toHaveTextContent("CauseThe server didn't start the installer.On Datum's side");
+  });
+
+  it('leaves out the rows it has nothing for', () => {
+    render(<OutcomeFacts outcome={{ result: 'Interrupted', label: 'Install interrupted', tone: 'muted' }} now={NOW} />);
+    expect(screen.getByTestId('fleet-outcome-facts').querySelector('dl')).toBeNull();
+  });
+});
+
+describe('CopyButton', () => {
+  it('copies its value and says so', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    render(<CopyButton value="198.51.100.24" />);
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Copy 198.51.100.24' })));
+    expect(writeText).toHaveBeenCalledWith('198.51.100.24');
+    expect(screen.getByRole('button')).toHaveTextContent('Copied');
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('the datumctl metal commands', () => {
+  it('writes install and reinstall with the flags the command line takes', () => {
+    expect(installCommand({ verb: 'install', machine: 'web-1', image: 'debian-12-20261215', keys: true, project: 'project-a' })).toBe(
+      'datumctl metal install web-1 --image debian-12-20261215 --ssh-key <your-key.pub> --project project-a'
+    );
+    expect(installCommand({ verb: 'reinstall', machine: 'db-2', image: 'talos-1-14-8', keys: false, replaces: 'db-2-7c41e0b2', project: 'project-a' })).toBe(
+      'datumctl metal reinstall db-2 --image talos-1-14-8 --replaces db-2-7c41e0b2 --project project-a'
+    );
+    // install takes no --replaces.
+    expect(installCommand({ verb: 'install', machine: 'web-1', keys: false, replaces: 'x', name: 'web-1-a-2' })).toBe('datumctl metal install web-1 --image <image> --name web-1-a-2');
+  });
+
+  it('names a retry as the command line does, within the name limit', () => {
+    expect(retryName('db-2-a81d55f0', ['db-2-a81d55f0'])).toBe('db-2-a81d55f0-2');
+    expect(retryName('db-2-a81d55f0', ['db-2-a81d55f0', 'db-2-a81d55f0-2'])).toBe('db-2-a81d55f0-3');
+    // A retry that failed again counts on from its base.
+    expect(retryName('db-2-a81d55f0-2', ['db-2-a81d55f0', 'db-2-a81d55f0-2'])).toBe('db-2-a81d55f0-3');
+    const long = 'a'.repeat(63);
+    expect(retryName(long, [long])).toHaveLength(63);
   });
 });

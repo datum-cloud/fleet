@@ -289,7 +289,6 @@ export const REASON_WORDS: Record<string, ReasonWords> = {
 
 /** Every word of the page outside the operating system slot. Customer words never name Fleet, which is an internal service. Status words are in MACHINE_WORDS. */
 export const MACHINE_PAGE_WORDS = {
-  dedicatedSince: 'Dedicated to you since',
   releasingSince: 'Releasing since',
   /** The server is observed on, and an operating system is installed. */
   running: 'Running',
@@ -297,7 +296,15 @@ export const MACHINE_PAGE_WORDS = {
   readyForSystem: 'Ready for an operating system',
   /** The customer holds the server, and nothing is known to run on it. Power is said only when it was observed. */
   assigned: { On: 'Assigned · on', Off: 'Assigned · off', Unknown: 'Assigned' },
-  menus: { power: 'Power', more: 'More', restart: 'Restart', release: 'Release', turn: { On: 'Power on', Off: 'Power off' } },
+  menus: {
+    power: 'Power',
+    more: 'More',
+    restart: 'Restart',
+    /** Fleet refuses a restart while the lasting setting is Off. */
+    restartRefused: 'Power is set to Off. Power on first.',
+    release: 'Release',
+    turn: { On: 'Power on', Off: 'Power off' },
+  },
   server: {
     title: 'Server',
     processor: 'Processor',
@@ -308,7 +315,7 @@ export const MACHINE_PAGE_WORDS = {
     requested: 'Requested',
     dedicated: 'Dedicated to this machine',
     sizeNotReported: 'Size not reported',
-    addressAtFirstBoot: 'Address set at first boot',
+    connected: (count: number) => `${count} connected`,
     cores: (count: number) => (count === 1 ? '1 core' : `${count} cores`),
     ports: (count: number) => (count === 1 ? '1 port' : `${count} ports`),
     drives: (count: number, nvme: boolean) => `${count}${nvme ? ' NVMe' : ''} ${count === 1 ? 'drive' : 'drives'}`,
@@ -343,14 +350,9 @@ export const MACHINE_PAGE_WORDS = {
     typeDiffers: (requested: string) => `Differs from the requested ${requested}`,
     class: 'Class',
     gpus: 'GPUs',
-    drives: 'Drives',
-    interfaces: 'Interfaces',
     power: 'Power',
     location: 'Location',
     created: 'Created',
-    noAddress: 'No address',
-    notReady: 'Not ready',
-    unnamedInterface: 'Unnamed interface',
   },
   history: {
     title: 'History',
@@ -381,13 +383,19 @@ export const INSTALL_WORDS = {
   /** With the button of a first install. */
   start: 'Install an operating system to start using it',
   startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
-  /** The page offers no installs at all (INSTALLS_OFFERED in ui/consumer). */
-  off: "Operating system installs aren't available yet.",
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
   /** The release cannot go on (ReleaseBlocked). */
   releaseBlocked: "This machine's release is blocked. Contact support.",
   soFar: (time: string) => `${time} so far`,
+  /** A reinstall of the same image with another build: "1 Dec → 15 Dec build". */
+  buildChange: (from: string, to: string) => `${from} → ${to} build`,
+  /** A reinstall that changes the image. */
+  replacesImage: (label: string) => `Replaces ${label}`,
+  /** Under a command whose image is to be chosen. */
+  imagesHint: 'List the images with datumctl metal images list',
+  /** The rows and steps of how the last attempt ended. */
+  lastAttempt: 'Last install',
   /** Before the time the current install succeeded. */
   installed: 'Installed',
   addressNote: 'Address at first boot',
@@ -1987,7 +1995,9 @@ export const INSTALL_STEP_WORDS: Record<InstallStepKey, MachineWords> = {
 };
 
 /** The customer step of a release erase (Machine status.release.erase.step). */
-export const ERASE_STEP_WORDS: Record<'Preparing' | 'StartingEraser' | 'Erasing' | 'Verifying', MachineWords> = {
+export type EraseStepKey = 'Preparing' | 'StartingEraser' | 'Erasing' | 'Verifying';
+
+export const ERASE_STEP_WORDS: Record<EraseStepKey, MachineWords> = {
   Preparing: { staff: 'Preparing the server', customer: 'Preparing the server' },
   StartingEraser: { staff: 'Starting the eraser', customer: 'Starting the eraser' },
   Erasing: { staff: 'Erasing disks', customer: 'Erasing disks' },
@@ -2043,6 +2053,67 @@ export const POWER_READING_WORDS = {
   lastRead: 'Last read',
   read: 'Read',
   requested: 'Requested',
+} as const;
+
+/** The release erase, once its result proved it. */
+export const ERASE_WORDS = {
+  title: 'Erase steps',
+  proven: 'Disks erased',
+} as const;
+
+/**
+ * The three conditions Fleet copies from the network onto each interface
+ * (Machine status.network.interfaces[].conditions), in the order they come
+ * true. Each has a customer sentence for while it waits and once it failed.
+ */
+export const NETWORK_ATTACH_STEPS = ['Allocated', 'Prepared', 'Programmed'] as const;
+
+export const NETWORK_ATTACH_WORDS: Record<(typeof NETWORK_ATTACH_STEPS)[number], { waiting: string; failing: string }> = {
+  Allocated: { waiting: "The network hasn't given this port its addresses yet.", failing: "The network couldn't give this port its addresses." },
+  Prepared: { waiting: 'The network is preparing this port.', failing: "The network couldn't prepare this port." },
+  Programmed: { waiting: 'The switch port is being set up.', failing: "The switch port couldn't be set up." },
+};
+
+/** The Network card: one row per port. */
+export const NETWORK_WORDS = {
+  title: 'Network',
+  notConnected: 'Not connected',
+  public: 'Public',
+  /** The one mark of a port that attaches, and of one that failed to. */
+  waiting: 'Connecting',
+  failing: 'Not attached',
+  waitingTitle: 'Waiting for the network',
+  failingTitle: "The network couldn't attach this port",
+  since: 'Since',
+  mac: 'MAC',
+  mtu: 'MTU',
+  gateway: 'Gateway',
+  routes: 'Routes',
+  dns: 'DNS',
+  search: 'Search',
+  route: (destination: string, gateway?: string) => {
+    const where = destination === '0.0.0.0/0' || destination === '::/0' ? 'Default' : destination;
+    return gateway ? `${where} via ${gateway}` : where;
+  },
+  details: (port: string) => `Details of ${port}`,
+  none: 'No ports reported',
+} as const;
+
+/** The Storage card: one row per drive, numbered as the bays of the server's front. */
+export const STORAGE_WORDS = {
+  title: 'Storage',
+  bay: (n: number) => `Bay ${n}`,
+  none: 'No drives reported',
+} as const;
+
+/** The rows under how an install ended. The cause and the disk are the API's sentence and the shared disk label. */
+export const OUTCOME_FACT_WORDS = {
+  cause: 'Cause',
+  disk: 'Disk',
+  next: 'Next',
+  /** Title of a Try again that is not offered; the reason is the API's retry.reason. */
+  /** Why Try again isn't offered, with the API's reason, a clause such as "the provider must act first". */
+  retryRefused: (reason?: string) => (reason ? `Can't try the same install again because ${reason.replace(/[.\s]+$/, '')}.` : "Can't try the same install again."),
 } as const;
 
 /** The copyable command block. */

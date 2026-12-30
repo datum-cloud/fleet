@@ -14,12 +14,14 @@ import {
   readDeviceOperationOutcome,
   readDeviceOperationSteps,
   readDrive,
-  readEraseStep,
+  readErase,
   readImage,
   readInstallationOutcome,
   readInstallationSteps,
   readInstallationWaiting,
   readOsStatus,
+  portSpeed,
+  readPorts,
   readPower,
   STEP_STALLED_AFTER_MS,
   type PowerSource,
@@ -274,9 +276,68 @@ describe('drives', () => {
     expect(readDrive({ name: 'disk-2' })).toMatchObject({ boot: false, erase: undefined });
   });
 
-  it("words the release erase's step", () => {
-    expect(readEraseStep({ status: { release: { erase: { step: 'Verifying' } } } })).toBe('Verifying');
-    expect(readEraseStep({ status: {} })).toBeUndefined();
+  it("lays the release erase out as its four steps, done up to the reported one", () => {
+    const erase = readErase({ status: { release: { erase: { step: 'Erasing' } }, storage: { drives: [{ name: 'disk-0', erase: { state: 'Erased' } }, { name: 'disk-1', erase: { state: 'Erasing', percent: 42 } }] } } });
+    expect(erase?.steps.steps.map((step) => [step.label, step.state])).toEqual([
+      ['Preparing the server', 'Done'],
+      ['Starting the eraser', 'Done'],
+      ['Erasing disks', 'Running'],
+      ['Verifying', 'Pending'],
+    ]);
+    expect(erase?.proven).toBe(false);
+  });
+
+  it('proves the erase only once its step is gone and every drive reads Erased', () => {
+    const erased = { state: 'Erased' as const, erasedAt: '2026-12-28T15:00:00Z' };
+    // Every drive done is progress while the wipe still reports a step.
+    expect(readErase({ status: { release: { erase: { step: 'Verifying' } }, storage: { drives: [{ name: 'disk-0', erase: erased }] } } })?.proven).toBe(false);
+    const proven = readErase({ status: { storage: { drives: [{ name: 'disk-0', erase: erased }, { name: 'disk-1', erase: erased }] } } });
+    expect(proven?.proven).toBe(true);
+    expect(proven?.steps.steps.every((step) => step.state === 'Done')).toBe(true);
+    // A failed or refused wipe removes the entries: nothing is said.
+    expect(readErase({ status: { storage: { drives: [{ name: 'disk-0' }, { name: 'disk-1', erase: erased }] } } })).toBeUndefined();
+    expect(readErase({ status: {} })).toBeUndefined();
+  });
+});
+
+describe('readPorts', () => {
+  const hardware = { interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2', speed: '25G' }] };
+  const attached = (conditions: { type: string; status: 'True' | 'False' | 'Unknown'; lastTransitionTime?: string }[]) => ({
+    name: 'port-1',
+    network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'internal', name: 'production' },
+    macAddress: '02:00:00:00:00:01',
+    mtu: 9000,
+    addresses: [{ address: '198.51.100.24', family: 'IPv4', gateway: '198.51.100.1', primary: true }, { address: '2001:db8::24', family: 'IPv6', gateway: '2001:db8::1' }],
+    externalAddresses: [{ address: '203.0.113.24', family: 'IPv4', classRef: { name: 'public' } }],
+    routes: [{ destination: '0.0.0.0/0', gateway: '198.51.100.1' }],
+    dns: { servers: ['198.51.100.53'] },
+    conditions,
+  });
+  const ready = ['Allocated', 'Prepared', 'Programmed'].map((type) => ({ type, status: 'True' as const }));
+
+  it('joins each reported port to the network attached by its name, public address first', () => {
+    const [one, two] = readPorts({ status: { allocatedHardware: { hardware }, network: { interfaces: [attached(ready)] } } });
+    expect(one).toMatchObject({ name: 'port-1', speed: '25 Gb/s', network: 'production', state: 'connected', mac: '02:00:00:00:00:01', mtu: 9000, gateways: ['198.51.100.1', '2001:db8::1'], dns: ['198.51.100.53'] });
+    expect(one.addresses.map((a) => [a.address, a.public])).toEqual([
+      ['203.0.113.24', true],
+      ['198.51.100.24', false],
+      ['2001:db8::24', false],
+    ]);
+    expect(two).toMatchObject({ name: 'port-2', state: 'none', addresses: [] });
+    expect(two.network).toBeUndefined();
+  });
+
+  it('marks a port waiting at its first attach step not done, and failing on one that failed', () => {
+    const since = '2026-12-26T11:58:00Z';
+    const waiting = readPorts({ status: { allocatedHardware: { hardware }, network: { interfaces: [attached([{ type: 'Allocated', status: 'True' }, { type: 'Prepared', status: 'Unknown', lastTransitionTime: since }])] } } })[0];
+    expect(waiting).toMatchObject({ state: 'waiting', step: { type: 'Prepared', since } });
+    const failing = readPorts({ status: { allocatedHardware: { hardware }, network: { interfaces: [attached([...ready.slice(0, 2), { type: 'Programmed', status: 'False' }])] } } })[0];
+    expect(failing).toMatchObject({ state: 'failing', step: { type: 'Programmed' } });
+  });
+
+  it('keeps an attachment on a port the hardware did not report, and reads a partial status', () => {
+    expect(readPorts({ status: { network: { interfaces: [attached(ready)] } } }).map((p) => p.name)).toEqual(['port-1']);
+    expect(readPorts({ status: { allocatedHardware: {} as never, network: { interfaces: [{} as never] } } })).toEqual([]);
   });
 });
 
@@ -309,5 +370,19 @@ describe('word tables beside the readers', () => {
   it('maps each staff wipe step to the customer erase step Fleet puts it in', () => {
     expect(ERASE_CUSTOMER_STEP.BMCErasing).toBe('Erasing');
     expect(new Set(Object.values(ERASE_CUSTOMER_STEP))).toEqual(new Set(['Preparing', 'StartingEraser', 'Erasing', 'Verifying']));
+  });
+});
+
+describe('a port speed', () => {
+  it.each([
+    ['25G', '25 Gb/s'],
+    ['100M', '100 Mb/s'],
+    ['10Gbps', '10 Gb/s'],
+    ['400 GbE', '400 Gb/s'],
+    ['fast', 'fast'],
+    ['', undefined],
+    [undefined, undefined],
+  ] as const)('reads %s as %s', (speed, words) => {
+    expect(portSpeed(speed)).toBe(words);
   });
 });

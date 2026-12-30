@@ -29,9 +29,9 @@ list; the layout follows network-services-operator's NLB pages.
 
 From the top:
 
-1. **Name, status and actions.** One status chip, then the location and, while
-   the Bound condition is True, "Dedicated to you since" with the time that
-   condition last changed. **Power** and **More** (Release) are menus.
+1. **Name, status and actions.** One status chip, then the location, and
+   "Releasing since" while the Machine is released. **Power** and **More**
+   (Release) are menus.
 2. **Server.** A drawing of the server's front with one bay per reported drive
    (up to 24), lit only while the server is observed on, then its processor,
    memory, storage and network. Nothing is guessed: a part that is not reported
@@ -41,17 +41,29 @@ From the top:
    with the time since it was created, or why it was refused and what the customer can do:
    release the Machine or contact support. Only a Machine that is pending,
    waiting or awaiting delivery has a server "on its way"; one that was taken
-   back, rejected or lost its server (`CustodyLost`) does not.
-3. **Operating system**, one slot for the next step: see
+   back, rejected or lost its server (`CustodyLost`) does not. The network
+   figure counts the ports with a network attached.
+3. **Network** and **Storage**, side by side on a wide screen and stacked on a
+   phone, only while the Machine has a server. Network lists each port the
+   server reported, joined by name to `status.network.interfaces`: its speed as a rate (`25G` reads 25 Gb/s),
+   the network attached and its addresses with Copy, the external ones marked
+   Public, or "Not connected". Only a port whose attach conditions (`Allocated`,
+   `Prepared`, `Programmed`) are not all True is marked, "Connecting" or "Not
+   attached", with a fixed sentence for the first one not done in its tooltip.
+   Opening a row shows its MAC, MTU, gateways, routes and DNS servers. Storage
+   lists `status.storage.drives` in bay order with the shared `DriveRow`: size
+   and type, "Boot disk" on the drive an install writes, and each drive's erase
+   during a release. No other drive carries a label.
+4. **Operating system**, one slot for the next step: see
    [Installing an operating system](#installing-an-operating-system).
-4. **Power and cooling**, only while the Machine has a server, and the same
+5. **Power and cooling**, only while the Machine has a server, and the same
    whether it is on or off. **Power draw** and **Fan speed** are empty boxes that
    say "Metrics coming soon", because no customer can read either metric yet. See
    the [telemetry plan](../../docs/enhancements/hardware-telemetry/consumer-integration.md).
-5. **Details** and **History.** Details has the machine type, class, drives,
-   power, location and creation time. It adds an accepted profile that differs
-   from the request, GPUs, and the interfaces that have an address or aren't
-   ready. The processor and ports are only in the server card. Power is the
+6. **Details** and **History.** Details has the machine type, class, power,
+   location and creation time. It adds an accepted profile that differs from
+   the request, and GPUs. The processor is only in the server card, the ports
+   and drives only in their cards. Power is the
    shared power reading described under [Power](#power).
    Without a server no power state shows, here, in the server card or in the
    list, even if Fleet still reports one. History lists only recorded times: the
@@ -144,7 +156,9 @@ types the Machine's name, as `datumctl metal machines power` does. It offers
 Off when the Machine is on or was asked to be, On otherwise, and shows only
 for a Machine with a server, in a class whose `access.powerControl` is true,
 that is not releasing and was not taken back. **Restart** is there too while a
-current reading says the server is on. In fixture mode the reading follows a
+current reading says the server is on. While the setting is Off, Restart is
+off and the menu says "Power is set to Off. Power on first.", because Fleet
+refuses a restart then. In fixture mode the reading follows a
 few seconds later.
 
 The list, the Details card and the line under the name draw the reading with
@@ -190,7 +204,8 @@ how the last attempt ended. The plugin keeps no list of reasons or advice: every
 sentence besides the state, result, step and disk labels is the API's, as
 written. The logic of what to offer is in `src/installs.ts`.
 
-**The page offers no installs today**; see "Installs are off" below.
+**The page offers no install buttons today**: each place shows the
+`datumctl metal` command instead; see "Installs are off" below.
 
 | OS status | The slot shows | Button |
 | --- | --- | --- |
@@ -198,21 +213,24 @@ written. The logic of what to offer is in `src/installs.ts`.
 | None, allocation-only | "Operating system installs aren't set up for this server yet. Contact support." | None |
 | Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
 | Existing system | "Existing system" | None |
-| Waiting | The image, the Ready condition's sentence and the time so far | Cancel, until a server job exists |
-| Installing, Reinstalling | The image and the five steps, with the server's last report and the deadline. Before the first step, the Ready condition's sentence | None |
-| Installed | The image, its build date, when, and the `ssh` command. Without a known address, the user only | Reinstall |
+| Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | Cancel, until a server job exists |
+| Installing, Reinstalling | The image, the time so far and the five steps, with the server's last report, the deadline and the stalled marker. Before the first step, the Ready condition's sentence. A reinstall of the same image says "1 Dec → 15 Dec build", of another "Replaces Debian 12" | None |
+| Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only | Reinstall |
 | OS unknown | An amber chip: an attempt may have changed the disk | Reinstall |
-| Erasing | The release erase's step | None |
+| Erasing | The time so far and the four erase steps from `status.release.erase.step`, then "Disks erased" only once the step is gone and every drive reads Erased | None |
 
-The state is plain muted text when settled, and a chip only for work under way
-and for OS unknown. Beside any state, a marker names the newest attempt since
-the current system that ended without success, worded and coloured by its
-result: a red **Last install failed** only for Failed, and a muted **Last
-install interrupted**, **Last install not confirmed** or **Last install not
-accepted** otherwise. A cancelled attempt has none. Under it, the slot says how
-that attempt ended as text, coloured the same way, then the cause's sentence
-and what happened to the disk. Times compared with others drop the date on the
-same day.
+The state is a heading when settled, and a chip only for work under way and
+for OS unknown. When the newest attempt since the current system ended without
+success, a panel under the state says how, once: the ending, coloured by its
+result (red only for Failed), the image and when; then rows for the cause, as
+the API wrote it (the sentence says whose side it is on, so the side label is
+not shown again), the disk, and Next; then that attempt's steps, with a failed
+step red and an interrupted one under a neutral stopped mark. Next holds one
+thing: Try again when `outcome.retry.safety` is `Safe`, otherwise the reinstall
+or install, with one muted line built from `retry.reason` saying why it is not
+Try again. A cancelled
+attempt has no panel. Only when that Installation can't be read does a marker
+beside the state say the ending instead (**Last install failed** and so on).
 
 - **Install operating system**, **Reinstall** and **Try again** open one dialog: an image, one to
   five SSH public keys, and the Machine's name to confirm that the disk is
@@ -284,13 +302,21 @@ that include [#881](https://github.com/datum-cloud/fleet/pull/881) and
 [#892](https://github.com/datum-cloud/fleet/pull/892). An API or manager without
 #881 refuses every install the page asks for.
 
-While it is off, the page has no Install, Reinstall or Try again. An empty
-Machine says "Operating system installs aren't available yet.", and no text
-says to install. Installs already on record still
-show, and one that waits can still be cancelled.
+While it is off ([#941](https://github.com/datum-cloud/fleet/issues/941)), each
+place of Install, Reinstall and Try again shows the `datumctl metal` command
+with Copy (`ui/shared/metal-commands.ts`), as `cmd/datumctl-metal` takes it:
+the image of the failed or current install, or `<image>` with a hint to list
+them when there is none or the catalog no longer offers it; `--ssh-key
+<your-key.pub>` for an image that takes keys; `--replaces` with the current
+installation for a reinstall; and `--name` with the next unused `-2`, `-3`
+suffix when the failed install used the same image, since the command would
+otherwise find that request again. No command passes `--yes`, so each asks for
+the Machine's name. Each command's label names its verb, so where the OS is
+unknown and no current installation exists, the command is an install and reads
+**Install operating system**. The command line can't cancel an install, so a waiting
+install keeps its Cancel button.
 
-The table and rules above describe the page with installs on. The tests cover
-both settings, whatever the constant is. The plugin creates with
+The tests cover both settings, whatever the constant is. The plugin creates with
 `fieldValidation=Strict`, so an API without either field refuses the request
 with a 400 rather than dropping the keys.
 
@@ -330,7 +356,8 @@ control plane: one Ready, one waiting for capacity, one releasing, one still
 connecting a second interface, and one with an install running
 (documentation-range addresses). `src/lib/install-fixtures.ts` adds one Machine
 for each other state of the Operating system slot, named `os-` and the state, servers with 0, 1, 12 and 24
-drives (`drives-<count>`), `power-stale`, `power-pending` and `power-slow` for
+drives (`drives-<count>`), `network-waiting` and `network-failing` for a second port,
+`release-erased` for a proven erase, `power-stale`, `power-pending` and `power-slow` for
 the power reading, and Machines without a server (`awaiting-delivery`,
 `custody-lost`, `rejected`). An install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
 shows that state. Machines and installs made in fixture mode are kept in memory

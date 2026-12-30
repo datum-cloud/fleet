@@ -33,12 +33,18 @@ function Tip({ tip, children }: { tip?: ReactNode; children: ReactNode }) {
  * adds detail, never the only copy of it: the Machine page says what matters
  * as text too.
  */
-export function OsStatus({ os, withImage = true, tip }: { os: OsStatusView; withImage?: boolean; tip?: ReactNode }) {
+export function OsStatus({ os, withImage = true, tip, prominent = false }: {
+  os: OsStatusView;
+  withImage?: boolean;
+  tip?: ReactNode;
+  /** A settled state as the card's heading, on a page about the one Machine; muted text in a list. */
+  prominent?: boolean;
+}) {
   const text = osStatusText(os, withImage);
   if (os.tone === 'settled') {
     return (
       <Tip tip={tip}>
-        <span className="text-muted-foreground text-sm" data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
+        <span className={prominent ? 'text-base font-semibold' : 'text-muted-foreground text-sm'} data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
           {text}
         </span>
       </Tip>

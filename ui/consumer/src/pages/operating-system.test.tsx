@@ -7,7 +7,7 @@ import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixt
 import { CAUSES, FIXTURE_IMAGES, FIXTURE_KEY, fixtureInstall, fixtureOperatingSystem, STATUS, WAITING_MESSAGES } from '../lib/install-fixtures';
 import type { RawMachine } from '../types';
 import type { Installation, MachineImage } from '../../../shared/installation-api';
-import { DISK_EFFECT_WORDS, INSTALL_RESULT_WORDS, INSTALL_WORDS, LAST_INSTALL_WORDS, OS_STATE_WORDS } from '../../../shared/wording';
+import { CAUSE_SIDE_WORDS, DISK_EFFECT_WORDS, INSTALL_RESULT_WORDS, INSTALL_WORDS } from '../../../shared/wording';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -199,7 +199,8 @@ describe('the Operating system slot', () => {
     const os = await card();
     expect(status(os)).toHaveAttribute('data-state', 'Installing');
     expect(os).toHaveTextContent(WAITING_MESSAGES.ServerBusy);
-    expect(within(os).queryByRole('list')).toBeNull();
+    // The five steps, none started yet.
+    expect(within(os).getAllByTestId('fleet-step').map((step) => step.getAttribute('data-state'))).toEqual(Array(5).fill('Pending'));
     expect(buttons(os)).toEqual([]);
     expect(await menuItem('power', 'Power off')).toHaveAttribute('aria-disabled', 'true');
   });
@@ -287,9 +288,11 @@ describe('the Operating system slot', () => {
       installs.offered = offered;
       const os = await card();
       expect(os).toHaveTextContent("Log in as debian. The address isn't known. Contact support to get it.");
-      expect(document.body).not.toHaveTextContent(/ssh|undefined|No login reported|203\.0\.113\.7/);
+      expect(os).not.toHaveTextContent(/ssh [a-z]|undefined|No login reported|203\.0\.113\.7/);
       expect(os.querySelector('[data-login]')).toBeNull();
-      expect(buttons(os)).toEqual(offered ? ['Reinstall'] : []);
+      // Until installs are offered in the portal, the reinstall is its command.
+      const enabled = within(os).queryAllByRole('button').filter((b) => !b.hasAttribute('disabled')).map((b) => b.textContent);
+      expect(enabled).toEqual(offered ? ['Reinstall'] : ['Copy']);
       expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Running');
       cleanup();
     }
@@ -305,38 +308,46 @@ describe('the Operating system slot', () => {
     cleanup();
     server.installs.push(install('c', 30, imageGone(ago(29)), replaces('b')));
     const after = await card();
-    expect(within(after).getByTestId('fleet-last-install')).toHaveTextContent(LAST_INSTALL_WORDS.NotAccepted.customer);
+    expect(within(after).getByTestId('fleet-outcome-facts')).toHaveTextContent(INSTALL_RESULT_WORDS.NotAccepted.customer);
     expect(within(after).getByText('ssh-keygen -R 203.0.113.7')).toBeInTheDocument();
   });
 
-  // Coloured by the result: only Failed is red.
+  // Coloured by the result: only Failed is red. The ending is said once, in the rows.
   it.each([
     ['Failed', () => notStarted(ago(40)), 'danger', CAUSES.installerNotStarted.message, 'NothingSent'],
     ['Interrupted', () => mayHaveChanged(ago(40)), 'muted', CAUSES.interrupted.message, 'MayHaveChanged'],
     ['NotAccepted', () => imageGone(ago(40)), 'muted', CAUSES.imageUnavailable.message, 'NothingSent'],
     ['NotConfirmed', () => STATUS.failed(ago(40), 4, { result: 'NotConfirmed', cause: CAUSES.firstBoot, diskEffect: 'Written', retry: { safety: 'Unsafe' } }), 'muted', CAUSES.firstBoot.message, 'Written'],
-  ] as const)('says how the last attempt ended (%s), with its cause and the disk, as text', async (result, ended, tone, cause, disk) => {
+  ] as const)('says how the last attempt ended (%s), with its cause, whose side and the disk, as rows', async (result, ended, tone, cause, disk) => {
     server.installs = [install('a', 60, ended())];
     const os = await card();
-    const last = within(os).getByTestId('fleet-plugin-os-last-attempt');
+    const last = within(os).getByTestId('fleet-outcome-facts');
     expect(within(last).getByTestId('fleet-outcome')).toHaveAttribute('data-tone', tone);
-    expect(within(last).getByTestId('fleet-outcome')).toHaveTextContent(INSTALL_RESULT_WORDS[result].customer);
-    expect(last).toHaveTextContent(cause);
-    expect(last).toHaveTextContent(DISK_EFFECT_WORDS[disk].sentence);
-    // The marker beside the state follows the result too: red only for Failed.
-    const marker = within(os).getByTestId('fleet-last-install');
-    expect(marker).toHaveTextContent(LAST_INSTALL_WORDS[result].customer);
-    expect(marker.classList.contains('fleet-bad')).toBe(result === 'Failed');
+    expect(within(os).getAllByText(INSTALL_RESULT_WORDS[result].customer)).toHaveLength(1);
+    expect(last).toHaveTextContent(`Cause${cause}`);
+    // The cause says whose side it is on, so the side label isn't shown again.
+    expect(last).not.toHaveTextContent(result === 'NotAccepted' ? CAUSE_SIDE_WORDS.NeedsYou.customer : CAUSE_SIDE_WORDS.ProviderSide.customer);
+    expect(last).toHaveTextContent(`Disk${DISK_EFFECT_WORDS[disk].label}`);
+    expect(within(os).queryByTestId('fleet-last-install')).toBeNull();
+    // Only an attempt that ran has steps, and the one it stopped at is marked.
+    const steps = within(last).queryAllByTestId('fleet-step');
+    expect(steps.length > 0).toBe(result !== 'NotAccepted');
   });
 
-  it('offers Try again only when the outcome says a retry is safe', async () => {
+  it('offers Try again only when the outcome says a retry is safe, else what to do instead and why', async () => {
     for (const [ended, button] of [
-      [notStarted, 'Try again'],
-      [imageGone, 'Install operating system'],
-      [mayHaveChanged, 'Reinstall'],
+      [notStarted, ['Try again']],
+      [imageGone, ['Install operating system']],
+      [mayHaveChanged, ['Reinstall']],
     ] as const) {
       server.installs = [install('a', 60, ended(ago(40)))];
-      expect(buttons(await card())).toEqual([button]);
+      const os = await card();
+      // One control, never a disabled Try again beside it.
+      expect(buttons(os)).toEqual(button);
+      expect(within(os).queryAllByRole('button', { name: /try again/i }).filter((b) => (b as HTMLButtonElement).disabled)).toHaveLength(0);
+      const refused = within(os).queryByTestId('fleet-plugin-retry-refused');
+      expect(!!refused).toBe(button[0] !== 'Try again');
+      if (refused) expect(refused).toHaveTextContent(/^Can't try the same install again/);
       cleanup();
     }
   });
@@ -346,7 +357,7 @@ describe('the Operating system slot', () => {
     server.installs = [install('a', 90, mayHaveChanged(ago(80))), install('b', 60, notStarted(ago(50)))];
     const os = await card();
     expect(status(os)).toHaveAttribute('data-state', 'Unknown');
-    expect(within(os).getByTestId('fleet-plugin-os-last-attempt')).toHaveTextContent(CAUSES.installerNotStarted.message);
+    expect(within(os).getByTestId('fleet-outcome-facts')).toHaveTextContent(CAUSES.installerNotStarted.message);
     expect(buttons(os)).toEqual(['Reinstall']);
   });
 
@@ -355,7 +366,7 @@ describe('the Operating system slot', () => {
     server.installs = [A, install('b', 60, notStarted(ago(50)), replaces('a'))];
     const os = await card();
     expect(status(os)).toHaveAttribute('data-state', 'Installed');
-    expect(within(os).getByTestId('fleet-last-install')).toHaveTextContent(LAST_INSTALL_WORDS.Failed.customer);
+    expect(within(os).getByTestId('fleet-outcome-facts')).toHaveTextContent(INSTALL_RESULT_WORDS.Failed.customer);
     expect(within(os).getByText('ssh debian@203.0.113.7')).toBeInTheDocument();
   });
 
@@ -504,29 +515,31 @@ describe('the Operating system slot', () => {
 describe('while no installs are offered', () => {
   beforeEach(() => (installs.offered = false));
 
-  it('says so in one line on an empty machine, with no button', async () => {
+  it('gives the install command with Copy on an empty machine, and no button', async () => {
     const os = await card();
-    expect(os.textContent).toBe(`${INSTALL_WORDS.title}${OS_STATE_WORDS.NotInstalled.customer}${INSTALL_WORDS.off}`);
-    expect(buttons(os)).toEqual([]);
-    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent('Assigned · on');
-    expect(screen.queryByText('Address set at first boot')).toBeNull();
+    expect(os).toHaveTextContent(INSTALL_WORDS.start);
+    expect(os.querySelector('code')?.textContent).toBe('datumctl metal install m --image <image> --ssh-key <your-key.pub> --project p1');
+    expect(os).toHaveTextContent(INSTALL_WORDS.imagesHint);
+    expect(buttons(os)).toEqual(['Copy']);
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('still shows an installed system and its login, without Reinstall', async () => {
+  it('shows an installed system, its login and the reinstall command', async () => {
     server.machine = running('a');
     server.installs = [A];
     const os = await card();
     expect(os).toHaveTextContent('Debian 12');
     expect(os).toHaveTextContent('ssh debian@203.0.113.7');
-    expect(buttons(os)).toEqual(['Copy']);
+    expect(within(os).getAllByTestId('fleet-command').at(-1)?.querySelector('code')?.textContent).toBe('datumctl metal reinstall m --image debian-12 --ssh-key <your-key.pub> --replaces a --project p1');
+    expect(buttons(os)).toEqual(['Copy', 'Copy']);
   });
 
-  it('still says how an install ended, without offering another', async () => {
+  it('puts the next command in the rows of how an install ended', async () => {
     for (const ended of [notStarted, imageGone, mayHaveChanged]) {
       server.installs = [install('b', 30, ended(ago(29)))];
       const os = await card();
-      expect(within(os).getByTestId('fleet-plugin-os-last-attempt')).toBeInTheDocument();
-      expect(buttons(os)).toEqual([]);
+      const rows = within(os).getByTestId('fleet-outcome-facts');
+      expect(within(rows).getByTestId('fleet-plugin-os-action').querySelector('code')?.textContent).toMatch(/^datumctl metal install m --image \S+ --ssh-key <your-key.pub> (--name b-2 )?--project p1$/);
       cleanup();
     }
   });

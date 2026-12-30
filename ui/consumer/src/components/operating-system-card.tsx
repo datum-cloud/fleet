@@ -8,6 +8,7 @@ import {
   predecessorOf,
   type Install,
   type Login,
+  type OsImage,
 } from '../installs';
 import { INSTALLS_OFFERED } from '../install-switch';
 import { ApiError, useCancelInstall } from '../lib/api';
@@ -17,38 +18,40 @@ import {
   readInstallationOutcome,
   readInstallationSteps,
   readInstallationWaiting,
+  type OsImageView,
   type OsStatusView,
   type OutcomeView,
 } from '../../../shared/machine-status';
+import { installCommand, retryName } from '../../../shared/metal-commands';
 import { formatDuration } from '../../../shared/time';
 import {
   CommandSnippet,
   LastInstall,
-  OperationOutcome,
   OperationSteps,
   OsStatus,
+  OutcomeFacts,
   stepsProps,
   TipContent,
   useNow,
   When,
+  type OperationStep,
 } from '../../../shared/ui';
-import { ERASE_STEP_WORDS, INSTALL_WORDS } from '../../../shared/wording';
+import { ERASE_WORDS, INSTALL_STEP_WORDS, INSTALL_WORDS, OUTCOME_FACT_WORDS, type InstallStepKey } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { toast } from '@datum-cloud/datum-ui/toast';
-import { DownloadIcon, RotateCcwIcon } from 'lucide-react';
+import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
+import { CheckIcon, DownloadIcon, RotateCcwIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useParams } from 'react-router';
 
 const WORDS = INSTALL_WORDS;
 
+type Action = 'install' | 'reinstall' | 'retry';
+
 function Muted({ children }: { children: ReactNode }) {
   return <span className="text-muted-foreground text-sm">{children}</span>;
-}
-
-function Heading({ children }: { children: ReactNode }) {
-  return <h2 className="min-w-0 text-base font-semibold wrap-anywhere">{children}</h2>;
 }
 
 function Row({ children }: { children: ReactNode }) {
@@ -66,91 +69,77 @@ function LoginLines({ user, address, reinstalled }: Required<Login> & { reinstal
   );
 }
 
-// Why nothing can be installed on a server with nothing on it.
-const noneWords = (machine: MachineDetail) => (!INSTALLS_OFFERED && !machine.deletingSince ? WORDS.off : undefined);
-
-/** How the last attempt ended, as text: the outcome, its cause and the disk. */
-function LastAttempt({ outcome, now }: { outcome: OutcomeView; now: number }) {
+/** The build in plain words, with the exact image in its tooltip. Nothing for an image without a build date. */
+function Build({ image }: { image?: OsImageView }) {
+  if (!image?.build) return null;
   return (
-    <div className="flex min-w-0 flex-col gap-1 text-sm" data-testid="fleet-plugin-os-last-attempt">
-      <Row>
-        <OperationOutcome outcome={outcome} icon />
-        {outcome.endedAt && (
-          <Muted>
-            <When at={outcome.endedAt} form="relative" now={now} />
-          </Muted>
-        )}
-      </Row>
-      {outcome.cause && <span>{outcome.cause}</span>}
-      {outcome.disk && <span>{outcome.disk.sentence}</span>}
-    </div>
+    <Tooltip message={<TipContent title={image.name} />}>
+      <span className="text-muted-foreground cursor-default text-sm" tabIndex={0} data-testid="fleet-plugin-os-build">
+        {image.build}
+      </span>
+    </Tooltip>
   );
 }
 
-function failureTip(os: OsStatusView, outcome: OutcomeView | undefined, now: number) {
-  const failure = os.lastFailure;
-  if (!failure) return undefined;
+/** What a reinstall changes: "1 Dec → 15 Dec build", or the image it replaces. */
+function Change({ from, to }: { from?: OsImageView; to?: OsImageView }) {
+  if (!from || !to) return <Build image={to} />;
+  if (from.label !== to.label) return <Muted>{WORDS.replacesImage(from.label)}</Muted>;
+  const day = (build?: string) => build?.replace(/ build$/, '');
+  if (!from.build || !to.build || from.build === to.build) return <Build image={to} />;
   return (
-    <TipContent title={failure.image ? `${failure.image.label} · ${failure.resultLabel}` : failure.resultLabel} time={failure.endedAt && <When at={failure.endedAt} form="absolute" now={now} />}>
-      {outcome?.cause}
-    </TipContent>
+    <Tooltip message={<TipContent title={`${from.name} → ${to.name}`} />}>
+      <span className="text-muted-foreground cursor-default text-sm" tabIndex={0} data-testid="fleet-plugin-os-build">
+        {WORDS.buildChange(day(from.build)!, day(to.build)!)}
+      </span>
+    </Tooltip>
   );
 }
 
-function State({ machine, os, installs, offersInstall, now }: {
-  machine: MachineDetail;
-  os: OsStatusView;
-  installs?: Install[];
-  /** The slot has the button of a first install. */
-  offersInstall: boolean;
-  now: number;
-}) {
-  const attempt = namedInstall(machine, installs, os.attempt?.installation);
-  const failed = namedInstall(machine, installs, os.lastFailure?.installation);
-  const outcome = failed && readInstallationOutcome(failed.raw);
-  if (os.state === 'NotInstalled' && offersInstall && !os.lastFailure) {
-    return (
-      <>
-        <Heading>{WORDS.start}</Heading>
-        <Muted>{WORDS.startNote}</Muted>
-      </>
-    );
-  }
-  const none = os.state === 'NotInstalled' ? noneWords(machine) : undefined;
+/** The five customer steps of an install that has none yet, all to come. */
+const pendingSteps = (): OperationStep[] =>
+  (Object.keys(INSTALL_STEP_WORDS) as InstallStepKey[]).map((name) => ({ label: INSTALL_STEP_WORDS[name].customer, state: 'Pending' }));
+
+const elapsed = (from: string | undefined, now: number) => {
+  const ms = from ? now - Date.parse(from) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? WORDS.soFar(formatDuration(ms)) : undefined;
+};
+
+/** The install that waits or runs: its sentence while it waits, and its five steps. */
+function Attempt({ os, attempt, now }: { os: OsStatusView; attempt?: Install; now: number }) {
   const steps = attempt && readInstallationSteps(attempt.raw.status?.progress, now);
   // An admitted install reads Installing before its first step: it may still
   // wait for the site, the server or the install before it, and says so.
   const waiting = os.state === 'Waiting' || !steps ? readInstallationWaiting(attempt?.raw) : undefined;
-  const since = attempt?.createdAt ? now - Date.parse(attempt.createdAt) : NaN;
+  const reinstall = os.state === 'Reinstalling';
   return (
     <>
-      <Row>
-        <h2 className="sr-only">{WORDS.title}</h2>
-        <OsStatus os={os} />
-        {os.image?.build && (
-          <Muted>
-            <span title={os.image.name}>{os.image.build}</span>
-          </Muted>
-        )}
-        {os.lastFailure && <LastInstall result={os.lastFailure.result} tip={failureTip(os, outcome, now)} />}
-      </Row>
-      {os.state === 'Installed' && os.current?.installedAt && (
-        <Muted>
-          {WORDS.installed} <When at={os.current.installedAt} form="relative" now={now} />
-        </Muted>
+      {waiting?.message && <Muted>{waiting.message}</Muted>}
+      {attempt && (
+        <OperationSteps
+          {...(steps ? stepsProps(steps) : { steps: pendingSteps() })}
+          now={now}
+          label={reinstall ? WORDS.actions.reinstall : WORDS.title}
+        />
       )}
-      {waiting?.message && (
-        <Row>
-          <Muted>{waiting.message}</Muted>
-          {Number.isFinite(since) && since >= 0 && <Muted>{WORDS.soFar(formatDuration(since))}</Muted>}
-        </Row>
-      )}
-      {none && <Muted>{none}</Muted>}
-      {/* The chip already says Erasing; the step adds what comes before and after. */}
-      {machine.eraseStep && os.state === 'Erasing' && machine.eraseStep !== ERASE_STEP_WORDS.Erasing.customer && <Muted>{machine.eraseStep}</Muted>}
-      {steps && (os.state === 'Installing' || os.state === 'Reinstalling') && <OperationSteps {...stepsProps(steps)} now={now} label={WORDS.title} />}
-      {outcome && <LastAttempt outcome={outcome} now={now} />}
     </>
+  );
+}
+
+/** A release's erase: its four customer steps, and "Disks erased" only once the result proved it. */
+function Erase({ machine, now }: { machine: MachineDetail; now: number }) {
+  const erase = machine.erase;
+  if (!erase) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-testid="fleet-plugin-os-erase">
+      <OperationSteps {...stepsProps(erase.steps)} fold={false} now={now} label={ERASE_WORDS.title} />
+      {erase.proven && (
+        <span className="inline-flex items-center gap-1.5 text-sm" data-testid="fleet-plugin-disks-erased">
+          <CheckIcon size={14} aria-hidden className="fleet-ok" />
+          {ERASE_WORDS.proven}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -198,21 +187,59 @@ function requestFor(machine: MachineDetail, installs: Install[] | undefined): Om
   };
 }
 
-function Action({
-  machine,
-  installs,
-  onInstall,
-}: {
+/**
+ * The datumctl command for an action, as the page would ask for it: the
+ * failed install's image for Try again and after a failure, the current one
+ * for a reinstall. A retry of the same image needs its own name, or the
+ * command finds the failed request again.
+ */
+export function actionCommand(action: Action, machine: MachineDetail, installs: Install[] | undefined, images: OsImage[] | undefined, project: string | undefined): { command: string; verb: 'install' | 'reinstall'; note?: string } {
+  const os = machine.os;
+  const failed = namedInstall(machine, installs, os?.lastFailure?.installation);
+  const current = namedInstall(machine, installs, os?.current?.installation);
+  const from = action === 'install' ? failed : (failed ?? current);
+  const earlier = from?.image ?? (action === 'install' ? undefined : os?.image?.name);
+  const listed = earlier ? images?.find((i) => i.name === earlier) : undefined;
+  // An image the catalog no longer offers is not suggested again: the customer picks one.
+  const image = listed && !listed.offered ? undefined : earlier;
+  const offered = image ? listed : undefined;
+  const keys = offered ? offered.takesKeys : from ? from.keys.length > 0 : true;
+  const replaces = machine.currentInstallation;
+  const again = !!failed && failed.image === image;
+  // With no current installation the command line takes a first install
+  // (predecessor None), even where an attempt may have written the disk.
+  const verb = replaces ? 'reinstall' : 'install';
+  const command = installCommand({
+    verb,
+    machine: machine.name,
+    image,
+    keys,
+    replaces,
+    name: again ? retryName(failed.name, (installs ?? []).map((i) => i.name)) : undefined,
+    project,
+  });
+  return { command, verb, note: image ? undefined : WORDS.imagesHint };
+}
+
+/** One action: a button once installs are offered in the portal, else its command with Copy. */
+function ActionControl({ action, machine, installs, images, onInstall }: {
+  action: Action;
   machine: MachineDetail;
   installs?: Install[];
+  images?: OsImage[];
   onInstall: (request: Omit<InstallRequest, 'id'>) => void;
 }) {
-  if (machine.os?.state === 'Waiting') {
-    const attempt = namedInstall(machine, installs, machine.os.attempt?.installation);
-    return !machine.deletingSince && attempt && canCancel(attempt) ? <CancelButton install={attempt} /> : null;
+  const { projectId } = useParams<{ projectId: string }>();
+  if (!INSTALLS_OFFERED) {
+    const { command, verb, note } = actionCommand(action, machine, installs, images, projectId);
+    // The label names the command shown: a reinstall with nothing to replace is an install.
+    const label = action === 'retry' ? WORDS.actions.retry : WORDS.actions[verb];
+    return (
+      <div className="fleet-slot-action flex min-w-0 flex-col" data-testid="fleet-plugin-os-action" data-action={action}>
+        <CommandSnippet label={label} command={command} note={note} />
+      </div>
+    );
   }
-  const action = installAction(machine, installs);
-  if (!action) return null;
   const first = action === 'install';
   return (
     <Button
@@ -220,6 +247,8 @@ function Action({
       theme={first ? 'solid' : 'outline'}
       size="small"
       htmlType="button"
+      data-testid="fleet-plugin-os-action"
+      data-action={action}
       icon={<Icon icon={first ? DownloadIcon : RotateCcwIcon} size={14} />}
       onClick={() => onInstall(requestFor(machine, installs))}>
       {WORDS.actions[action]}
@@ -227,14 +256,41 @@ function Action({
   );
 }
 
+/** Why Try again isn't offered, as one muted line under what the customer can do instead. */
+function RetryRefused({ outcome }: { outcome: OutcomeView }) {
+  return (
+    <p className="text-muted-foreground m-0 text-xs" data-testid="fleet-plugin-retry-refused">
+      {OUTCOME_FACT_WORDS.retryRefused(outcome.retry?.reason)}
+    </p>
+  );
+}
+
+/** How the last attempt ended: the ending once, its rows, what to do next, and its steps with the one it stopped at. */
+function LastAttempt({ failed, image, outcome, next, now }: { failed: Install; image?: OsImageView; outcome: OutcomeView; next?: ReactNode; now: number }) {
+  const steps = readInstallationSteps(failed.raw.status?.progress, now);
+  const label = image?.label ?? failed.image;
+  return (
+    <OutcomeFacts
+      outcome={outcome}
+      now={now}
+      label={WORDS.lastAttempt}
+      subject={<span data-testid="fleet-plugin-os-last-image">{label}</span>}
+      next={next}
+      steps={steps && <OperationSteps {...stepsProps(steps)} now={now} label={WORDS.lastAttempt} />}
+    />
+  );
+}
+
 /**
- * The machine's operating system, as the Machine's own OS status says, with
- * the steps of the install that runs and how the last one ended. A failed
- * read of the installs leaves the status and offers nothing.
+ * The machine's operating system, as the Machine's own OS status says: the
+ * state, the build, the steps of the install that waits or runs, how the last
+ * one ended, the login, and what to do next. A failed read of the installs
+ * leaves the status and offers nothing.
  */
 export function OperatingSystemSlot({
   machine,
   installs,
+  images,
   failed,
   onRetry,
   onInstall,
@@ -242,6 +298,8 @@ export function OperatingSystemSlot({
   machine: MachineDetail;
   /** Absent until read, and when the read was refused. */
   installs?: Install[];
+  /** The project's images, to tell whether one takes SSH keys. */
+  images?: OsImage[];
   /** The latest read of the installs failed. */
   failed: boolean;
   onRetry: () => void;
@@ -250,36 +308,82 @@ export function OperatingSystemSlot({
   const now = useNow(10_000);
   const os = machine.os;
   const read = failed ? undefined : installs;
-  const offersInstall = !!read && installAction(machine, read) === 'install';
-  const current = os?.state === 'Installed' ? namedInstall(machine, installs, os.current?.installation) : undefined;
-  const { user, address } = current?.login ?? {};
+  const action = read ? installAction(machine, read) : undefined;
   const blocked = isReleaseBlocked(machine);
   // Fleet keeps no OS status of a server held only as an allocation, where it installs nothing.
   const unavailable = !os && hasServer(machine) && isAllocationOnly(machine);
   // The server card says that there is no server, so the slot does not.
   if ((!os || !hasServer(machine)) && !blocked && !unavailable) return null;
+
+  const active = os?.state === 'Waiting' || os?.state === 'Installing' || os?.state === 'Reinstalling';
+  const attempt = active ? namedInstall(machine, installs, os?.attempt?.installation) : undefined;
+  const current = os?.state === 'Installed' ? namedInstall(machine, installs, os.current?.installation) : undefined;
+  const lastFailed = os && !active ? namedInstall(machine, installs, os.lastFailure?.installation) : undefined;
+  const outcome = lastFailed && readInstallationOutcome(lastFailed.raw);
+  const start = os?.state === 'NotInstalled' && action === 'install' && !outcome;
+  const { user, address } = current?.login ?? {};
+  // A login is only for an install that took SSH keys.
+  const keyed = !!current && current.keys.length > 0;
+
+  const control = action && <ActionControl action={action} machine={machine} installs={read} images={images} onInstall={onInstall} />;
+  // After a failure the Next row holds one thing, what the customer can do,
+  // and a muted line saying why that is not Try again.
+  const refused = !!outcome?.retry && !outcome.retry.safe && action !== 'retry';
+  const next =
+    outcome && (control || refused) ? (
+      <div className="flex min-w-0 flex-col gap-1">
+        {control}
+        {refused && <RetryRefused outcome={outcome} />}
+      </div>
+    ) : undefined;
+  const cancel = os?.state === 'Waiting' && !machine.deletingSince && !failed && attempt && canCancel(attempt) ? <CancelButton install={attempt} /> : null;
+
   return (
     <Card
       size="sm"
       role="region"
       aria-label={WORDS.title}
-      className={offersInstall ? 'fleet-next' : undefined}
+      className={start ? 'fleet-next' : undefined}
       data-testid="fleet-plugin-os-card"
       data-state={os?.state}>
-      <CardContent className="flex flex-col gap-3">
+      <CardContent className="flex flex-col gap-4">
         {blocked && <span className="text-sm">{WORDS.releaseBlocked}</span>}
         {unavailable && <Muted>{WORDS.unavailable}</Muted>}
         {os && (
-          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
-            <div className="fleet-slot-state flex min-w-0 flex-col gap-2" data-login={address ? os.state : undefined}>
-              <State machine={machine} os={os} installs={installs} offersInstall={offersInstall} now={now} />
-              {os.state === 'Installed' && current && !user && <Muted>{WORDS.loginMissing}</Muted>}
-              {user && !address && <Muted>{WORDS.loginNoAddress(user)}</Muted>}
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+            <div className="fleet-slot-state flex min-w-0 flex-col gap-2" data-login={user && address ? os.state : undefined}>
+              <h2 className="sr-only">{WORDS.title}</h2>
+              {start ? (
+                <>
+                  <span className="text-base font-semibold">{WORDS.start}</span>
+                  <Muted>{WORDS.startNote}</Muted>
+                </>
+              ) : (
+                <Row>
+                  <OsStatus os={os} prominent />
+                  {os.state === 'Reinstalling' ? <Change from={os.current?.image} to={os.attempt?.image} /> : <Build image={os.image} />}
+                  {active && <Muted>{elapsed(attempt?.createdAt, now)}</Muted>}
+                  {os.state === 'Erasing' && <Muted>{elapsed(machine.deletingSince, now)}</Muted>}
+                  {/* Only when the ending can't be shown below: the marker and the panel say the same. */}
+                  {os.lastFailure && !outcome && <LastInstall result={os.lastFailure.result} />}
+                </Row>
+              )}
+              {os.state === 'Installed' && os.current?.installedAt && (
+                <Muted>
+                  {WORDS.installed} <When at={os.current.installedAt} form="relative" now={now} />
+                </Muted>
+              )}
+              {keyed && !user && <Muted>{WORDS.loginMissing}</Muted>}
+              {keyed && user && !address && <Muted>{WORDS.loginNoAddress(user)}</Muted>}
             </div>
-            {user && address && <LoginLines user={user} address={address} reinstalled={!!current?.replaces} />}
-            {!failed && <Action machine={machine} installs={read} onInstall={onInstall} />}
+            {keyed && user && address && <LoginLines user={user} address={address} reinstalled={!!current?.replaces} />}
+            {!failed && !outcome && control}
+            {cancel}
           </div>
         )}
+        {os && active && <Attempt os={os} attempt={attempt} now={now} />}
+        {os?.state === 'Erasing' && <Erase machine={machine} now={now} />}
+        {lastFailed && outcome && <LastAttempt failed={lastFailed} image={os?.lastFailure?.image} outcome={outcome} next={failed ? undefined : next} now={now} />}
         {failed && <RefreshFailed what={WORDS.refreshWhat} onRetry={onRetry} />}
       </CardContent>
     </Card>

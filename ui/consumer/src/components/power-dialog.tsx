@@ -45,7 +45,9 @@ const DESCRIPTION: Record<PowerState, string> = {
 
 /**
  * The header's Power menu: the one next power state, and Restart for a
- * server that is on. All are off while an
+ * server that is on. Restart is off while power is set to Off, which the
+ * menu says: the server stays off, and Fleet ends a restart of a server that
+ * is off as failed. All are off while an
  * operating system is installing, because each would stop the installer. The
  * menu then says so, because a disabled item gets no hover or focus.
  */
@@ -64,7 +66,10 @@ export function PowerMenu({
   onRestart: () => void;
 }) {
   const noteId = useId();
+  const refusedId = useId();
   const states: PowerState[] = [nextPower(machine)];
+  // While the lasting setting is Off the server stays off, and a restart of it ends failed, so the menu says why there is none.
+  const setOff = machine.powerIntent === 'Off';
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger ref={buttonRef} asChild>
@@ -79,7 +84,7 @@ export function PowerMenu({
           <Icon icon={ChevronDownIcon} size={14} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : undefined}>
+      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : setOff ? refusedId : undefined}>
         {installing && (
           <DropdownMenuLabel id={noteId} className="text-muted-foreground text-xs font-normal">
             {INSTALL_WORDS.powerOff}
@@ -95,11 +100,16 @@ export function PowerMenu({
             {MENUS.turn[state]}
           </DropdownMenuItem>
         ))}
-        {machine.powerObserved === 'On' && (
-          <DropdownMenuItem disabled={installing} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
+        {(machine.powerObserved === 'On' || setOff) && (
+          <DropdownMenuItem disabled={installing || setOff} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
             <Icon icon={RotateCwIcon} size={14} />
             {MENUS.restart}
           </DropdownMenuItem>
+        )}
+        {setOff && !installing && (
+          <DropdownMenuLabel id={refusedId} className="text-muted-foreground text-xs font-normal">
+            {MENUS.restartRefused}
+          </DropdownMenuLabel>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -6,15 +6,17 @@ import { OperatingSystemSlot } from '../components/operating-system-card';
 import { PowerDialog, PowerMenu, PowerRequestNote, RestartDialog } from '../components/power-dialog';
 import { Readings } from '../components/readings';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
+import { NetworkCard } from '../components/network-card';
 import { ServerCard } from '../components/server-card';
+import { StorageCard } from '../components/storage-card';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
 import { machineHistory } from '../history';
-import { canInstall, hasRunningJob, installAction, namedInstall } from '../installs';
+import { canInstall, hasRunningJob } from '../installs';
 import { osInstalling } from '../../../shared/machine-status';
 import { When } from '../../../shared/ui';
 import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
 import { machineChip } from '../machine-chip';
-import { hasServer, serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
+import { hasServer, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
@@ -32,19 +34,15 @@ import { useParams } from 'react-router';
 
 const WORDS = MACHINE_PAGE_WORDS;
 
-// Where it is, and since when it is the customer's. The Bound condition's time
-// is only its last change, so it counts only while Bound is True.
+// Where it is, and since when it is being released.
 function Subline({ machine }: { machine: MachineDetailModel }) {
-  const bound = machine.conditions.find((c) => c.type === 'Bound');
-  const since = bound?.status === 'True' && !serverGone(machine) ? bound.lastTransitionTime : undefined;
-  const date = machine.deletingSince ?? since;
   return (
     <span className="text-muted-foreground text-sm">
       {machine.placement ?? machine.location}
-      {date && (
+      {machine.deletingSince && (
         <>
-          {` · ${machine.deletingSince ? WORDS.releasingSince : WORDS.dedicatedSince} `}
-          <When at={date} form="absolute" />
+          {` · ${WORDS.releasingSince} `}
+          <When at={machine.deletingSince} form="absolute" />
         </>
       )}
     </span>
@@ -104,14 +102,6 @@ export default function MachineDetail() {
   const installs = installsRefused ? undefined : installsRead.data;
   const installing = osInstalling(machine?.os);
   const installRunning = !!machine && !!installs && hasRunningJob(machine, installs);
-  const login = machine?.os?.state === 'Installed' ? namedInstall(machine, installs, machine.os.current?.installation)?.login : undefined;
-
-  // Only an install sets the address. Without one on offer or on its way, none is to come.
-  const addressComing =
-    !!machine &&
-    !!installs &&
-    !installsRead.error &&
-    (installAction(machine, installs) === 'install' || (canInstall(machine) && (installing || machine.os?.state === 'Waiting')));
 
   // The request stays while the dialog closes. It is dropped when the page
   // would no longer offer it, such as once the machine is being released.
@@ -181,10 +171,17 @@ export default function MachineDetail() {
       {machine && (
         <>
           {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
-          <ServerCard machine={machine} login={login?.address} addressComing={addressComing} />
+          <ServerCard machine={machine} />
+          {hasServer(machine) && (
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <NetworkCard machine={machine} />
+              <StorageCard machine={machine} />
+            </div>
+          )}
           <OperatingSystemSlot
             machine={machine}
             installs={installs}
+            images={images}
             failed={!!installsRead.error}
             onRetry={() => void installsRead.refetch()}
             onInstall={(next) => {
