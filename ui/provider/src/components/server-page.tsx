@@ -1,6 +1,6 @@
 // The staff Server page: the Device page, for a Device that is a server
 // (proposal §3 "The Server page", slice 6). A condensed header with the Power,
-// Qualify, Wipe and Recover actions, then one column of cards (server-cards.tsx), every one the same
+// Qualify, Wipe and Recover actions, then one column of cards (server-cards/), every one the same
 // datum-ui Card, with
 // no tabs: what is it and is it OK first, the hardware and its cabling after,
 // and History and Records collapsed at the bottom. Non-server Devices keep the
@@ -51,7 +51,7 @@ export function ServerActions({ device }: { device: RawDevice }) {
 /**
  * The Server page's parts, built on the Device page's (deviceDetail): its
  * issues, its BMC and discovery facts and its component view are reused as
- * cards (server-cards.tsx). There are no tabs; an issue's Review link goes to
+ * cards (server-cards/). There are no tabs; an issue's Review link goes to
  * the card that shows it.
  */
 export function serverDetail(device: RawDevice, helpers: DetailHelpers, base: DetailView, locationEditor?: ReactNode): DetailView {

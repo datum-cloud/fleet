@@ -1802,6 +1802,7 @@ export const OPERATIONS_WORDS = {
     DeviceWipe: { running: 'Wiping', ended: 'Wipe' },
     DeviceWipeRequest: { running: 'Wipe request', ended: 'Wipe request' },
     DeviceInstallation: { running: 'Installing', ended: 'Install' },
+    DeviceBMCReset: { running: 'Resetting BMC', ended: 'BMC reset' },
   },
   kindFilter: {
     DevicePowerOperation: 'Power',
@@ -1809,6 +1810,7 @@ export const OPERATIONS_WORDS = {
     DeviceWipe: 'Wipe',
     DeviceWipeRequest: 'Wipe request',
     DeviceInstallation: 'Install',
+    DeviceBMCReset: 'BMC reset',
   },
   phases: {
     Pending: 'Waiting to start',

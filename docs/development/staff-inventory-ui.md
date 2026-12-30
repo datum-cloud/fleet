@@ -1268,7 +1268,7 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 - **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
   in `lib/server-page.ts`); see
   [Server test and Device function](#server-test-and-device-function).
-- **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
+- **Header** (`ServerHeader` in `components/server-cards/header.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state with its age, as the
   site page's header. The age, and the mark on an old read, are those of
@@ -1335,7 +1335,7 @@ and `server-page-history`.
 - **Operations (slice P4).** A Server page's Recent operations card reads
   each operation through `operationView` (`lib/operations.ts`), the same
   reading as the Servers list's Operation column and the Operations page. The
-  card reads the five operation kinds once (the same query as the Operations
+  card reads the six operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
 
@@ -1538,7 +1538,7 @@ A Device that is not a server opens the Server page's layout: the same
 header and the same `SiteSection` cards, one card per topic, no tabs and no
 hint sentences (`components/device-page.tsx`). It shares the header, the
 Identity, Location and Recent operations cards and the collapsed cards with
-the Server page (`components/server-cards.tsx`).
+the Server page (`components/server-cards/`).
 
 - **Header** (`DeviceHeader`). The name, a badge for the Device's function
   (Network, Power or Passive), a lifecycle badge when the record is not

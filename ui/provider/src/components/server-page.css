@@ -4,7 +4,7 @@
 .server-actions .inventory-management-compact,.server-actions .inventory-power-control { display:contents; }
 /* The record page's tabs scroll sideways on a phone instead of widening the page. */
 .inventory-record-tabs [role="tablist"] { max-width:100%; overflow-x:auto; }
-/* The cards (server-cards.tsx): Identity, Location and Power and health in
+/* The cards (server-cards/): Identity, Location and Power and health in
    one row, Network two columns wide beside Lifecycle, Recent operations across. Cards in a row share its height. */
 .fleet-server-cards { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
 .fleet-server-cards > * { min-width:0; }

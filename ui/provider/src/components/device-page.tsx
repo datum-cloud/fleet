@@ -1,5 +1,5 @@
 // The Device page for a network, power or passive Device: the Server page's
-// header and cards (server-cards.tsx), one card per topic and no tabs. The
+// header and cards (server-cards/), one card per topic and no tabs. The
 // cards follow the Device's function and the fields Fleet records for it:
 // network gets Ports and cabling (the Server page's component view), power gets Outlets and feeds, both get
 // Management when an address is recorded and Recent operations when there are
