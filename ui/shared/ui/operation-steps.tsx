@@ -9,7 +9,7 @@ import { TipContent } from './tip';
 import { When } from './when';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
-import { CheckIcon, CircleIcon, FlagIcon, MinusIcon, RotateCcwIcon, ServerIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
+import { CheckIcon, CircleIcon, CircleStopIcon, FlagIcon, MinusIcon, ServerIcon, TriangleAlertIcon, XIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export interface OperationStep {
@@ -32,7 +32,8 @@ const MARK: Record<StepStateKey, ReactNode> = {
   Skipped: <MinusIcon size={14} aria-hidden />,
   Failed: <XIcon size={14} aria-hidden />,
   Cancelled: <MinusIcon size={14} aria-hidden />,
-  Unknown: <RotateCcwIcon size={14} aria-hidden />,
+  // Stopped without a known result: a neutral mark, as red is for a failed step.
+  Unknown: <CircleStopIcon size={14} aria-hidden />,
 };
 
 const duration = (step: OperationStep, now: number) => {

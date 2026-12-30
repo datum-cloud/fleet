@@ -19,6 +19,7 @@ export const FLEET_SHARED_CSS = `
 .fleet-steps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .fleet-step { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; min-height: 2rem; padding: 0.25rem 0.5rem; border-radius: 0.375rem; font-size: 0.875rem; }
 .fleet-step[data-state="Pending"], .fleet-step[data-state="Skipped"] { color: var(--muted-foreground); }
+.fleet-step[data-state="Unknown"] .fleet-step-mark { color: var(--muted-foreground); }
 .fleet-step[data-state="Running"] .fleet-step-name, .fleet-step[data-state="Stalled"] .fleet-step-name, .fleet-step[data-state="Failed"] .fleet-step-name { font-weight: 600; }
 .fleet-step[data-state="Stalled"] { background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .fleet-step[data-state="Stalled"] .fleet-step-mark, .fleet-step[data-state="Stalled"] .fleet-step-note { color: color-mix(in srgb, var(--warning) 60%, var(--foreground)); }

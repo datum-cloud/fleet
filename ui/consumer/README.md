@@ -45,7 +45,7 @@ From the top:
    figure counts the ports with a network attached.
 3. **Network** and **Storage**, side by side on a wide screen and stacked on a
    phone, only while the Machine has a server. Network lists each port the
-   server reported, joined by name to `status.network.interfaces`: its speed,
+   server reported, joined by name to `status.network.interfaces`: its speed as a rate (`25G` reads 25 Gb/s),
    the network attached and its addresses with Copy, the external ones marked
    Public, or "Not connected". Only a port whose attach conditions (`Allocated`,
    `Prepared`, `Programmed`) are not all True is marked, "Connecting" or "Not
@@ -223,10 +223,12 @@ The state is a heading when settled, and a chip only for work under way and
 for OS unknown. When the newest attempt since the current system ended without
 success, a panel under the state says how, once: the ending, coloured by its
 result (red only for Failed), the image and when; then rows for the cause, as
-the API wrote it, with whose side it is on, the disk, and Next; then that
-attempt's steps, with the one it stopped at marked. Next holds Try again when
-`outcome.retry.safety` is `Safe`; otherwise a disabled Try again with
-`retry.reason` in its tooltip, beside the reinstall or install. A cancelled
+the API wrote it (the sentence says whose side it is on, so the side label is
+not shown again), the disk, and Next; then that attempt's steps, with a failed
+step red and an interrupted one under a neutral stopped mark. Next holds one
+thing: Try again when `outcome.retry.safety` is `Safe`, otherwise the reinstall
+or install, with one muted line built from `retry.reason` saying why it is not
+Try again. A cancelled
 attempt has no panel. Only when that Installation can't be read does a marker
 beside the state say the ending instead (**Last install failed** and so on).
 
@@ -309,7 +311,9 @@ them when there is none or the catalog no longer offers it; `--ssh-key
 installation for a reinstall; and `--name` with the next unused `-2`, `-3`
 suffix when the failed install used the same image, since the command would
 otherwise find that request again. No command passes `--yes`, so each asks for
-the Machine's name. The command line can't cancel an install, so a waiting
+the Machine's name. Each command's label names its verb, so where the OS is
+unknown and no current installation exists, the command is an install and reads
+**Install operating system**. The command line can't cancel an install, so a waiting
 install keeps its Cancel button.
 
 The tests cover both settings, whatever the constant is. The plugin creates with

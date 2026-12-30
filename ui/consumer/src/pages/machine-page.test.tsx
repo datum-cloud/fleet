@@ -224,6 +224,21 @@ describe('the OS slot', () => {
     expect(screen.queryByTestId('fleet-plugin-os-erase')).toBeNull();
   });
 
+  it('offers one thing next after a failure that may have changed the disk, and says why it is not Try again', () => {
+    open('os-failed');
+    const panel = within(screen.getByTestId('fleet-plugin-os-card')).getByTestId('fleet-outcome-facts');
+    expect(within(panel).queryAllByRole('button', { name: /^try again/i })).toHaveLength(0);
+    expect(within(panel).getAllByTestId('fleet-plugin-os-action')).toHaveLength(1);
+    expect(within(panel).getByTestId('fleet-plugin-retry-refused')).toHaveTextContent(
+      "Can't try the same install again because the disk may have changed, so only a request that replaces what is on it helps.",
+    );
+    // The step it stopped at reads neither as failed nor as a retry.
+    const stopped = within(panel).getAllByTestId('fleet-step').find((step) => step.getAttribute('data-state') === 'Unknown');
+    expect(stopped).toBeTruthy();
+    expect(stopped?.querySelector('.lucide-rotate-ccw')).toBeNull();
+    expect(stopped?.querySelector('.lucide-circle-stop')).not.toBeNull();
+  });
+
   it('says how the last install ended once, as rows, with the step it stopped at red', () => {
     open('os-reinstall-failed');
     const slot = screen.getByTestId('fleet-plugin-os-card');
@@ -232,7 +247,8 @@ describe('the OS slot', () => {
     expect(within(slot).queryByTestId('fleet-last-install')).toBeNull();
     const panel = within(slot).getByTestId('fleet-outcome-facts');
     expect(within(panel).getAllByText(INSTALL_RESULT_WORDS.Failed.customer)).toHaveLength(1);
-    expect(panel).toHaveTextContent("CauseThe server didn't start the installer.On Datum's side");
+    expect(panel).toHaveTextContent("CauseThe server didn't start the installer.Disk");
+    expect(panel).not.toHaveTextContent("On Datum's side");
     expect(panel).toHaveTextContent('DiskUnchanged');
     const failed = within(panel).getAllByTestId('fleet-step').find((step) => step.getAttribute('data-state') === 'Failed');
     expect(failed).toHaveTextContent('Starting the installer');

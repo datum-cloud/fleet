@@ -20,6 +20,7 @@ import {
   readInstallationSteps,
   readInstallationWaiting,
   readOsStatus,
+  portSpeed,
   readPorts,
   readPower,
   STEP_STALLED_AFTER_MS,
@@ -300,7 +301,7 @@ describe('drives', () => {
 });
 
 describe('readPorts', () => {
-  const hardware = { interfaces: [{ name: 'port-1', speed: '25 Gb' }, { name: 'port-2', speed: '25 Gb' }] };
+  const hardware = { interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2', speed: '25G' }] };
   const attached = (conditions: { type: string; status: 'True' | 'False' | 'Unknown'; lastTransitionTime?: string }[]) => ({
     name: 'port-1',
     network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'internal', name: 'production' },
@@ -316,7 +317,7 @@ describe('readPorts', () => {
 
   it('joins each reported port to the network attached by its name, public address first', () => {
     const [one, two] = readPorts({ status: { allocatedHardware: { hardware }, network: { interfaces: [attached(ready)] } } });
-    expect(one).toMatchObject({ name: 'port-1', speed: '25 Gb', network: 'production', state: 'connected', mac: '02:00:00:00:00:01', mtu: 9000, gateways: ['198.51.100.1', '2001:db8::1'], dns: ['198.51.100.53'] });
+    expect(one).toMatchObject({ name: 'port-1', speed: '25 Gb/s', network: 'production', state: 'connected', mac: '02:00:00:00:00:01', mtu: 9000, gateways: ['198.51.100.1', '2001:db8::1'], dns: ['198.51.100.53'] });
     expect(one.addresses.map((a) => [a.address, a.public])).toEqual([
       ['203.0.113.24', true],
       ['198.51.100.24', false],
@@ -369,5 +370,19 @@ describe('word tables beside the readers', () => {
   it('maps each staff wipe step to the customer erase step Fleet puts it in', () => {
     expect(ERASE_CUSTOMER_STEP.BMCErasing).toBe('Erasing');
     expect(new Set(Object.values(ERASE_CUSTOMER_STEP))).toEqual(new Set(['Preparing', 'StartingEraser', 'Erasing', 'Verifying']));
+  });
+});
+
+describe('a port speed', () => {
+  it.each([
+    ['25G', '25 Gb/s'],
+    ['100M', '100 Mb/s'],
+    ['10Gbps', '10 Gb/s'],
+    ['400 GbE', '400 Gb/s'],
+    ['fast', 'fast'],
+    ['', undefined],
+    [undefined, undefined],
+  ] as const)('reads %s as %s', (speed, words) => {
+    expect(portSpeed(speed)).toBe(words);
   });
 });

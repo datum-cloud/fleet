@@ -325,7 +325,8 @@ describe('the Operating system slot', () => {
     expect(within(last).getByTestId('fleet-outcome')).toHaveAttribute('data-tone', tone);
     expect(within(os).getAllByText(INSTALL_RESULT_WORDS[result].customer)).toHaveLength(1);
     expect(last).toHaveTextContent(`Cause${cause}`);
-    expect(last).toHaveTextContent(result === 'NotAccepted' ? CAUSE_SIDE_WORDS.NeedsYou.customer : CAUSE_SIDE_WORDS.ProviderSide.customer);
+    // The cause says whose side it is on, so the side label isn't shown again.
+    expect(last).not.toHaveTextContent(result === 'NotAccepted' ? CAUSE_SIDE_WORDS.NeedsYou.customer : CAUSE_SIDE_WORDS.ProviderSide.customer);
     expect(last).toHaveTextContent(`Disk${DISK_EFFECT_WORDS[disk].label}`);
     expect(within(os).queryByTestId('fleet-last-install')).toBeNull();
     // Only an attempt that ran has steps, and the one it stopped at is marked.
@@ -333,18 +334,20 @@ describe('the Operating system slot', () => {
     expect(steps.length > 0).toBe(result !== 'NotAccepted');
   });
 
-  it('offers Try again only when the outcome says a retry is safe, else shows it off with the reason', async () => {
+  it('offers Try again only when the outcome says a retry is safe, else what to do instead and why', async () => {
     for (const [ended, button] of [
       [notStarted, ['Try again']],
-      [imageGone, ['Try again', 'Install operating system']],
-      [mayHaveChanged, ['Try again', 'Reinstall']],
+      [imageGone, ['Install operating system']],
+      [mayHaveChanged, ['Reinstall']],
     ] as const) {
       server.installs = [install('a', 60, ended(ago(40)))];
       const os = await card();
+      // One control, never a disabled Try again beside it.
       expect(buttons(os)).toEqual(button);
+      expect(within(os).queryAllByRole('button', { name: /try again/i }).filter((b) => (b as HTMLButtonElement).disabled)).toHaveLength(0);
       const refused = within(os).queryByTestId('fleet-plugin-retry-refused');
-      expect(!!refused).toBe(button.length > 1);
-      if (refused) expect(within(refused).getByRole('button')).toBeDisabled();
+      expect(!!refused).toBe(button[0] !== 'Try again');
+      if (refused) expect(refused).toHaveTextContent(/^Can't try the same install again/);
       cleanup();
     }
   });
@@ -374,7 +377,7 @@ describe('the Operating system slot', () => {
     expect(status(os)).toHaveAttribute('data-state', 'Unknown');
     expect(status(os)).toHaveAttribute('data-tone', 'attention');
     expect(os).not.toHaveTextContent(/ssh /);
-    expect(buttons(os)).toEqual(['Try again', 'Reinstall']);
+    expect(buttons(os)).toEqual(['Reinstall']);
   });
 
   it('says installs are not set up on a server assigned without an install disk', async () => {

@@ -305,7 +305,7 @@ describe('PortRow', () => {
   const port = (conditions: { type: string; status: 'True' | 'False' | 'Unknown'; lastTransitionTime?: string }[], extra = {}) =>
     readPorts({
       status: {
-        allocatedHardware: { hardware: { interfaces: [{ name: 'port-1', speed: '25 Gb' }, { name: 'port-2' }] } },
+        allocatedHardware: { hardware: { interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2' }] } },
         network: {
           interfaces: [
             {
@@ -329,7 +329,7 @@ describe('PortRow', () => {
   it('shows name, speed, network and each address with Copy, the public one marked, and no mark when attached', () => {
     render(<PortRow port={port(ready)[0]} now={NOW} />);
     const row = screen.getByTestId('fleet-port');
-    expect(row).toHaveTextContent(/^port-125 Gbproduction203\.0\.113\.24PublicCopy198\.51\.100\.24Copy/);
+    expect(row).toHaveTextContent(/^port-125 Gb\/sproduction203\.0\.113\.24PublicCopy198\.51\.100\.24Copy/);
     expect(screen.queryByTestId('fleet-port-mark')).toBeNull();
     expect(screen.getAllByTestId('fleet-port-address').map((a) => a.hasAttribute('data-public'))).toEqual([true, false]);
     expect(screen.getByRole('button', { name: 'Copy 203.0.113.24' })).toBeInTheDocument();
@@ -378,13 +378,19 @@ describe('OutcomeFacts', () => {
     endedAt: ago(40),
   };
 
-  it('says the ending once, then the cause with whose side it is on, the disk and what is next', () => {
+  it('says the ending once, then the cause, the disk and what is next', () => {
     render(<OutcomeFacts outcome={outcome} now={NOW} subject="Debian 12" next={<span>do this</span>} label="Last install" />);
     const panel = screen.getByRole('group', { name: 'Last install' });
     expect(panel).toHaveAttribute('data-tone', 'danger');
     expect(within(panel).getAllByText('Install failed')).toHaveLength(1);
     expect(panel).toHaveTextContent('Install failedDebian 1240 minutes ago');
-    expect(panel).toHaveTextContent("CauseThe server didn't start the installer.On Datum's sideDiskUnchangedNextdo this");
+    // The cause sentence says whose side it is on, so the side label isn't repeated.
+    expect(panel).toHaveTextContent("CauseThe server didn't start the installer.DiskUnchangedNextdo this");
+  });
+
+  it('shows whose side only when asked for', () => {
+    render(<OutcomeFacts outcome={outcome} now={NOW} side label="Last install" />);
+    expect(screen.getByRole('group', { name: 'Last install' })).toHaveTextContent("CauseThe server didn't start the installer.On Datum's side");
   });
 
   it('leaves out the rows it has nothing for', () => {

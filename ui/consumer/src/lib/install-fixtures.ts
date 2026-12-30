@@ -151,7 +151,8 @@ export const CAUSES = {
   takenBack: { reason: 'ServerTakenBack', side: 'ProviderSide', message: 'The provider took the server back before the install started.' },
 } as const;
 
-const DISK_CHANGED = "The disk may have changed. Reinstall to replace what's on it.";
+// Retry reasons are clauses, as Fleet writes them.
+const DISK_CHANGED = 'the disk may have changed, so only a request that replaces what is on it helps';
 
 export function fixtureInstall(
   machine: string,
@@ -216,7 +217,7 @@ export function fixtureInstallList(): Installation[] {
       imageRef: { name: 'ubuntu-24-04' },
     }),
     fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed(ago(40), 3, { result: 'Interrupted', cause: CAUSES.interrupted, diskEffect: INSTALLATION_DISK_EFFECT.mayHaveChanged, retry: unsafe, next: 'Reinstall' })),
-    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused(ago(59), CAUSES.imageUnavailable, { safety: 'AfterFix', reason: "This image isn't available any more. Choose another image." }, 'ChooseImage'), { imageRef: { name: 'ubuntu-22-04' } }),
+    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused(ago(59), CAUSES.imageUnavailable, { safety: 'AfterFix', reason: 'the same image fails again' }, 'ChooseImage'), { imageRef: { name: 'ubuntu-22-04' } }),
     fixtureInstall('os-reinstall-failed', 'os-reinstall-failed-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall(
       'os-reinstall-failed',
@@ -234,8 +235,8 @@ export function fixtureInstallList(): Installation[] {
       replaces('os-reinstall-lost-a1')
     ),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
-    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused(ago(70), CAUSES.overtaken, { safety: 'AfterFix', reason: 'Another install on this machine came first. Reinstall to replace what the machine runs now.' }, 'Reinstall')),
-    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), STATUS.refused(ago(59), CAUSES.takenBack, { safety: 'Unsafe', reason: 'The provider took the server back before the install started. Create a new machine to install.' }, 'NewMachine')),
+    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused(ago(70), CAUSES.overtaken, { safety: 'AfterFix', reason: 'the Machine runs another install now' }, 'Reinstall')),
+    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), STATUS.refused(ago(59), CAUSES.takenBack, { safety: 'Unsafe', reason: 'the allocation has ended' }, 'NewMachine')),
     fixtureInstall('os-reinstalling', 'os-reinstalling-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN), { imageRef: { name: 'debian-12-20261201' } }),
     fixtureInstall('os-reinstalling', 'os-reinstalling-a2', ago(9), STATUS.installing(ago(8)), replaces('os-reinstalling-a1')),
     fixtureInstall('os-releasing', 'os-releasing-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
@@ -266,7 +267,7 @@ const many = (count: number, size: keyof typeof DRIVES) => Array.from({ length: 
 const serverHardware = (): Hardware => ({
   cpu: { architecture: 'amd64', model: 'AMD EPYC 9745 128-Core Processor                ', cores: 128 },
   memory: { capacity: '1152Gi' },
-  interfaces: [{ name: 'port-1', speed: '25 Gb' }, { name: 'port-2', speed: '25 Gb' }, { name: 'port-3' }, { name: 'port-4' }],
+  interfaces: [{ name: 'port-1', speed: '25G' }, { name: 'port-2', speed: '25G' }, { name: 'port-3' }, { name: 'port-4' }],
 });
 
 const NETWORK_REF = (name: string) => ({ apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name });

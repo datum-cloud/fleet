@@ -2112,7 +2112,8 @@ export const OUTCOME_FACT_WORDS = {
   disk: 'Disk',
   next: 'Next',
   /** Title of a Try again that is not offered; the reason is the API's retry.reason. */
-  retryRefused: "Can't try the same install again",
+  /** Why Try again isn't offered, with the API's reason, a clause such as "the provider must act first". */
+  retryRefused: (reason?: string) => (reason ? `Can't try the same install again because ${reason.replace(/[.\s]+$/, '')}.` : "Can't try the same install again."),
 } as const;
 
 /** The copyable command block. */

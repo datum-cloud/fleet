@@ -592,7 +592,7 @@ export interface PortAddressView {
 export interface PortView {
   /** The interface name, the same on the hardware and the network. */
   name: string;
-  /** As the server's controller reported it; absent when not reported. */
+  /** The link speed as a rate, such as 25 Gb/s; absent when not reported. */
   speed?: string;
   /** The attached network's name. Absent when nothing is attached. */
   network?: string;
@@ -620,6 +620,19 @@ function attachState(status: NetworkInterfaceStatus): Pick<PortView, 'state' | '
   return { state: failed ? 'failing' : 'waiting', step: { type: open.type, since: open.condition?.lastTransitionTime } };
 }
 
+/**
+ * A link speed as a rate: the hardware's "25G" reads "25 Gb/s". A value of
+ * another shape is shown as reported.
+ */
+export function portSpeed(speed: string | undefined): string | undefined {
+  const value = speed?.trim();
+  if (!value) return undefined;
+  const match = /^(\d+(?:\.\d+)?)\s*([kMGT])(?:b(?:it)?(?:ps|\/s)?)?(?:E)?$/i.exec(value);
+  if (!match) return value;
+  const unit = match[2].toLowerCase() === 'k' ? 'k' : match[2].toUpperCase();
+  return `${match[1]} ${unit}b/s`;
+}
+
 function toPort(name: string, speed: string | undefined, status: NetworkInterfaceStatus | undefined): PortView {
   const addresses: PortAddressView[] = [
     ...(status?.externalAddresses ?? []).map((a) => ({ address: a.address, family: a.family, public: true, primary: false })),
@@ -627,7 +640,7 @@ function toPort(name: string, speed: string | undefined, status: NetworkInterfac
   ].filter((a) => !!a.address);
   return {
     name,
-    speed: speed || undefined,
+    speed: portSpeed(speed),
     network: status?.network?.name || undefined,
     addresses,
     mac: status?.macAddress || undefined,

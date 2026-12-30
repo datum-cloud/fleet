@@ -256,16 +256,12 @@ function ActionControl({ action, machine, installs, images, onInstall }: {
   );
 }
 
-/** Try again where a retry isn't safe: shown, but off, with the API's reason. Touch reads the reason in the rows too. */
+/** Why Try again isn't offered, as one muted line under what the customer can do instead. */
 function RetryRefused({ outcome }: { outcome: OutcomeView }) {
   return (
-    <Tooltip message={<TipContent title={OUTCOME_FACT_WORDS.retryRefused}>{outcome.retry?.reason}</TipContent>}>
-      <span className="inline-flex" tabIndex={0} data-testid="fleet-plugin-retry-refused">
-        <Button type="quaternary" theme="outline" size="small" htmlType="button" disabled icon={<Icon icon={RotateCcwIcon} size={14} />}>
-          {WORDS.actions.retry}
-        </Button>
-      </span>
-    </Tooltip>
+    <p className="text-muted-foreground m-0 text-xs" data-testid="fleet-plugin-retry-refused">
+      {OUTCOME_FACT_WORDS.retryRefused(outcome.retry?.reason)}
+    </p>
   );
 }
 
@@ -330,13 +326,15 @@ export function OperatingSystemSlot({
   const keyed = !!current && current.keys.length > 0;
 
   const control = action && <ActionControl action={action} machine={machine} installs={read} images={images} onInstall={onInstall} />;
-  // After a failure the action goes in its Next row, beside a Try again that isn't safe.
+  // After a failure the Next row holds one thing, what the customer can do,
+  // and a muted line saying why that is not Try again.
+  const refused = !!outcome?.retry && !outcome.retry.safe && action !== 'retry';
   const next =
-    outcome && (control || (outcome.retry && !outcome.retry.safe)) ? (
-      <>
-        {outcome.retry && !outcome.retry.safe && action !== 'retry' && <RetryRefused outcome={outcome} />}
+    outcome && (control || refused) ? (
+      <div className="flex min-w-0 flex-col gap-1">
         {control}
-      </>
+        {refused && <RetryRefused outcome={outcome} />}
+      </div>
     ) : undefined;
   const cancel = os?.state === 'Waiting' && !machine.deletingSince && !failed && attempt && canCancel(attempt) ? <CancelButton install={attempt} /> : null;
 
