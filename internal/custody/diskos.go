@@ -41,8 +41,9 @@ func (r DiskRole) known() bool {
 // proves nothing was sent or the disk unchanged, keep the record as it was.
 // Anything else that is not a proven success reads Unknown.
 //
-// drives are the server's drives as discovery last read them. An install's
-// record keeps them, and a wipe's keeps the drives its evidence erased.
+// drives are the server's drives from discovery's last clean read, or none
+// without one. An install's record keeps them, or says it read none, and a
+// wipe's keeps the drives its evidence erased.
 func DiskAfter(previous *ops.DiskOperatingSystem, role DiskRole, result ops.OperationResult, image *ops.DiskImage, drives []string) *ops.DiskOperatingSystem {
 	if !role.known() {
 		return previous
@@ -67,7 +68,8 @@ func DiskAfter(previous *ops.DiskOperatingSystem, role DiskRole, result ops.Oper
 			return unknown(ops.DiskOSImageNotRecorded)
 		}
 		installed, installedAt := *image, at
-		return &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &installed, InstalledAt: &installedAt, Operation: operation, Since: since, DriveSerials: serialSet(drives)}
+		read := serialSet(drives)
+		return &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &installed, InstalledAt: &installedAt, Operation: operation, Since: since, DriveSerials: read, DrivesUnread: read == nil}
 	case DiskErases:
 		erased := erasedDrives(result.Evidence)
 		switch {
@@ -115,17 +117,34 @@ func serialSet(serials []string) []string {
 }
 
 // readDrives are the serial numbers of the drives discovery last read in
-// the Device's System, and whether it read them.
+// the Device's System, and whether that read is clean. A clean read lists at
+// least one drive, and every drive but the BMC's virtual media has a serial
+// that identifies it. Only a clean read can make a record or end one by its
+// set of drives; a serial from any read still shows where that drive is.
 func readDrives(device *inventory.Device) ([]string, bool) {
 	storage := cleaning.StorageOf(device)
 	if storage == nil {
 		return nil, false
 	}
+	physical, blank := 0, false
 	serials := make([]string, 0, len(storage.Drives))
 	for _, drive := range storage.Drives {
+		if cleaning.VirtualMedia(drive) {
+			continue
+		}
+		physical++
+		blank = blank || identityKey(drive.SerialNumber) == ""
 		serials = append(serials, drive.SerialNumber)
 	}
-	return serialSet(serials), true
+	return serialSet(serials), physical > 0 && !blank
+}
+
+// cleanDrives are the drives of the Device's last clean read, or none.
+func cleanDrives(device *inventory.Device) []string {
+	if drives, clean := readDrives(device); clean {
+		return drives
+	}
+	return nil
 }
 
 // installedImage is the image a DeviceInstallation wrote, with the label and
@@ -159,16 +178,15 @@ func (c *Coordinator) recordDisk(spec *ops.DeviceCustodySpec, result ops.Operati
 	if kind.Disk == DiskInstalls && operation != nil && admittedAt(operation, result.Fence) {
 		image = installedImage(operation)
 	}
-	drives, _ := readDrives(device)
-	spec.OperatingSystem = DiskAfter(spec.OperatingSystem, kind.Disk, result, image, drives)
+	spec.OperatingSystem = DiskAfter(spec.OperatingSystem, kind.Disk, result, image, cleanDrives(device))
 }
 
 // diskAdopted is the record an adoption's claim for allocation writes over
 // previous: the server runs a workload Fleet did not install. The adoption
 // is the newer word on the server, so it replaces any record, and keeps
 // that record to put back if the claim is undone. Over an earlier adoption
-// it keeps what that one replaced. drives are the server's drives as
-// discovery last read them.
+// it keeps what that one replaced. drives are the server's drives from
+// discovery's last clean read, or none without one.
 func diskAdopted(previous *ops.DiskOperatingSystem, allocation string, at time.Time, drives []string) *ops.DiskOperatingSystem {
 	adoption := &ops.DiskAdoption{Allocation: allocation}
 	switch {
@@ -177,9 +195,10 @@ func diskAdopted(previous *ops.DiskOperatingSystem, allocation string, at time.T
 		adoption.Replaced = previous.Adoption.Replaced
 	default:
 		adoption.Replaced = &ops.DiskReplaced{State: previous.State, Image: previous.Image, InstalledAt: previous.InstalledAt, Operation: previous.Operation,
-			Reason: previous.Reason, Since: previous.Since, DriveSerials: previous.DriveSerials}
+			Reason: previous.Reason, Since: previous.Since, DriveSerials: previous.DriveSerials, DrivesUnread: previous.DrivesUnread}
 	}
-	return &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: secondAt(at), DriveSerials: serialSet(drives), Adoption: adoption}
+	read := serialSet(drives)
+	return &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: secondAt(at), DriveSerials: read, DrivesUnread: read == nil, Adoption: adoption}
 }
 
 // diskUnadopted is the record once the claim for allocation is undone with
@@ -198,7 +217,7 @@ func diskUnadopted(record *ops.DiskOperatingSystem, allocation string) *ops.Disk
 		state = ops.DiskOSUnknown
 	}
 	return &ops.DiskOperatingSystem{State: state, Image: replaced.Image, InstalledAt: replaced.InstalledAt, Operation: replaced.Operation,
-		Reason: replaced.Reason, Since: replaced.Since, DriveSerials: replaced.DriveSerials}
+		Reason: replaced.Reason, Since: replaced.Since, DriveSerials: replaced.DriveSerials, DrivesUnread: replaced.DrivesUnread}
 }
 
 // diskDrivesChanged returns why the named server's record no longer
@@ -206,38 +225,65 @@ func diskUnadopted(record *ops.DiskOperatingSystem, allocation string) *ops.Disk
 // count:
 //   - DriveMoved: a drive the record was made on is read in another Device
 //     that is not a record of the same server;
-//   - DrivesChanged: the server's own read lists another set of drives than
-//     the record was made on.
+//   - DrivesChanged: the server's own clean read lists another set of drives
+//     than the record was made on.
 //
-// An absent or Unknown record has nothing to lose.
+// An absent or Unknown record has nothing to lose. A record made without a
+// clean read lists no drives, so its server's own read does not end it.
 func diskDrivesChanged(devices []inventory.Device, spec ops.DeviceCustodySpec, name string) ops.DiskOSReason {
 	record := spec.OperatingSystem
 	if record == nil || record.State == ops.DiskOSUnknown || record.Since == nil {
 		return ""
 	}
-	var self *inventory.Device
-	for index := range devices {
-		if devices[index].Name == name {
-			self = &devices[index]
-		}
-	}
-	current := func(device *inventory.Device) ([]string, bool) {
-		drives, read := readDrives(device)
-		return drives, read && !device.Status.Discovery.Inventory.ObservedAt.Before(record.Since)
-	}
+	self := deviceNamed(devices, name)
 	for index := range devices {
 		other := &devices[index]
-		if other.Name == name || self != nil && sameChassis(self, other) {
+		if other.Name == name || self != nil && sameChassis(self, other) || !readSince(other, record.Since) {
 			continue
 		}
-		if drives, read := current(other); read && slices.ContainsFunc(drives, func(serial string) bool { return slices.Contains(record.DriveSerials, serial) }) {
+		if drives, _ := readDrives(other); slices.ContainsFunc(drives, func(serial string) bool { return slices.Contains(record.DriveSerials, serial) }) {
 			return ops.DiskOSDriveMoved
 		}
 	}
-	if drives, read := current(self); read && !slices.Equal(drives, serialSet(record.DriveSerials)) {
+	if record.DrivesUnread || !readSince(self, record.Since) {
+		return ""
+	}
+	if drives, clean := readDrives(self); clean && !slices.Equal(drives, serialSet(record.DriveSerials)) {
 		return ops.DiskOSDrivesChanged
 	}
 	return ""
+}
+
+// diskDrivesRead returns the drives to record on the named server's record
+// made without a clean read, from the server's first clean read at or after
+// the record's time, or none.
+func diskDrivesRead(devices []inventory.Device, spec ops.DeviceCustodySpec, name string) []string {
+	record := spec.OperatingSystem
+	if record == nil || !record.DrivesUnread || record.State == ops.DiskOSUnknown || record.Since == nil {
+		return nil
+	}
+	self := deviceNamed(devices, name)
+	if !readSince(self, record.Since) {
+		return nil
+	}
+	return cleanDrives(self)
+}
+
+func deviceNamed(devices []inventory.Device, name string) *inventory.Device {
+	for index := range devices {
+		if devices[index].Name == name {
+			return &devices[index]
+		}
+	}
+	return nil
+}
+
+// readSince reports whether discovery read the Device at or after since.
+func readSince(device *inventory.Device, since *metav1.Time) bool {
+	if device == nil || device.Status.Discovery == nil || device.Status.Discovery.Inventory == nil {
+		return false
+	}
+	return !device.Status.Discovery.Inventory.ObservedAt.Before(since)
 }
 
 // diskDrivesUnknown is the record once the server's drives are not the ones

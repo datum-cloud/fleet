@@ -132,10 +132,11 @@ func (c *Coordinator) AcceptResult(ctx context.Context, result SiteResult) error
 			return err
 		}
 	}
-	// A success records the drives discovery last read in the server on
-	// its boot disk record.
+	// A success of a kind that writes the boot disk records the drives
+	// discovery last read in the server on its boot disk record. No other
+	// result reads the Device.
 	var device *inventory.Device
-	if result.Phase == ops.PhaseSucceeded {
+	if kind := c.Registry.Kind(result.Operation.Kind); result.Phase == ops.PhaseSucceeded && kind != nil && kind.Disk != "" {
 		found, err := c.device(ctx, result.Device)
 		if err != nil {
 			return err
@@ -407,8 +408,7 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		}
 		spec.Holder = holder
 		if mode == claimAdopted {
-			drives, _ := readDrives(device)
-			spec.OperatingSystem = diskAdopted(spec.OperatingSystem, allocation, c.now(), drives)
+			spec.OperatingSystem = diskAdopted(spec.OperatingSystem, allocation, c.now(), cleanDrives(device))
 		}
 		if neverHeld || wipe != "" {
 			if err := c.keepsMark(ctx, custody); err != nil {

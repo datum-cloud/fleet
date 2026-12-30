@@ -226,6 +226,8 @@ spec:
                       minLength: 1
                       maxLength: 253
                     x-kubernetes-list-type: set
+                  drivesUnread:
+                    type: boolean
                   adoption:
                     type: object
                     required: [allocation]
@@ -265,6 +267,8 @@ spec:
                               minLength: 1
                               maxLength: 253
                             x-kubernetes-list-type: set
+                          drivesUnread:
+                            type: boolean
                           reason:
                             type: string
                             enum: [NotRecorded, InstallNotCompleted, WipeNotCompleted, WipeNotProven, DisksWiped, ImageNotRecorded, DriveMoved, DrivesChanged, DeviceRecreated]
@@ -287,6 +291,13 @@ spec:
                           since:
                             type: string
                             format: date-time
+                        x-kubernetes-validations:
+                        - rule: (has(self.state) && self.state == 'Installed') == (has(self.image) && has(self.installedAt))
+                          message: an image and its install time are kept exactly when the replaced state is Installed
+                        - rule: (!has(self.state) || self.state == 'Unknown') == has(self.reason)
+                          message: a reason is kept exactly when the replaced state is Unknown
+                        - rule: '!(has(self.drivesUnread) && self.drivesUnread) || !has(self.driveSerials)'
+                          message: a record made without a read of the drives lists none
                 x-kubernetes-validations:
                 - rule: (self.state == 'Installed') == (has(self.image) && has(self.installedAt))
                   message: an image and its install time are recorded exactly when the state is Installed
@@ -298,6 +309,8 @@ spec:
                   message: every recorded state has a time
                 - rule: (self.state == 'ExistingSystem') == has(self.adoption)
                   message: an adoption claim is recorded exactly when the state is ExistingSystem
+                - rule: '!(has(self.drivesUnread) && self.drivesUnread) || !has(self.driveSerials)'
+                  message: a record made without a read of the drives lists none
               placement:
                 type: object
                 description: Where the Device reports it is mounted.

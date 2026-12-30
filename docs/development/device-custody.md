@@ -1796,16 +1796,30 @@ staff work, and one after a staff install showed nothing.
   with its label and build date when the install recorded them, and
   `installedAt`; the `operation` whose end set it, by kind, name and fence;
   a `reason` only for `Unknown`; `since`; `driveSerials`, the drives the
-  record was made on; and for `ExistingSystem` the adopting allocation and
-  the record its claim replaced.
+  record was made on, or `drivesUnread` when it was made without a clean
+  read of them; and for `ExistingSystem` the adopting allocation and the
+  record its claim replaced.
 - **Tied to its drives.** A wipe's record keeps the drives its evidence
-  erased. An install's, or an adoption's, keeps the drives discovery last
-  read in the server. Only those drives can end the record by turning up in
-  another server, so a drive replaced before the record never ends it. A
-  read of the server that lists another set of drives ends it too, such as
-  a drive swapped in or taken out. A read from before the record counts for
-  neither. A record made without drives, as before the record kept them,
-  reads `DrivesChanged` at the server's next read that lists drives.
+  erased. An install's, or an adoption's, keeps the drives of discovery's
+  last clean read of the server. Only those drives can end the record by
+  turning up in another server, so a drive replaced before the record never
+  ends it. A clean read of the server that lists another set of drives ends
+  it too, such as a drive swapped in or taken out. A read from before the
+  record counts for neither.
+- **Only a clean read counts.** A clean read lists at least one drive, and
+  every drive but the BMC's virtual media has a serial number that is not
+  blank or a placeholder. Any other read neither makes nor ends a record, so
+  one bad read does not lose a record Fleet proved. A drive serial read in
+  another server still ends a record, whatever else that read lists. An
+  install or adoption with no clean read records `drivesUnread`. The
+  server's own reads do not end that record; its first clean read records
+  its drives, in one conditional write, and from then on ends it as any
+  other.
+- **Records from before drives were kept.** Such a record lists no drives
+  and does not say it was made without a read, so the server's next clean
+  read ends it with `DrivesChanged`. An `ExistingSystem` record from then
+  saved an earlier record only if it replaced an `Unknown` one, so undoing
+  any other such adoption leaves no record.
 - **Starts unknown.** Nothing is backfilled from history. Custody from before
   the record, new custody, and custody created again after it was lost all
   have no record, and the summary reads `Unknown` with `NotRecorded`. A new
@@ -1827,7 +1841,8 @@ staff work, and one after a staff install showed nothing.
 | An adoption's claim, over any record | `ExistingSystem`, as on the Machine. The adoption is the newer word on the server, so it replaces `Installed` and `NotInstalled` too |
 | That claim undone with nothing run since | The record it replaced, exactly |
 | A drive the record was made on, read in another server since the record | `Unknown`, `DriveMoved` |
-| A read of the server since the record that lists other drives | `Unknown`, `DrivesChanged` |
+| A clean read of the server since the record that lists other drives | `Unknown`, `DrivesChanged` |
+| The first clean read of the server after a record made without one | No change but its drives |
 | Custody following a Device recorded again under the same name | `Unknown`, `DeviceRecreated` |
 
 - **While an operation runs** the record keeps its last value. Custody, and

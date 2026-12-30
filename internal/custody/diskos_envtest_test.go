@@ -1,7 +1,9 @@
 package custody
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -12,6 +14,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -492,6 +495,95 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 		}
 	})
 
+	t.Run("an install with no read of the drives keeps its record at the next read, and takes those drives", func(t *testing.T) {
+		e := e.sub(t)
+		device, allocation := claimed(e)
+		// Discovery's last read lists no drive.
+		e.setDrives(device, e.clock.Now())
+		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
+		record := e.disk(device.Name)
+		if record == nil || record.State != ops.DiskOSInstalled || !record.DrivesUnread || record.DriveSerials != nil {
+			t.Fatalf("record = %+v", record)
+		}
+		serial := harnessStorage(device).Drives[0].SerialNumber
+		e.setDrives(device, e.clock.Now().Add(time.Minute), serial)
+		e.voidMoved()
+		want := *record
+		want.DriveSerials, want.DrivesUnread = []string{strings.ToLower(serial)}, false
+		if got := e.disk(device.Name); !sameDiskRecord(got, &want) {
+			t.Fatalf("record = %+v, want %+v", got, &want)
+		}
+		// The drives it took now end it as any record's do.
+		e.setDrives(device, e.clock.Now().Add(2*time.Minute), serial, "EXAMPLE-FOREIGN-2")
+		e.voidMoved()
+		if got := e.disk(device.Name); got == nil || got.State != ops.DiskOSUnknown || got.Reason != ops.DiskOSDrivesChanged {
+			t.Fatalf("record = %+v", got)
+		}
+	})
+
+	t.Run("an adoption with no read of the drives keeps its record at the next read", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		e.setDrives(device, e.clock.Now(), "Not Specified")
+		if err := e.coord.ClaimAdopted(e.ctx, device.Name, device.UID, "alloc-adopted-"+device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSExistingSystem || !record.DrivesUnread || record.DriveSerials != nil {
+			t.Fatalf("record = %+v", record)
+		}
+		e.setDrives(device, e.clock.Now().Add(time.Minute), "EXAMPLE-ADOPTED-1")
+		e.voidMoved()
+		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSExistingSystem || record.DrivesUnread || !reflect.DeepEqual(record.DriveSerials, []string{"example-adopted-1"}) {
+			t.Fatalf("record = %+v", record)
+		}
+	})
+
+	t.Run("a read with no drives or a placeholder serial keeps a proven record", func(t *testing.T) {
+		e := e.sub(t)
+		device, allocation := claimed(e)
+		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
+		want := e.disk(device.Name)
+		serial := harnessStorage(device).Drives[0].SerialNumber
+		for index, serials := range [][]string{{}, {serial, "Not Specified"}, {serial, "0"}} {
+			e.setDrives(device, e.clock.Now().Add(time.Duration(index+1)*time.Minute), serials...)
+			e.voidMoved()
+			if record := e.disk(device.Name); !sameDiskRecord(record, want) {
+				t.Fatalf("after a read of %q: record = %+v, want %+v", serials, record, want)
+			}
+		}
+	})
+
+	t.Run("only a result of a kind that writes the disk reads the Device", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		base, err := client.NewWithWatch(e.config, client.Options{Scheme: e.scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		failing := e.coordinator(interceptor.NewClient(base, interceptor.Funcs{Get: func(ctx context.Context, api client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
+			if _, ok := object.(*inventory.Device); ok {
+				return errors.New("device read refused")
+			}
+			return api.Get(ctx, key, object, options...)
+		}}))
+		operation := e.staffOp(device, "power")
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+		active := e.custody(device.Name).Spec.ActiveOperation
+		if err := failing.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded}); err != nil {
+			t.Fatalf("a result of a kind with no disk role read the Device: %v", err)
+		}
+		if last := e.custody(device.Name).Spec.LastResult; last == nil || last.Name != operation.Name || last.Phase != ops.PhaseSucceeded {
+			t.Fatalf("last result = %+v", last)
+		}
+		claimedDevice, allocation := claimed(e)
+		install(e, claimedDevice, allocation, "request-a", "debian-12")
+		active = e.custody(claimedDevice.Name).Spec.ActiveOperation
+		if err := failing.AcceptResult(e.ctx, SiteResult{Site: testSite, Device: claimedDevice.Name, Operation: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseSucceeded, Evidence: []byte(installedEvidence)}); err == nil || !strings.Contains(err.Error(), "device read refused") {
+			t.Fatalf("an install's success = %v, want the Device read", err)
+		}
+	})
+
 	t.Run("an install withdrawn before delivery keeps the record", func(t *testing.T) {
 		e := e.sub(t)
 		device, allocation := claimed(e)
@@ -577,6 +669,9 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 		device := fresh(e)
 		at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
 		operation := &ops.FencedOperation{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-a"}, Fence: 1}
+		adopted := func(replaced *ops.DiskReplaced) *ops.DiskOperatingSystem {
+			return &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: &at, Adoption: &ops.DiskAdoption{Allocation: "alloc-a", Replaced: replaced}}
+		}
 		for name, tc := range map[string]struct {
 			record *ops.DiskOperatingSystem
 			refuse string
@@ -592,6 +687,17 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 			"an adoption that replaced an install": {&ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: &at, DriveSerials: []string{"sn-a"}, Adoption: &ops.DiskAdoption{Allocation: "alloc-a",
 				Replaced: &ops.DiskReplaced{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at, DriveSerials: []string{"sn-a"}}}}, ""},
 			"a good record": {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}, ""},
+			"drives listed on a record made without a read": {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at,
+				DriveSerials: []string{"sn-a"}, DrivesUnread: true}, "made without a read of the drives lists none"},
+			"a replaced Unknown record with an image": {adopted(&ops.DiskReplaced{State: ops.DiskOSUnknown, Reason: ops.DiskOSDisksWiped, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Since: &at}),
+				"exactly when the replaced state is Installed"},
+			"a replaced Installed record with no image": {adopted(&ops.DiskReplaced{State: ops.DiskOSInstalled, Operation: operation, Since: &at}), "exactly when the replaced state is Installed"},
+			"a replaced Installed record with a reason": {adopted(&ops.DiskReplaced{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Reason: ops.DiskOSDisksWiped, Since: &at}),
+				"exactly when the replaced state is Unknown"},
+			"a replaced Unknown record with no reason":  {adopted(&ops.DiskReplaced{State: ops.DiskOSUnknown, Since: &at}), "exactly when the replaced state is Unknown"},
+			"a stored replaced record with no state":    {adopted(&ops.DiskReplaced{Reason: ops.DiskOSDisksWiped, Operation: operation, Since: &at}), ""},
+			"a replaced record with no state or reason": {adopted(&ops.DiskReplaced{Since: &at}), "exactly when the replaced state is Unknown"},
+			"a replaced record made without a read":     {adopted(&ops.DiskReplaced{State: ops.DiskOSNotInstalled, DriveSerials: []string{"sn-a"}, DrivesUnread: true, Operation: operation, Since: &at}), "made without a read of the drives lists none"},
 		} {
 			state := e.custody(device.Name)
 			state.Spec.OperatingSystem = tc.record

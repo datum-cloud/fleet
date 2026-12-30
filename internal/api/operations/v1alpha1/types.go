@@ -115,6 +115,10 @@ type DiskOperatingSystem struct {
 	// drives, read in another server, end the record, and a read of the
 	// server that lists another set ends it too.
 	DriveSerials []string `json:"driveSerials,omitempty"`
+	// DrivesUnread says the record was made with no clean read of the
+	// server's drives, so it lists none. The server's own read does not end
+	// it; the first clean read after it records its drives.
+	DrivesUnread bool `json:"drivesUnread,omitempty"`
 	// Adoption is set only on ExistingSystem: the claim that recorded it,
 	// and the record it replaced, so undoing the claim puts that back.
 	Adoption *DiskAdoption `json:"adoption,omitempty"`
@@ -140,6 +144,7 @@ type DiskReplaced struct {
 	Reason       DiskOSReason     `json:"reason,omitempty"`
 	Since        *metav1.Time     `json:"since,omitempty"`
 	DriveSerials []string         `json:"driveSerials,omitempty"`
+	DrivesUnread bool             `json:"drivesUnread,omitempty"`
 }
 
 // DiskOSState is what a server's boot disk holds.

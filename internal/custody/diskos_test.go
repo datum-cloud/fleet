@@ -2,6 +2,7 @@ package custody
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,11 @@ func TestDiskAfter(t *testing.T) {
 			}
 		})
 	}
+	// An install with no clean read of the drives says so and lists none.
+	got := DiskAfter(nil, DiskInstalls, ending(install, ops.PhaseSucceeded, outcome(ops.ResultSucceeded, ops.DiskWritten, ops.ProofInstallerWritten), nil), image, nil)
+	if want := (&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: image, InstalledAt: &at, Operation: &ops.FencedOperation{OperationReference: install, Fence: 7}, Since: &at, DrivesUnread: true}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("record without a read = %+v, want %+v", got, want)
+	}
 }
 
 // TestEachKindThatWritesTheDiskNamesItsRole pins which built-in kinds change
@@ -206,6 +212,16 @@ func TestAnAdoptionReplacesAnyRecord(t *testing.T) {
 			}
 		})
 	}
+	// An adoption with no clean read of the drives says so, and its undo
+	// puts back a record made the same way.
+	unread := &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at, DrivesUnread: true}
+	record := diskAdopted(unread, "alloc-a", claimed, nil)
+	if !record.DrivesUnread || record.DriveSerials != nil {
+		t.Fatalf("adoption without a read = %+v", record)
+	}
+	if back := diskUnadopted(record, "alloc-a"); !reflect.DeepEqual(back, unread) {
+		t.Fatalf("undone = %+v, want %+v", back, unread)
+	}
 	// A replaced record stored before it kept its state was an Unknown one.
 	stored := &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: &at, Adoption: &ops.DiskAdoption{Allocation: "alloc-a", Replaced: &ops.DiskReplaced{Reason: ops.DiskOSDisksWiped, Since: &at}}}
 	if back := diskUnadopted(stored, "alloc-a"); !reflect.DeepEqual(back, &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSDisksWiped, Since: &at}) {
@@ -222,7 +238,11 @@ func TestOnlyItsDrivesEndTheDiskRecord(t *testing.T) {
 		device := inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "chassis-" + name, SystemUUID: uuid}}}
 		system := inventory.ObservedSystem{UUID: uuid, Storage: &inventory.ObservedStorage{}}
 		for _, serial := range serials {
-			system.Storage.Drives = append(system.Storage.Drives, inventory.ObservedDrive{SerialNumber: serial})
+			drive := inventory.ObservedDrive{SerialNumber: serial, CapacityBytes: 1 << 40}
+			if serial == virtualMediaDrive {
+				drive = inventory.ObservedDrive{Protocol: "USB", Model: "Virtual HDisk Device", CapacityBytes: 1 << 20}
+			}
+			system.Storage.Drives = append(system.Storage.Drives, drive)
 		}
 		device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.NewTime(read), Systems: []inventory.ObservedSystem{system}}}
 		return device
@@ -256,8 +276,22 @@ func TestOnlyItsDrivesEndTheDiskRecord(t *testing.T) {
 			[]inventory.Device{server("node7", uid(7), later, "sn-now-1", "sn-foreign-1")}, ops.DiskOSDrivesChanged},
 		"a drive taken out of the server": {record(ops.DiskOSInstalled, "sn-now-1", "sn-now-2"),
 			[]inventory.Device{server("node7", uid(7), later, "SN-NOW-2")}, ops.DiskOSDrivesChanged},
-		"a record with no drives, read with drives": {record(ops.DiskOSInstalled),
+		"a record from before drives were kept, read with drives": {record(ops.DiskOSInstalled),
 			[]inventory.Device{server("node7", uid(7), later, "sn-now-1")}, ops.DiskOSDrivesChanged},
+		"a record made without a read, read with drives": {unread(record(ops.DiskOSInstalled)),
+			[]inventory.Device{server("node7", uid(7), later, "sn-now-1")}, ""},
+		"a read that lists no drives": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later)}, ""},
+		"a read with a blank serial": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later, " ")}, ""},
+		"a read with a placeholder serial": {record(ops.DiskOSNotInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later, "To Be Filled By O.E.M.")}, ""},
+		"virtual media without a serial is not a drive": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later, "sn-now-1", virtualMediaDrive)}, ""},
+		"a foreign drive read beside virtual media": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later, "sn-foreign-1", virtualMediaDrive)}, ops.DiskOSDrivesChanged},
+		"a drive read in another server beside a blank serial": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), earlier, "sn-now-1"), server("node8", uid(8), later, "sn-now-1", "")}, ops.DiskOSDriveMoved},
 		"the same drives read again": {record(ops.DiskOSInstalled, "sn-now-1", "sn-now-2"),
 			[]inventory.Device{server("node7", uid(7), later, "SN-NOW-2", "sn-now-1")}, ""},
 		"another set read before the record": {record(ops.DiskOSInstalled, "sn-now-1"),
@@ -275,4 +309,36 @@ func TestOnlyItsDrivesEndTheDiskRecord(t *testing.T) {
 			}
 		})
 	}
+	// A record made without a clean read takes the drives of the first
+	// clean read after it, and no other.
+	for name, tc := range map[string]struct {
+		spec    ops.DeviceCustodySpec
+		devices []inventory.Device
+		want    []string
+	}{
+		"a clean read after the record": {unread(record(ops.DiskOSExistingSystem)),
+			[]inventory.Device{server("node7", uid(7), later, "SN-NOW-2", "sn-now-1", virtualMediaDrive)}, []string{"sn-now-1", "sn-now-2"}},
+		"a read before the record": {unread(record(ops.DiskOSInstalled)),
+			[]inventory.Device{server("node7", uid(7), earlier, "sn-now-1")}, nil},
+		"a read with a blank serial": {unread(record(ops.DiskOSInstalled)),
+			[]inventory.Device{server("node7", uid(7), later, "sn-now-1", "")}, nil},
+		"a read that lists no drives": {unread(record(ops.DiskOSInstalled)),
+			[]inventory.Device{server("node7", uid(7), later, virtualMediaDrive)}, nil},
+		"a record made on its drives": {record(ops.DiskOSInstalled, "sn-now-1"),
+			[]inventory.Device{server("node7", uid(7), later, "sn-now-1")}, nil},
+	} {
+		t.Run("stamp/"+name, func(t *testing.T) {
+			if got := diskDrivesRead(tc.devices, tc.spec, "node7"); !slices.Equal(got, tc.want) {
+				t.Fatalf("drives = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// virtualMediaDrive stands for the BMC's virtual media device in a read.
+const virtualMediaDrive = "\x00virtual-media"
+
+func unread(spec ops.DeviceCustodySpec) ops.DeviceCustodySpec {
+	spec.OperatingSystem.DrivesUnread = true
+	return spec
 }

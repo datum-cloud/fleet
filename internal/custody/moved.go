@@ -170,18 +170,25 @@ func (c *Coordinator) VoidMovedProofs(ctx context.Context, devices []inventory.D
 		failed = errors.Join(failed, client.IgnoreNotFound(ignoreNoChange(err)))
 	}
 	// The boot disk record does not wait for a wipe proof: once the drives
-	// it was made on are not the server's, it describes no disk.
+	// it was made on are not the server's, it describes no disk. A record
+	// made without a clean read takes the drives of the first one.
 	for index := range custodies {
 		name := custodies[index].Name
-		if diskDrivesChanged(devices, custodies[index].Spec, name) == "" {
+		if diskDrivesChanged(devices, custodies[index].Spec, name) == "" && diskDrivesRead(devices, custodies[index].Spec, name) == nil {
 			continue
 		}
 		err := c.update(ctx, name, func(custody *ops.DeviceCustody) error {
-			reason := diskDrivesChanged(devices, custody.Spec, name)
-			if reason == "" {
+			if reason := diskDrivesChanged(devices, custody.Spec, name); reason != "" {
+				custody.Spec.OperatingSystem = diskDrivesUnknown(reason, c.now())
+				return nil
+			}
+			drives := diskDrivesRead(devices, custody.Spec, name)
+			if drives == nil {
 				return errNoChange
 			}
-			custody.Spec.OperatingSystem = diskDrivesUnknown(reason, c.now())
+			record := *custody.Spec.OperatingSystem
+			record.DriveSerials, record.DrivesUnread = drives, false
+			custody.Spec.OperatingSystem = &record
 			return nil
 		})
 		failed = errors.Join(failed, client.IgnoreNotFound(ignoreNoChange(err)))
