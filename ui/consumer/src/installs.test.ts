@@ -1,18 +1,10 @@
-import { canCancel, canInstall, hasRunningJob, installAction, installsChanging, namedInstall, toImage, toInstall } from './installs';
+import { canInstall, hasRunningJob, installAction, installPlan, installsChanging, namedInstall, toImage, toInstall, unfinishedInstall } from './installs';
 import { FIXTURE_MACHINES, fixtureInstalls, fixtureMachines } from './lib/fixtures';
 import { CAUSES, FIXTURE_IMAGES, fixtureInstall, fixtureInstallList, installStore, STATUS } from './lib/install-fixtures';
 import { isExistingSystem, toMachineDetail, type RawMachine } from './types';
 import type { MachineOperatingSystem } from '../../shared/fleet-api';
 import type { Installation } from '../../shared/installation-api';
 import { describe, expect, it, vi } from 'vitest';
-
-// The install flow is tested with installs on, whatever the page ships with.
-const installs = vi.hoisted(() => ({ offered: true }));
-vi.mock('./install-switch', () => ({
-  get INSTALLS_OFFERED() {
-    return installs.offered;
-  },
-}));
 
 const T = (minute: number) => new Date(Date.UTC(2026, 11, 1, 12, minute)).toISOString();
 const LOGIN = { user: 'debian', address: '203.0.113.7' };
@@ -82,22 +74,6 @@ describe('the login', () => {
 });
 
 describe('what the page offers', () => {
-  it('offers Cancel only while no server job shows', () => {
-    const can = (status: NonNullable<Installation['status']> | undefined) => canCancel(toInstall({ ...install('a', 1, {}), status }));
-    expect(can(undefined)).toBe(true);
-    expect(can(STATUS.waiting('AddressUnavailable', T(1)))).toBe(true);
-    expect(can({ ...STATUS.waiting('Delayed', T(1)), resolvedImage: { name: 'x', digest: 'y' } })).toBe(false);
-    expect(can(STATUS.queued(T(1)))).toBe(false);
-    expect(can(STATUS.installing(T(1)))).toBe(false);
-    expect(can({ phase: 'SomethingNew' })).toBe(false);
-    const deleting = install('a', 1, STATUS.waiting('AddressUnavailable', T(1)));
-    expect(canCancel(toInstall({ ...deleting, metadata: { ...deleting.metadata, deletionTimestamp: T(2) } }))).toBe(false);
-    // Without both, the delete could not be held to the version the page shows.
-    for (const missing of ['uid', 'resourceVersion']) {
-      expect(canCancel(toInstall({ ...deleting, metadata: { ...deleting.metadata, [missing]: undefined } }))).toBe(false);
-    }
-  });
-
   it('counts a queued or running job, not a request without one, as an install the release waits for', () => {
     const running = (status: NonNullable<Installation['status']>) => hasRunningJob(machine(), [toInstall(install('a', 1, status))]);
     expect(running(STATUS.installing(T(1)))).toBe(true);
@@ -155,7 +131,8 @@ describe('the install the page offers, from the OS status', () => {
     ['a reinstall running', { state: 'Reinstalling', current: ref('a'), attempt: ref('d') }, [A], undefined],
     ['the disks erasing', { state: 'Erasing' }, [], undefined],
   ] as const)('offers for %s: %s', (_, os, list, action) => {
-    expect(installAction(withOs(os as MachineOperatingSystem), list.map(toInstall))).toBe(action);
+    const current = 'current' in os ? os.current.installationRef.name : undefined;
+    expect(installAction(withOs(os as MachineOperatingSystem, current), list.map(toInstall))).toBe(action);
   });
 
   it('offers nothing without an OS status', () => {
@@ -171,36 +148,68 @@ describe('the install the page offers, from the OS status', () => {
   });
 });
 
-describe('while no installs are offered', () => {
-  it('still decides the install, reinstall or retry, which the page shows as a command', () => {
-    const failed = install('b', 10, STATUS.failed(T(20), 2, { cause: CAUSES.installerNotStarted }));
+describe('the checks the command line makes', () => {
+  const failed = install('b', 10, STATUS.failed(T(20), 2, { cause: CAUSES.installerNotStarted }));
+
+  it('decides the install, reinstall or retry', () => {
     const cases = [
       [withOs({ state: 'NotInstalled' }), []],
       [withOs({ state: 'Installed', current: ref('a') }, 'a'), [A]],
       [withOs({ state: 'NotInstalled', lastFailure: { ...ref('b'), outcome: 'Failed' } }), [failed]],
     ] as const;
-    const actions = () => cases.map(([target, list]) => installAction(target, list.map(toInstall)));
-    installs.offered = false;
-    expect(actions()).toEqual(['install', 'reinstall', 'retry']);
-    installs.offered = true;
+    expect(cases.map(([target, list]) => installAction(target, list.map(toInstall)))).toEqual(['install', 'reinstall', 'retry']);
+  });
+
+  it('offers nothing while another install of the machine has not ended, and names it', () => {
+    const waiting = toInstall(install('c', 30, STATUS.waiting('AddressUnavailable', T(30))));
+    const target = withOs({ state: 'Installed', current: ref('a') }, 'a');
+    expect(installAction(target, [toInstall(A), waiting])).toBeUndefined();
+    expect(unfinishedInstall(target, [toInstall(A), waiting])?.name).toBe('c');
+    // Another machine's install doesn't count.
+    const other = toInstall(fixtureInstall('other', 'd', T(30), STATUS.waiting('AddressUnavailable', T(30))));
+    expect(installAction(target, [toInstall(A), other])).toBe('reinstall');
+  });
+
+  it('offers no first install while an earlier one reads Ready without being the current one', () => {
+    expect(installAction(withOs({ state: 'NotInstalled' }), [toInstall(A)])).toBeUndefined();
+  });
+
+  it('says what an install does to the disk, from what the OS status says is there', () => {
+    const drives = [
+      { name: 'disk-0', sizeBytes: 960e9, type: 'NVMe' as const, boot: true },
+      { name: 'disk-1', sizeBytes: 3.84e12, type: 'NVMe' as const },
+    ];
+    const debian = { name: 'debian-12-20261201', displayName: 'Debian 12', buildDate: '2026-12-01' };
+    const first = installPlan(machine(undefined, { storage: { drives }, operatingSystem: { state: 'NotInstalled' } }));
+    expect(first).toMatchObject({ mode: 'first', boot: { size: '960 GB', type: 'NVMe', boot: true }, otherDrives: true, powersOn: false });
+    const replace = installPlan(machine('a', { storage: { drives: drives.slice(0, 1) }, operatingSystem: { state: 'Installed', current: { ...ref('a'), image: debian } } }));
+    expect(replace).toMatchObject({ mode: 'replace', replaces: { label: 'Debian 12', build: '1 Dec build' }, otherDrives: false });
+    expect(installPlan(machine('a', { operatingSystem: { state: 'Unknown' } })).mode).toBe('unknown');
+    const off = toMachineDetail({ ...FIXTURE_MACHINES[0], spec: { ...FIXTURE_MACHINES[0].spec, powerState: 'Off' } });
+    expect(installPlan(off).powersOn).toBe(true);
   });
 });
 
 describe('images', () => {
-  it('offers only images that are published now and take SSH keys', () => {
+  it('offers images that are resolved and Available now, with or without SSH keys', () => {
     expect(FIXTURE_IMAGES.map(toImage)).toEqual([
-      { name: 'debian-12', label: 'Debian 12', offered: true, takesKeys: true },
-      { name: 'ubuntu-24-04', label: 'Ubuntu 24.04', offered: true, takesKeys: true },
-      { name: 'debian-11', label: 'Debian 11', offered: false, takesKeys: false },
-      { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', offered: false, takesKeys: true },
+      { name: 'debian-12', label: 'Debian 12', build: '15 Dec build', offered: true, takesKeys: true },
+      { name: 'ubuntu-24-04', label: 'Ubuntu 24.04', build: '15 Dec build', offered: true, takesKeys: true },
+      { name: 'talos-1-14-8', label: 'Talos v1.14.8', build: undefined, offered: true, takesKeys: false },
+      { name: 'ubuntu-22-04', label: 'Ubuntu 22.04', build: '15 Dec build', offered: false, takesKeys: true },
+      { name: 'debian-12-20261201', label: 'Debian 12', build: '1 Dec build', offered: true, takesKeys: true },
     ]);
     const [debian] = FIXTURE_IMAGES;
     const resolved = debian.status?.resolved as NonNullable<NonNullable<typeof debian.status>['resolved']>;
     for (const changed of [{ bootstrapFormats: undefined }, { bootstrapFormats: ['Ignition'] }, { loginUser: undefined }, { loginUser: 'Not a user' }]) {
-      expect(toImage({ ...debian, status: { ...debian.status, resolved: { ...resolved, ...changed } } }).offered).toBe(false);
+      expect(toImage({ ...debian, status: { ...debian.status, resolved: { ...resolved, ...changed } } }).takesKeys).toBe(false);
     }
     expect(toImage({ ...debian, metadata: { ...debian.metadata, deletionTimestamp: T(1) } }).offered).toBe(false);
-    expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', offered: false, takesKeys: false });
+    // Published but not resolved yet: the command line calls it not ready.
+    expect(toImage({ ...debian, status: { ...debian.status, resolved: undefined } }).offered).toBe(false);
+    // Published before images had labels and build dates: its own name.
+    expect(toImage({ ...debian, status: { ...debian.status, resolved: { ...resolved, displayName: undefined, buildDate: undefined } } })).toMatchObject({ label: 'debian-12', build: undefined, offered: true });
+    expect(toImage({ metadata: { name: 'new' }, spec: {} })).toEqual({ name: 'new', label: 'new', build: undefined, offered: false, takesKeys: false });
   });
 });
 
@@ -208,8 +217,8 @@ it("gives each fixture login the user of its install's image", () => {
   vi.useFakeTimers();
   try {
     const store = installStore({ hasServer: () => true, onInstalled: () => {} });
-    const spec = { machineRef: { name: 'os-none' }, imageRef: { name: 'ubuntu-24-04' }, expectedPredecessor: { type: 'None' as const } };
-    store.create({ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Installation', metadata: { generateName: 'os-none-', namespace: 'default' }, spec });
+    const spec = { machineRef: { name: 'os-none' }, imageRef: { name: 'ubuntu-24-04' }, expectedPredecessor: { type: 'None' as const }, sshAuthorizedKeys: ['ssh-ed25519 AAAA'] };
+    store.create({ apiVersion: 'metal.datumapis.com/v1alpha1', kind: 'Installation', metadata: { name: 'os-none-f1', namespace: 'default' }, spec });
     vi.runAllTimers();
     expect(store.list().at(-1)?.status?.login?.user).toBe('ubuntu');
     for (const { spec: { imageRef }, status } of fixtureInstallList()) {

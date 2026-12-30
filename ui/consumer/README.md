@@ -215,16 +215,13 @@ how the last attempt ended. The plugin keeps no list of reasons or advice: every
 sentence besides the state, result, step and disk labels is the API's, as
 written. The logic of what to offer is in `src/installs.ts`.
 
-**The page offers no install buttons today**: each place shows the
-`datumctl metal` command instead; see "Installs are off" below.
-
 | OS status | The slot shows | Button |
 | --- | --- | --- |
 | None, no server | No slot: the server card says there is none, or that one is on its way | None |
 | None, allocation-only | "Operating system installs aren't set up for this server yet. Contact support." | None |
 | Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
 | Existing system | "Existing system" | None |
-| Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | Cancel, until a server job exists |
+| Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | None |
 | Installing, Reinstalling | The image, the time so far and the five steps, with the server's last report, the deadline and the stalled marker. Before the first step, the Ready condition's sentence. A reinstall of the same image says "1 Dec → 15 Dec build", of another "Replaces Debian 12" | None |
 | Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only | Reinstall |
 | OS unknown | An amber chip: an attempt may have changed the disk | Reinstall |
@@ -243,22 +240,46 @@ Try again. A cancelled
 attempt has no panel. Only when that Installation can't be read does a marker
 beside the state say the ending instead (**Last install failed** and so on).
 
-- **Install operating system**, **Reinstall** and **Try again** open one dialog: an image, one to
-  five SSH public keys, and the Machine's name to confirm that the disk is
-  erased. Reinstall and Try again fill in the last image and keys. Each creates
-  a new Installation. `spec.expectedPredecessor` names the Machine's
-  `status.currentInstallationRef`, or is `None`, as read when the dialog
-  opened, so Fleet refuses the request if another install finished since.
-- An Installation names its Machine and can't name its UID. So the dialog reads
-  the Machine again just before it sends the request, and sends nothing when
-  another Machine has taken the name, when the Machine can't take an install any
-  more (it is being released, lost its server or runs an existing system), when
-  the read fails, or when the dialog was closed meanwhile. Fleet refuses
-  an install asked for during a release or older than its Machine. A Machine
+- **Install operating system**, **Reinstall** and **Try again** open one dialog:
+  an image, SSH public keys, and one line saying what happens to the disk.
+  There is no name to type. A first install "Installs to the 960 GB NVMe boot
+  disk", from the drive the Machine reports as its boot disk. A reinstall's line
+  is amber: "Replaces Debian 12 (1 Dec build) and erases the 960 GB boot
+  disk", or "Erases whatever is on the 960 GB boot disk" while the OS is
+  unknown, and its button is a danger button. "Other drives are left as they
+  are" follows on a server with more drives, and "Powers on to install, then
+  turns off again" while power is set to Off. Reinstall and Try again fill in
+  the last image and keys. Each creates a new Installation.
+  `spec.expectedPredecessor` names the Machine's `status.currentInstallationRef`,
+  or is `None`, as read when the dialog opened.
+- **The command line's checks.** `cmd/datumctl-metal` checks a request before
+  it sends one, and the API does not make all of these checks, so the dialog
+  makes them too. Just before it sends, it reads the Machine and the project's
+  Installations again, and sends nothing when:
+  - another Machine has taken the name;
+  - the Machine can't take an install any more, because it is being released,
+    lost its server or runs an existing system;
+  - its current install or OS state changed since the dialog opened;
+  - another of its installs hasn't ended (named by its image, never its id),
+    which Fleet would otherwise queue behind it;
+  - either read fails, or the dialog was closed meanwhile.
+
+  An Installation older than its Machine is refused by Fleet. A Machine
   recreated between that read and the request is still not noticed.
-- The dialog offers only images that are Available, list `NoCloud` in
-  `bootstrapFormats` and name a `loginUser`. Without one it says so, and Install
-  stays off.
+- **One request.** The dialog picks the Installation's name when it opens, the
+  Machine's name and five random letters, rather than `generateName`. The
+  button is off while a request is in flight. When the API says the name exists,
+  or a request whose answer was lost is sent again, the dialog reads that
+  Installation: the same request counts as done, and another says so.
+- **Images.** The dialog offers the images whose `Available` condition is True
+  and that have `status.resolved`, as the command line does, labelled by their
+  display name, or their own name without one. Two of one label add the build
+  ("Debian 12 · 15 Dec build"). Without one it says so, and the button stays
+  off.
+- **SSH keys.** An image that takes keys (`NoCloud` in `bootstrapFormats` and a
+  `loginUser`) needs one to five keys, or the choice of **No SSH key**, so that
+  none is left out by accident. An image that takes none, such as Talos, shows
+  no keys field and sends none.
 - Each line of the keys field holds one key. The form refuses what the CRD and
   `internal/sshkeys` refuse, such as an RSA key outside 2048 to 16384 bits, a
   second key on a line, an entry over 4096 characters, or keys that come to more
@@ -267,16 +288,21 @@ beside the state say the ending instead (**Last install failed** and so on).
 - A private key is removed from the field as soon as it is entered, before the
   form reads it, and the page says to replace it. Public keys on other lines stay.
 - The request sends the keys with `spec.bootstrapConfigRef.name:
-  ssh-authorized-keys`, because the CRD refuses either without the other. A
-  refusal shows in the page's own words, and the API's text is dropped.
+  ssh-authorized-keys`, because the CRD refuses either without the other. With
+  keys it is sent first as a dry run, so the admission webhook checks them
+  before anything is stored. Every create uses `fieldValidation=Strict`, so an
+  API without either field refuses the request rather than dropping the keys.
+  A refusal shows in the page's own words, and the API's text is dropped. A 403
+  says the customer can't install on the Machine.
 - **When an install is offered.** Install, Reinstall and Try again show only
   while the Machine's Bound condition is True, and never on one that is
   releasing, allocation-only, an existing system or without its server, and
   never while an install waits or runs. **Try again** shows only when the failed
   attempt's `outcome.retry.safety` is `Safe`; otherwise the page offers a
   reinstall, or a first install on an empty disk. An open dialog closes when
-  that changes. Cancel shows on an install that waits, unless the Machine is
-  releasing. While the installs can't be read, the slot keeps the OS status and
+  that changes. Nothing is offered while another install of the Machine hasn't
+  ended, nor a first install while an earlier one reads Ready without being
+  current. While the installs can't be read, the slot keeps the OS status and
   shows only Retry.
 - **Existing system.** Fleet took the server over with a workload it did not
   install, which an install would erase. Fleet says so with the Ready reasons
@@ -299,37 +325,14 @@ beside the state say the ending instead (**Last install failed** and so on).
 - **Matching.** Installations outlive their Machine and names are reused, so the
   card matches `status.machineUID` to the Machine's UID. While that is empty it
   matches by name, and ignores an Installation older than the Machine.
-- **Cancel** deletes the Installation, only if it hasn't changed since the page
-  read it. Fleet creates the server job just before it writes status, so a
-  cancel can still come too late.
+- **No Cancel yet.** Deleting an Installation stops nothing once Fleet has
+  queued its server job, and records no result. Cancel waits until Fleet can
+  cancel a waiting install at a safe boundary
+  ([#1090](https://github.com/datum-cloud/fleet/issues/1090)).
 - **Power on**, **Power off** and **Restart** are off while an install runs.
 - **Polling.** The page reads the project's Installations every 10 seconds, or
   every 3 seconds while one of this Machine's waits, runs or has just finished.
   The interval grows with the number of pages, as for the other lists.
-
-**Installs are off.** `INSTALLS_OFFERED` in `src/install-switch.ts` is `false`.
-Set it to `true` only once production and staging both run a CRD and a manager
-that include [#881](https://github.com/datum-cloud/fleet/pull/881) and
-[#892](https://github.com/datum-cloud/fleet/pull/892). An API or manager without
-#881 refuses every install the page asks for.
-
-While it is off ([#941](https://github.com/datum-cloud/fleet/issues/941)), each
-place of Install, Reinstall and Try again shows the `datumctl metal` command
-with Copy (`ui/shared/metal-commands.ts`), as `cmd/datumctl-metal` takes it:
-the image of the failed or current install, or `<image>` with a hint to list
-them when there is none or the catalog no longer offers it; `--ssh-key
-<your-key.pub>` for an image that takes keys; `--replaces` with the current
-installation for a reinstall; and `--name` with the next unused `-2`, `-3`
-suffix when the failed install used the same image, since the command would
-otherwise find that request again. No command passes `--yes`, so each asks for
-the Machine's name. Each command's label names its verb, so where the OS is
-unknown and no current installation exists, the command is an install and reads
-**Install operating system**. The command line can't cancel an install, so a waiting
-install keeps its Cancel button.
-
-The tests cover both settings, whatever the constant is. The plugin creates with
-`fieldValidation=Strict`, so an API without either field refuses the request
-with a 400 rather than dropping the keys.
 
 This started as the MVP from [#16](https://github.com/datum-cloud/fleet/issues/16).
 It is deployed by `config/components/consumer-ui-plugin` and registered through

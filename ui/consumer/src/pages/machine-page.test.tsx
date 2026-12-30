@@ -22,14 +22,6 @@ vi.mock('../lib/api', async () => ({
   useImages: vi.fn(),
 }));
 
-// The install flow is tested with installs on, whatever the page ships with.
-const installs = vi.hoisted(() => ({ offered: true }));
-vi.mock('../install-switch', () => ({
-  get INSTALLS_OFFERED() {
-    return installs.offered;
-  },
-}));
-
 const machineOf = (name: string) => {
   const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === name);
   if (!raw) throw new Error(`no fixture ${name}`);
@@ -57,42 +49,30 @@ beforeEach(() => {
   vi.mocked(api.useImages).mockReturnValue({ data: FIXTURE_IMAGES.map(toImage), error: null } as never);
 });
 afterEach(() => {
-  installs.offered = true;
   vi.restoreAllMocks();
 });
 
-describe('while no installs are offered', () => {
-  beforeEach(() => (installs.offered = false));
-
-  it.each(fixtureMachines.list().map(({ metadata }) => metadata.name))('%s offers its install only as a command', (name) => {
+describe('the install actions', () => {
+  it.each(fixtureMachines.list().map(({ metadata }) => metadata.name))('%s offers its install as a button, never as a command', (name) => {
     open(name);
-    const enabled = screen.queryAllByRole('button', { name: /^(install|reinstall|try again)/i }).filter((button) => !button.hasAttribute('disabled'));
-    expect(enabled).toEqual([]);
-    expect(screen.queryByRole('dialog')).toBeNull();
     for (const action of screen.queryAllByTestId('fleet-plugin-os-action')) {
-      expect(action.querySelector('code')?.textContent).toMatch(new RegExp(`^datumctl metal (install|reinstall) ${name} --image \\S+ .*--project p1$`));
+      expect(action.tagName).toBe('BUTTON');
+      expect(action).not.toBeDisabled();
     }
+    expect(document.body).not.toHaveTextContent('datumctl');
   });
 
   it.each([
-    ['os-none', 'install', 'datumctl metal install os-none --image <image> --ssh-key <your-key.pub> --project p1'],
-    ['os-installed', 'reinstall', 'datumctl metal reinstall os-installed --image debian-12 --ssh-key <your-key.pub> --replaces os-installed-a1 --project p1'],
-    ['os-reinstall-failed', 'retry', 'datumctl metal reinstall os-reinstall-failed --image debian-12 --ssh-key <your-key.pub> --replaces os-reinstall-failed-a1 --name os-reinstall-failed-a2-2 --project p1'],
-    ['os-failed', 'reinstall', 'datumctl metal install os-failed --image debian-12 --ssh-key <your-key.pub> --name os-failed-a1-2 --project p1'],
-    // The failed image is withdrawn, so the customer picks another.
-    ['os-refused', 'install', 'datumctl metal install os-refused --image <image> --ssh-key <your-key.pub> --project p1'],
-  ])('on %s shows the %s command as the command line takes it', (name, action, command) => {
+    ['os-none', 'install', 'Install operating system'],
+    ['os-installed', 'reinstall', 'Reinstall'],
+    ['os-reinstall-failed', 'retry', 'Try again'],
+    ['os-failed', 'reinstall', 'Reinstall'],
+    ['os-refused', 'install', 'Install operating system'],
+  ])('on %s is %s', (name, action, label) => {
     open(name);
     const place = screen.getByTestId('fleet-plugin-os-action');
     expect(place).toHaveAttribute('data-action', action);
-    expect(within(place).getByRole('code', { hidden: true }) ?? null).toBeTruthy();
-    expect(place.querySelector('code')?.textContent).toBe(command);
-    // The label names the command shown, not the action behind it.
-    const verb = command.split(' ')[2];
-    const label = action === 'retry' ? 'Try again' : verb === 'install' ? 'Install operating system' : 'Reinstall';
     expect(place).toHaveTextContent(label);
-    if (verb === 'install') expect(place).not.toHaveTextContent('Reinstall');
-    expect(within(place).getByRole('button', { name: `Copy ${command}` })).toBeInTheDocument();
   });
 });
 

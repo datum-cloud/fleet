@@ -32,23 +32,28 @@ const image = (name: string, family: string, version: string, available = true, 
       family,
       version,
       displayName: `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`,
-      buildDate,
+      ...(buildDate && { buildDate }),
       architecture: 'amd64',
       firmwareModes: ['UEFI'],
       digest: DIGEST,
-      bootstrapFormats: [BOOTSTRAP_NOCLOUD],
+      // An image without a login user, such as Talos, reads no first-boot data.
+      bootstrapFormats: loginUser ? [BOOTSTRAP_NOCLOUD] : [],
       ...(loginUser && { loginUser }),
     },
     conditions: [{ type: 'Available', status: available ? 'True' : 'False', reason: available ? 'Published' : 'Withdrawn' }],
   },
 });
 
-/** Two images a customer can install, one without a login user, which takes no SSH keys, and one withdrawn. */
+/**
+ * Two images a customer can install with SSH keys, Talos, which takes none,
+ * one withdrawn, and an earlier Debian 12 build, which shares its label.
+ */
 export const FIXTURE_IMAGES: MachineImage[] = [
   image('debian-12', 'debian', '12'),
   image('ubuntu-24-04', 'ubuntu', '24.04'),
-  image('debian-11', 'debian', '11', true, ''),
+  image('talos-1-14-8', 'talos', 'v1.14.8', true, '', ''),
   image('ubuntu-22-04', 'ubuntu', '22.04', false),
+  image('debian-12-20261201', 'debian', '12', true, 'debian', '2026-12-01'),
 ];
 
 /** The project with this name has no images, so its install dialog says so. */
@@ -421,7 +426,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
   ];
 }
 
-// How long a fixture install stays in each stage. Long enough to press Cancel.
+// How long a fixture install stays in each stage.
 const WAITING_MS = 10_000;
 const INSTALLING_MS = 15_000;
 
@@ -435,7 +440,6 @@ export function installStore({
 }) {
   let installs: Installation[] | undefined;
   const all = () => (installs ??= fixtureInstallList());
-  let made = 0;
 
   const advance = (name: string, status: () => Status, delay: number, then?: () => void) =>
     setTimeout(() => {
@@ -452,22 +456,17 @@ export function installStore({
 
   return {
     list: (): Installation[] => [...all()],
-    create: ({ metadata, spec }: NewInstallation): void => {
-      const name = `${metadata.generateName}f${++made}`;
+    get: (name: string): Installation | undefined => all().find((i) => i.metadata.name === name),
+    create: ({ metadata: { name }, spec }: NewInstallation): void => {
+      if (all().some((i) => i.metadata.name === name)) throw new ApiError(409, `installations "${name}" already exists`);
       const machine = spec.machineRef.name;
       const now = new Date().toISOString();
       const bound = hasServer(machine);
       all().push(fixtureInstall(machine, name, now, STATUS.waiting(bound ? 'AddressUnavailable' : 'Delayed', now), spec));
       if (!bound) return;
       advance(name, () => STATUS.installing(new Date().toISOString()), WAITING_MS, () =>
-        advance(name, () => STATUS.installed(new Date().toISOString(), loginFor(spec.imageRef.name)), INSTALLING_MS, () => onInstalled(machine, name))
+        advance(name, () => STATUS.installed(new Date().toISOString(), spec.sshAuthorizedKeys?.length ? loginFor(spec.imageRef.name) : undefined), INSTALLING_MS, () => onInstalled(machine, name))
       );
-    },
-    cancel: (name: string, resourceVersion: string | undefined): void => {
-      const index = all().findIndex((i) => i.metadata.name === name);
-      if (index === -1) throw new ApiError(404, `installations "${name}" not found`);
-      if (all()[index].metadata.resourceVersion !== resourceVersion) throw new ApiError(409, 'the object has been modified');
-      all().splice(index, 1);
     },
   };
 }
@@ -476,11 +475,8 @@ export function installStore({
 
 const ACTIVE = new Set(['Pending', 'Installing']);
 
-/** An earlier build of Debian 12, which the catalog no longer lists but a Machine still runs. */
-const EARLIER_IMAGES: MachineImage[] = [image('debian-12-20261201', 'debian', '12', true, 'debian', '2026-12-01')];
-
 function osImage(name: string): MachineOSImage {
-  const resolved = [...FIXTURE_IMAGES, ...EARLIER_IMAGES].find((i) => i.metadata.name === name)?.status?.resolved;
+  const resolved = FIXTURE_IMAGES.find((i) => i.metadata.name === name)?.status?.resolved;
   return { name, displayName: resolved?.displayName, buildDate: resolved?.buildDate };
 }
 

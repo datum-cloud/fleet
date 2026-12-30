@@ -110,11 +110,11 @@ export interface Installation {
   };
 }
 
-/** The body of a create: the API server makes the name from generateName. */
+/** The body of a create, under a name the page chose, so a retry finds it. */
 export interface NewInstallation {
   apiVersion: 'metal.datumapis.com/v1alpha1';
   kind: 'Installation';
-  metadata: { generateName: string; namespace: string };
+  metadata: { name: string; namespace: string };
   spec: InstallationSpec;
 }
 

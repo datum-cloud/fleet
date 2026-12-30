@@ -2,7 +2,6 @@
 // runs only test files inside a plugin, so they are tested here.
 
 import { readOsStatus, readPower, readDrive, readPorts, type OutcomeView, type PowerView } from '../../shared/machine-status';
-import { installCommand, retryName } from '../../shared/metal-commands';
 import { CommandSnippet, CopyButton, DriveRow, LastInstall, OperationOutcome, OperationSteps, OsStatus, OutcomeFacts, PortRow, PowerReading, When, type OperationStep } from '../../shared/ui';
 import { DRIVE_WORDS, LAST_INSTALL_WORDS, NETWORK_WORDS, POWER_READING_WORDS, STEP_WORDS } from '../../shared/wording';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
@@ -252,12 +251,10 @@ describe('CommandSnippet', () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
     try {
-      render(<CommandSnippet command="datumctl metal install web-1 --image debian-12" label="Run" note="Needs datumctl." />);
-      const snippet = screen.getByTestId('fleet-command');
-      expect(snippet).toHaveTextContent('Run');
-      expect(snippet).toHaveTextContent('Needs datumctl.');
-      await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Copy datumctl metal install web-1 --image debian-12' })));
-      expect(writeText).toHaveBeenCalledWith('datumctl metal install web-1 --image debian-12');
+      render(<CommandSnippet command="ssh debian@203.0.113.7" note="Address at first boot" />);
+      expect(screen.getByTestId('fleet-command')).toHaveTextContent('Address at first boot');
+      await act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Copy ssh debian@203.0.113.7' })));
+      expect(writeText).toHaveBeenCalledWith('ssh debian@203.0.113.7');
       expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
@@ -408,27 +405,5 @@ describe('CopyButton', () => {
     expect(writeText).toHaveBeenCalledWith('198.51.100.24');
     expect(screen.getByRole('button')).toHaveTextContent('Copied');
     vi.unstubAllGlobals();
-  });
-});
-
-describe('the datumctl metal commands', () => {
-  it('writes install and reinstall with the flags the command line takes', () => {
-    expect(installCommand({ verb: 'install', machine: 'web-1', image: 'debian-12-20261215', keys: true, project: 'project-a' })).toBe(
-      'datumctl metal install web-1 --image debian-12-20261215 --ssh-key <your-key.pub> --project project-a'
-    );
-    expect(installCommand({ verb: 'reinstall', machine: 'db-2', image: 'talos-1-14-8', keys: false, replaces: 'db-2-7c41e0b2', project: 'project-a' })).toBe(
-      'datumctl metal reinstall db-2 --image talos-1-14-8 --replaces db-2-7c41e0b2 --project project-a'
-    );
-    // install takes no --replaces.
-    expect(installCommand({ verb: 'install', machine: 'web-1', keys: false, replaces: 'x', name: 'web-1-a-2' })).toBe('datumctl metal install web-1 --image <image> --name web-1-a-2');
-  });
-
-  it('names a retry as the command line does, within the name limit', () => {
-    expect(retryName('db-2-a81d55f0', ['db-2-a81d55f0'])).toBe('db-2-a81d55f0-2');
-    expect(retryName('db-2-a81d55f0', ['db-2-a81d55f0', 'db-2-a81d55f0-2'])).toBe('db-2-a81d55f0-3');
-    // A retry that failed again counts on from its base.
-    expect(retryName('db-2-a81d55f0-2', ['db-2-a81d55f0', 'db-2-a81d55f0-2'])).toBe('db-2-a81d55f0-3');
-    const long = 'a'.repeat(63);
-    expect(retryName(long, [long])).toHaveLength(63);
   });
 });
