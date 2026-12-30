@@ -305,9 +305,9 @@ Not confirmed:
 
 - whether Milo's project events proxy keeps a client-set `metadata.uid`;
 - whether project members may create Events in their projects;
-- whether the Metal provider identity may create Events in consumer projects.
-  The custody coordinator's role holds `core.miloapis.com/events.create` in the
-  provider project; the consumer-project role needs the same.
+- whether the manager's role takes effect in every consumer project. It holds
+  `core.miloapis.com/events.create` and `core.miloapis.com/events.get`, as the
+  custody coordinator's role does in the provider project.
 
 The custody coordinator's Events follow the same rule as the result Events: each
 is read by name before it is created and carries a UID derived with its name, so a

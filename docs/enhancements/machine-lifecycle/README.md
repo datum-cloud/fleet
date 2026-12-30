@@ -1034,11 +1034,12 @@ name and UID derive from the Machine, the setting's generation and the reading
 time. The projector reads each name before it creates the Event, because Milo's
 Events API does not refuse a second Event of one name, so a repeated pass or a
 restarted projector records none twice. No Event holds back a status write, and
-an Event whose read fails is skipped. `PowerApplied` follows a current reading that shows the setting after
-Fleet acted. `PowerPending` is a warning once per `pendingSince` when it passes
-10 minutes. `PowerReapplied` follows an operation that returns the server to
-its setting after a change Fleet did not ask for. [Machine
-activity](../machine-activity/README.md) decides which become History lines.
+an Event whose read fails is skipped. `PowerApplied` follows a current reading
+that shows the setting after Fleet acted. `PowerPending` is a warning once per
+`pendingSince` when it passes 10 minutes. `PowerReapplied` follows an operation
+that returns the server to its setting after a change Fleet did not ask for.
+[Machine activity](../machine-activity/README.md) decides which become History
+lines.
 
 ##### Drives
 
