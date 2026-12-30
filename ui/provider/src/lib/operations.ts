@@ -446,7 +446,11 @@ export async function fetchDeviceOperations(device: { name: string; uid: string 
 
 export const deviceOperationsKey = (device: { metadata: { name: string; uid?: string } } | undefined) => [...OPERATIONS_QUERY_KEY, 'device', device?.metadata.name ?? '', device?.metadata.uid ?? ''] as const;
 
-/** This Device's operations, every 10 s; a Device with no UID reads none, and a failed read names every kind unreadable. */
+/**
+ * This Device's operations, every 10 s; a failed read names every kind
+ * unreadable. A stored Device always has a UID, so the skipped read without
+ * one covers only an unsaved Device, which has no operations.
+ */
 export function useDeviceOperations(device: Device | undefined) {
   const uid = device?.metadata.uid;
   const read = useQuery({

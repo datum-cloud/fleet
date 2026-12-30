@@ -1936,7 +1936,7 @@ export const OPERATION_BANNER_WORDS = {
   next: 'Next:',
   open: 'Open detail',
   unreadable: 'Operations could not be read',
-  unreadableTip: "Fleet could not list this server's operations, so one may be running. Reload to try again.",
+  unreadableTip: "This server's operations could not be listed, so one may be running. Reload to try again.",
 } as const;
 
 /** Server page › History (proposal slice P5): changes, operations and notes in one timeline, newest first. */
