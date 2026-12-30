@@ -49,12 +49,12 @@ person who asked is named from the platform's audit trail, Datum's own work
 reads as Datum, and a released Machine's history stays in the project's
 Activity for 60 days. This closes datum-cloud/fleet#940.
 
-Today Datum records requests only: an install's start is in Activity, its end
-is not. Datum's own work reads as "Fleet", and sentences name images and
-installs by their object names. The cloud portal does not read Activity at all.
-It builds History from times on the Machine and its installs, so it cannot say
-who asked. Nothing about a released Machine stays readable. The
-[implementation status](../../development/README.md) and
+Before this design, Datum recorded requests only: an install's start was in
+Activity, its end was not. Datum's own work read as "Fleet", and sentences
+named images and installs by their object names. The cloud portal did not read
+Activity at all. It built History from times on the Machine and its installs,
+so it could not say who asked. Nothing about a released Machine stayed
+readable. The [implementation status](../../development/README.md) and
 [Activity policies](../../development/activity-policies.md) record what exists.
 
 Status: the request sentences of the Machine and Installation policies, the
@@ -519,8 +519,8 @@ The [acceptance inventory](acceptance-tests.md) covers policy sentences,
 admission, Event writes against a real API server, the fold and the portal.
 The policy sentences, the records that make no entry, the requests without
 bodies, customer words, one Event per fact, the Activity outage and the
-release order are implemented, and so are the fold and the cloud portal's
-History. The label stamp is not.
+release order are implemented, and so are the install and release fold and the
+cloud portal's History. The label stamp and the restart fold are not.
 
 ## Production readiness review questionnaire
 

@@ -1251,12 +1251,12 @@ records preserve identities and revision history through deletion and name reuse
 ##### How an Installation ended
 
 Implemented, except that the command line still keeps its own list of reasons
-and advice. Before, unrelated install failures shared one
-reason and message, and the disk read unchanged only when the install was never
-sent, was withdrawn, or the installer failed before writing. This design gives an ended Installation one
-`outcome` block in customer words and removes `status.disk`, with its `Installed`
-value. The cloud portal and `datumctl metal` show the outcome as written and
-delete their own lists. The [device operations
+and advice. Before, unrelated install failures shared one reason and message,
+and the disk read unchanged only when the install was never sent, was
+withdrawn, or the installer failed before writing. This design gives an ended
+Installation one `outcome` block in customer words and removes `status.disk`,
+with its `Installed` value. The cloud portal shows the outcome as written and
+keeps no list of its own. Proposed: `datumctl metal` does the same. The [device operations
 enhancement](../device-operations/README.md) defines the operation's outcome
 that this one is mapped from, with its causes, sides, disk proofs and technical
 reasons.
@@ -2181,9 +2181,9 @@ behavior.
 The service contract is new. The proposed status additions remove
 `Installation.status.disk` and its `Installed` value, the Machine's
 `status.allocatedHardware.hardware.disks`, and the `PowerChangedSince` reason,
-with nothing kept for compatibility. The command line's and the cloud portal's
-own OS, retry and reason rules are deleted with them, so clients roll out with
-the manager. A Machine status writer that does not carry the new fields forward
+with nothing kept for compatibility. The cloud portal's own OS, retry and
+reason rules are deleted with them, and the command line's are to follow, so
+clients roll out with the manager. A Machine status writer that does not carry the new fields forward
 would erase them, so the CRDs and the manager roll out together.
 
 ### Monitoring requirements
@@ -2381,8 +2381,8 @@ correctness violations.
   removed. The portals and the command line keeping no rules of their own
   remain proposed.
 - 2026-12-30: The cloud portal reads the OS status, the outcome, the power
-  reading and setting, the drive summary and erase progress, and keeps no
-  rules of its own. The staff portal and the command line doing the same
+  reading and setting, each drive's name, size, type, boot disk and erase
+  progress, and keeps no rules of its own. The staff portal and the command line doing the same
   remain proposed.
 
 ## Drawbacks
