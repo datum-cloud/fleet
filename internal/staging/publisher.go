@@ -72,7 +72,8 @@ func verifiedPublication[Request comparable](options PublisherOptions, next reco
 // reconcilers. All run only on watch events: consumer catalog objects and
 // Namespaces (which engagement replays, so a project that engages later gets
 // its catalog), the provider's offerings, assignments and profiles, the
-// reservations on its MachineCapacities, and the MachineAllocations made
+// reservations and Locations of its MachineCapacities, and the
+// MachineAllocations made
 // through its reserved-only offerings. There is no polling resync. The
 // provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
@@ -89,9 +90,10 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 	})
 	// An update maps both the old and the new capacity, so moving or
 	// clearing a reservation requests the catalog of the project that lost
-	// it and of the one that gained it.
-	reservationEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
-		return reservationPublicationRequests(projects, options.ProviderProject, object)
+	// it and of the one that gained it, and sharing a reserved server
+	// requests every catalog.
+	capacityEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
+		return capacityPublicationRequests(projects, options.ProviderProject, object)
 	})
 	holdingEvents := handler.TypedEnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []mcreconcile.Request {
 		return holdingPublicationRequests(projects, options.ProviderProject, object)
@@ -105,7 +107,7 @@ func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider 
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOffering{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&providerv1.MachineOfferingAssignment{}), providerEvents)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineProfile{}), providerEvents)).
-		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), reservationEvents, reservationChange)).
+		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineCapacity{}), capacityEvents, capacityChange)).
 		WatchesRawSource(source.TypedKind(provider.GetCache(), client.Object(&fleetv1.MachineAllocation{}), holdingEvents, holdingChange))
 	if err := publication.Complete(verifiedPublication(options, EngagedPublisher{Projects: projects, Provider: provider.GetClient(), Options: options})); err != nil {
 		return err
@@ -152,6 +154,60 @@ func reservationPublicationRequests(projects ProjectLookup, provider controller.
 		return nil
 	}
 	return projectPublicationRequests(projects, provider, offering.ReservedProject(capacity))
+}
+
+// capacityChange admits what reservationChange admits, and the events that
+// can change which Locations a class lists: a capacity that names a
+// Location created or deleted, a changed Location, and, for a capacity that
+// names one, a change of the labels an offering selects by, the sale
+// policy, adoption, the slot or deletion.
+var capacityChange = predicate.Funcs{
+	CreateFunc: func(e event.CreateEvent) bool { return reservationChange.Create(e) || locatedCapacity(e.Object) },
+	DeleteFunc: func(e event.DeleteEvent) bool { return reservationChange.Delete(e) || locatedCapacity(e.Object) },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		if reservationChange.Update(e) {
+			return true
+		}
+		old, oldOK := e.ObjectOld.(*fleetv1.MachineCapacity)
+		updated, newOK := e.ObjectNew.(*fleetv1.MachineCapacity)
+		if !oldOK || !newOK {
+			return false
+		}
+		if !reflect.DeepEqual(old.Spec.LocationRef, updated.Spec.LocationRef) {
+			return true
+		}
+		return updated.Spec.LocationRef != nil && (!reflect.DeepEqual(old.Labels, updated.Labels) ||
+			old.Spec.AllocationPolicy != updated.Spec.AllocationPolicy || (old.Spec.Adoption == nil) != (updated.Spec.Adoption == nil) ||
+			old.Spec.HasSlot() != updated.Spec.HasSlot() || old.DeletionTimestamp.IsZero() != updated.DeletionTimestamp.IsZero())
+	},
+	GenericFunc: func(e event.GenericEvent) bool { return reservationChange.Generic(e) || locatedCapacity(e.Object) },
+}
+
+func locatedCapacity(object client.Object) bool {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	return ok && capacity.Spec.LocationRef != nil
+}
+
+// capacityPublicationRequests maps a provider MachineCapacity to the
+// catalogs it can change: the engaged consumer project it is reserved for,
+// or, when it is shared and names a Location, every engaged consumer
+// project. The provider project is never requested.
+func capacityPublicationRequests(projects ProjectLookup, provider controller.ProjectIdentity, object client.Object) []mcreconcile.Request {
+	capacity, ok := object.(*fleetv1.MachineCapacity)
+	if !ok || projects == nil {
+		return nil
+	}
+	if capacity.Spec.ReservedFor != nil || capacity.Spec.LocationRef == nil {
+		return reservationPublicationRequests(projects, provider, object)
+	}
+	var requests []mcreconcile.Request
+	for _, runtime := range projects.List() {
+		if runtime == nil || isProvider(provider, runtime.Binding.ClusterName, runtime.Binding.Project) {
+			continue
+		}
+		requests = append(requests, catalogRequestFor(runtime.Binding.ClusterName))
+	}
+	return requests
 }
 
 // holdingChange admits the MachineAllocation events that can change which
@@ -311,10 +367,12 @@ type Publisher struct {
 	Project controller.ProjectIdentity
 }
 
-// grantPlan is one offering the project is granted, with what it grants.
+// grantPlan is one offering the project is granted, with what it grants
+// and the Locations it has servers in for the project.
 type grantPlan struct {
-	offering *providerv1.MachineOffering
-	grant    offering.Grant
+	offering  *providerv1.MachineOffering
+	grant     offering.Grant
+	locations []fleetv1.LocalReference
 }
 
 func (p *Publisher) Reconcile(ctx context.Context) error {
@@ -392,9 +450,14 @@ func (p *Publisher) plan(ctx context.Context) (map[string]grantPlan, map[string]
 				delete(grant.Profiles, profile)
 			}
 		}
-		if !grant.Empty() {
-			plans[offered.Name] = grantPlan{offering: offered, grant: grant}
+		if grant.Empty() {
+			continue
 		}
+		locations, err := offering.Locations(ctx, p.Provider, offered, p.Project.RouteName)
+		if err != nil {
+			return nil, nil, err
+		}
+		plans[offered.Name] = grantPlan{offering: offered, grant: grant, locations: locations}
 	}
 	return plans, sources, nil
 }
@@ -464,7 +527,7 @@ func (p *Publisher) ensureClass(ctx context.Context, plan grantPlan, unpublished
 	} else if !ownedCopy(&local, p.ProviderProject, plan.offering) || !reflect.DeepEqual(local.Spec, wantSpec) {
 		return fmt.Errorf("%w: MachineClass %q has different ownership, source lifetime, or spec", errPublicationConflict, local.Name)
 	}
-	resolved := permittedSummary(plan.offering, plan.grant, unpublished)
+	resolved := permittedSummary(plan.offering, plan.grant, unpublished, plan.locations)
 	revision, err := publicationRevision(p.ProviderProject, plan.offering, resolved)
 	if err != nil {
 		return err
@@ -532,10 +595,11 @@ func (p *Publisher) remove(ctx context.Context, object client.Object) error {
 
 // permittedSummary is the class status a consumer sees: the granted profiles
 // that have a valid local copy, by their local names, whether custom
-// profiles are allowed, and the offering's management access. Capacity
-// selection stays private.
-func permittedSummary(offered *providerv1.MachineOffering, grant offering.Grant, unpublished map[string]bool) fleetv1.ResolvedClass {
-	summary := fleetv1.ResolvedClass{Access: offered.Spec.Access}
+// profiles are allowed, the offering's management access, and the Locations
+// it has servers in for the consumer. Capacity selection stays private: no
+// server, count or selector is published.
+func permittedSummary(offered *providerv1.MachineOffering, grant offering.Grant, unpublished map[string]bool, locations []fleetv1.LocalReference) fleetv1.ResolvedClass {
+	summary := fleetv1.ResolvedClass{Access: offered.Spec.Access, Locations: locations}
 	for _, name := range grant.ProfileNames() {
 		if !unpublished[name] {
 			summary.ProfilePolicy.AllowedProfiles = append(summary.ProfilePolicy.AllowedProfiles, fleetv1.LocalReference{Name: name})

@@ -272,6 +272,50 @@ func ReservedProject(capacity *fleetv1.MachineCapacity) string {
 	return reserved.Name
 }
 
+// Locations names, sorted and without duplicates, the Locations where the
+// offering has a server project could be allocated, reading only capacity
+// specs: capacity within the offering's selector that has a slot, names a
+// Location and is not being deleted, and is either shared and Enabled, for
+// an ordinary offering, or reserved for project with a reservation that
+// GrantsReservation counts. It says nothing about whether a server is free
+// now. An offering whose selector does not parse has none.
+func Locations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string) ([]fleetv1.LocalReference, error) {
+	if offering == nil {
+		return nil, nil
+	}
+	pool := offering.Spec.Capacity.MachineCapacities
+	selector, err := metav1.LabelSelectorAsSelector(&pool.Selector)
+	if err != nil || pool.Namespace == "" {
+		return nil, nil
+	}
+	var capacities fleetv1.MachineCapacityList
+	if err := reader.List(ctx, &capacities, client.InNamespace(pool.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for index := range capacities.Items {
+		capacity := &capacities.Items[index]
+		spec := capacity.Spec
+		if !capacity.DeletionTimestamp.IsZero() || !spec.HasSlot() || spec.LocationRef == nil || spec.LocationRef.Name == "" || !selector.Matches(labels.Set(capacity.Labels)) {
+			continue
+		}
+		shared := spec.ReservedFor == nil && !offering.Spec.Capacity.ReservedOnly && spec.AllocationPolicy == "Enabled" && spec.Adoption == nil
+		reserved := spec.ReservedFor != nil && project != "" && ReservedProject(capacity) == project && GrantsReservation(capacity)
+		if shared || reserved {
+			seen[spec.LocationRef.Name] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	names := sortedNames(seen)
+	locations := make([]fleetv1.LocalReference, len(names))
+	for i, name := range names {
+		locations[i] = fleetv1.LocalReference{Name: name}
+	}
+	return locations, nil
+}
+
 // Offerings names the offerings that Active assignments applying to project
 // reference, sorted and without duplicates.
 func Offerings(assignments []providerv1.MachineOfferingAssignment, project string) []string {
