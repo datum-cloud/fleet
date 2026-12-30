@@ -405,28 +405,93 @@ service = {"serviceRequest": {"reason": REASON}}
 for_alloc = {"allocationRef": {"name": alloc}}
 ops = [
     ("DeviceWipe", "wipe", {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1},
-     f"asked to wipe server {dev} under cleaning policy nist-clear", "Wipe of server {s} {o}"),
+     f"asked to wipe server {dev} under cleaning policy nist-clear", "wiped {s}", "a wipe of {s}", "Wipe", True),
     ("DeviceInstallation", "install run", {"deviceRef": {"name": dev}, "image": {"name": "debian-13"}},
-     f"asked for an install run on server {dev} with image debian-13", "Install run on server {s} {o}"),
+     f"asked for an install run on server {dev} with image debian-13", "installed debian-13 on {s}", "a debian-13 install on {s}",
+     "Install", True),
     ("DeviceCommissioning", "qualification run", {"deviceRef": {"name": dev}, "plan": {"name": "burnin-v3"}},
-     f"asked to qualify server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
+     f"asked to qualify server {dev} under plan burnin-v3", "qualified {s} · Passed", "a qualification of {s}", "Qualification", True),
     ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
-     f"asked to force off server {dev}", "Force off of server {s} {o}"),
+     f"asked to force off server {dev}", "forced off {s}", "a force-off of {s}", "Force-off", False),
     ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
-     f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
+     f"asked to wipe disks on server {dev}", "wiped disks on {s}", "a disk wipe of {s}", "Disk wipe", True),
     ("DeviceBMCReset", "BMC reset", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
-     f"asked to reset the BMC of server {dev}", "BMC reset of server {s} {o}"),
+     f"asked to reset the BMC of server {dev}", "reset the BMC of {s}", "a BMC reset of {s}", "BMC reset", True),
     ("DeviceReleaseRecovery", "release recovery", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1",
                                                    "allocationRef": {"name": alloc}, "expectedHolder": "Release", "expectedFence": 7},
-     f"asked to recover server {dev}", "Recovery of server {s} {o}"),
+     f"asked to recover server {dev}", "recovered {s}", "a recovery of {s}", "Recovery", False),
     ("DeviceWipeRequest", "wipe request", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
-     f"asked to wipe free server {dev}", "Wipe request for server {s} {o}"),
+     f"asked to wipe free server {dev}", "completed a wipe request for {s}", "a wipe request for {s}", "Wipe request", False),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
 LET_IN_AT = "2026-01-02T03:04:05Z"
 ADMITTED = {"admission": {"fence": 3}, "admittedAt": LET_IN_AT}
-for kind, word, spec, request, result in ops:
+RESULT_WORDS = [("Failed", "failed"), ("Refused", "refused"), ("Interrupted", "interrupted"), ("Unknown", "result unknown"),
+                ("Stopped", "stopped"), ("Cancelled", "cancelled")]
+
+
+def outcome_of(result):
+    """A synthetic outcome as the coordinator records it."""
+    o = {"result": result, "next": "None" if result == "Succeeded" else "Retry"}
+    if result != "Succeeded":
+        o.update(cause={"reason": "Interrupted", "side": "Site", "message": "synthetic cause"}, retry={"safety": "Safe"},
+                 nextMessage="synthetic next step")
+    return o
+
+
+def results(kind, name, spec, cancel_spec, done, run, noun, outcome, admitted, admits, labels=None, annotations=None, s=dev):
+    """Every way an operation ends, as Fleet's sentence."""
+    labels = dev_uid if labels is None else labels
+    ok, started = f"Fleet {done.format(s=s)}", f"Fleet started {run.format(s=s)} · {noun}"
+
+    def end(test, status, rule_name, summary, body=spec, with_uid=True):
+        t(f"{kind} {test}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, body, labels=labels if with_uid else None, annotations=annotations, status=status)), rule_name, summary)
+
+    end("ended Succeeded", {"phase": "Succeeded", **admitted}, "succeeded", ok)
+    end("ended Failed", {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure", **admitted}, "ended",
+        f"{started} failed: synthetic failure")
+    end("ended Cancelled", {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure", **admitted}, "ended",
+        f"{started} cancelled: synthetic failure")
+    end("refused before it was let in", {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}, "ended",
+        f"{started} refused: synthetic refusal")
+    if admits:
+        end("failed with an admission and no time is not called refused", {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}},
+            "ended", f"{started} failed: synthetic failure")
+    end("failure without a message gives its reason", {"phase": "Failed", "reason": "DeadlineExceeded", **admitted}, "ended",
+        f"{started} failed: DeadlineExceeded")
+    end("cancellation without a message or reason", {"phase": "Cancelled"}, "ended", f"{started} cancelled", body=cancel_spec)
+    plain_ok, plain_started = ok, started
+    end("succeeded without the device-uid label", {"phase": "Succeeded", **admitted}, "succeeded-without-device-uid", plain_ok, with_uid=False)
+    end("failed after it was let in, without the device-uid label", {"phase": "Failed", "message": "synthetic failure", **admitted},
+        "ended-without-device-uid", f"{plain_started} failed: synthetic failure", with_uid=False)
+    end("failed for a wrong device-uid label", {"phase": "Failed", "reason": "DeviceIdentityMismatch",
+                                                "message": "the device-uid label does not match the Device"},
+        "ended-without-device-uid", f"{plain_started} refused: the device-uid label does not match the Device", with_uid=False)
+    if outcome:
+        end("outcome Succeeded", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted}, "succeeded", ok)
+        for result, words in RESULT_WORDS:
+            phase = "Cancelled" if result == "Cancelled" else "Failed"
+            end(f"outcome {result} reads from the outcome, not the phase",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": outcome_of(result), **admitted},
+                "ended", f"{started} {words}")
+        end("outcome Unknown is never success, whatever the phase", {"phase": "Succeeded", "outcome": outcome_of("Unknown"), **admitted},
+            "ended", f"{started} result unknown")
+        end("outcome without a result is never success, whatever the phase",
+            {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended", f"{started} result unknown")
+        end("outcome without a result, without the device-uid label",
+            {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended-without-device-uid", f"{plain_started} result unknown",
+            with_uid=False)
+        end("outcome Refused after an admission reads refused", {"phase": "Failed", "outcome": outcome_of("Refused"), "admission": {"fence": 3}},
+            "ended", f"{started} refused")
+        end("outcome Succeeded without the device-uid label", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted},
+            "succeeded-without-device-uid", plain_ok, with_uid=False)
+        end("outcome Interrupted without the device-uid label", {"phase": "Failed", "outcome": outcome_of("Interrupted"), **admitted},
+            "ended-without-device-uid", f"{plain_started} interrupted", with_uid=False)
+
+
+for kind, word, spec, request, done, run, noun, outcome in ops:
     name = f"{dev}-{kind.lower()}-abcde"
     staff_spec = dict(spec, authority=service)
     fleet_spec = dict(spec, authority=for_alloc)
@@ -447,31 +512,7 @@ for kind, word, spec, request, result in ops:
     t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, resp=obj(kind, name, staff_spec)), "request",
       f"alice@example.com requested {article} {word} {name}")
     t(f"{kind} deleted", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
-    for phase, rule_name, outcome in (("Succeeded", "succeeded", "succeeded"), ("Failed", "failed", "failed: synthetic failure"),
-                                      ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
-        t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure", **admitted})),
-          rule_name, result.format(s=dev, o=outcome))
-    t(f"{kind} refused before it was let in", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"})),
-      "refused", result.format(s=dev, o="was refused: synthetic refusal"))
-    t(f"{kind} failed after it was let in, without the device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, status={"phase": "Failed", "message": "synthetic failure", **admitted})),
-      "ended-without-device-uid", result.format(s=dev, o="failed: synthetic failure"))
-    if admits:
-        t(f"{kind} failed with an admission and no time is not called refused", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}})),
-          "failed", result.format(s=dev, o="failed: synthetic failure"))
-    t(f"{kind} failure without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **admitted})),
-      "failed", result.format(s=dev, o="failed: DeadlineExceeded"))
-    t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, fleet_spec, labels=dev_uid, status={"phase": "Cancelled"})),
-      "cancelled", result.format(s=dev, o="was cancelled"))
-    t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
-                                               "message": "the device-uid label does not match the Device"})),
-      "ended-without-device-uid", result.format(s=dev, o="was refused: the device-uid label does not match the Device"))
+    results(kind, name, staff_spec, fleet_spec, done, run, noun, outcome, admitted, admits)
     for phase in ("Admitted", "Dispatched", "Verifying"):
         t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
           resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase})), no_match=True)
@@ -486,6 +527,25 @@ for kind, word, spec, request, result in ops:
       no_match=True)
     negatives(kind, name)
 
+# An allocation install names the label of the image Fleet admitted, recorded
+# on the operation; a staff install names its image.
+kind = "DeviceInstallation"
+name = f"{dev}-install-labelled"
+install_spec = {"deviceRef": {"name": dev}, "image": {"name": "debian-12-20261201"}, "authority": for_alloc}
+LABEL_KEY = "fleet.datumapis.com/image-display-name"
+for test, annotations, label in (("with the image's label", {LABEL_KEY: "Debian 12"}, "Debian 12"),
+                                 ("with a label that starts with a vowel", {LABEL_KEY: "Ubuntu 24.04"}, "Ubuntu 24.04"),
+                                 ("with an empty label", {LABEL_KEY: ""}, "debian-12-20261201"),
+                                 ("with other annotations", {"fleet.datumapis.com/login-user": "debian"}, "debian-12-20261201")):
+    a = "an" if label[0] in "AEIOUaeiou" else "a"
+    for result, rule_name, summary in (
+            ("Succeeded", "succeeded", f"Fleet installed {label} on {dev}"),
+            ("Interrupted", "ended", f"Fleet started {a} {label} install on {dev} · Install interrupted")):
+        t(f"{kind} {test}, outcome {result}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, install_spec, labels=dev_uid, annotations=annotations,
+                   status={"phase": "Succeeded" if result == "Succeeded" else "Failed", "outcome": outcome_of(result), **ADMITTED})),
+          rule_name, summary)
+
 # A graceful restart is worded like the other power actions.
 graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
 graceful_name = f"{dev}-devicepoweroperation-graceful"
@@ -495,7 +555,12 @@ t("DevicePowerOperation graceful restart requested for an allocation", "DevicePo
 t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
   audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
         resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
-  "succeeded", f"Graceful restart of server {dev} succeeded")
+  "succeeded", f"Fleet gracefully restarted {dev}")
+t("DevicePowerOperation graceful restart failed", "DevicePowerOperation",
+  audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
+        resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid,
+                 status={"phase": "Failed", "reason": "Synthetic", **ADMITTED})),
+  "ended", f"Fleet started a graceful restart of {dev} · Graceful restart failed: Synthetic")
 
 # ---- management sessions -------------------------------------------------
 kind = "DeviceManagementSession"
@@ -504,7 +569,11 @@ METAL_PROVIDER = "metal-provider@example.com"
 spec = {"deviceRef": {"name": dev}, "authority": for_alloc, "sequence": 1, "profile": "Power", "ttl": "30m"}
 stopped = dict(spec, stopRequested=True)
 t(f"{kind} opened for an allocation", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec, labels=dev_uid)),
-  "open", f"{METAL_PROVIDER} opened a Power management session on server {dev} for allocation {alloc}")
+  "open", f"{METAL_PROVIDER} opened a power-control BMC session on server {dev} for allocation {alloc}")
+for profile, words in (("Observe", "an observe-only"), ("Boot", "a boot-control")):
+    t(f"{kind} opened with the {profile} profile", kind, audit(kind, "create", name, user=METAL_PROVIDER,
+      resp=obj(kind, name, dict(spec, profile=profile), labels=dev_uid)),
+      "open", f"{METAL_PROVIDER} opened {words} BMC session on server {dev} for allocation {alloc}")
 t(f"{kind} metadata-level request", kind, audit(kind, "create", name, user=METAL_PROVIDER), "request",
   f"{METAL_PROVIDER} requested a management session {name}")
 t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec)),
@@ -522,27 +591,11 @@ t(f"{kind} metadata write that keeps the session running is not described", kind
   req=obj(kind, name, spec, labels=dev_uid), resp=obj(kind, name, spec, labels=dev_uid)), no_match=True)
 t(f"{kind} metadata-level write is not described", kind, audit(kind, "patch", name, user=METAL_PROVIDER), no_match=True)
 t(f"{kind} deleted", kind, audit(kind, "delete", name, user=METAL_PROVIDER), "delete", f"{METAL_PROVIDER} deleted management session {name}")
-for phase, rule_name, outcome in (("Succeeded", "succeeded", "ended"), ("Failed", "failed", "failed: synthetic failure"),
-                                  ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
-    t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure", **ADMITTED})),
-      rule_name, f"Management session on server {dev} {outcome}")
-t(f"{kind} refused at admission", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"})),
-  "refused", f"Management session on server {dev} was refused: synthetic refusal")
-t(f"{kind} failed after admission without the device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, status={"phase": "Failed", "message": "synthetic failure", **ADMITTED})),
-  "ended-without-device-uid", f"Management session {name} on server {dev} failed: synthetic failure")
+results(kind, name, spec, spec, "ended a power-control BMC session on {s}", "a power-control BMC session on {s}", "BMC session", False,
+        ADMITTED, True)
 t(f"{kind} stopped without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
   resp=obj(kind, name, stopped, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **ADMITTED})),
-  "failed", f"Management session on server {dev} failed: DeadlineExceeded")
-t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Cancelled"})),
-  "cancelled", f"Management session on server {dev} was cancelled")
-t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
-                                     "message": "the device-uid label does not match the Device"})),
-  "ended-without-device-uid", f"Management session {name} on server {dev} was refused: the device-uid label does not match the Device")
+  "ended", f"Fleet started a power-control BMC session on {dev} · BMC session failed: DeadlineExceeded")
 for phase in ("Admitted", "Dispatched"):
     t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
       resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase})), no_match=True)
@@ -836,9 +889,9 @@ for case in tests[customer_cases:]:
 SESSION, FLEET_CONTROL = "MachineManagementSession", "system:control@fleet.datumapis.com"
 sspec = {"machineRef": {"name": "web-1"}, "profile": "Boot", "clientPublicKey": "ed25519:" + "A" * 43 + "=", "ttl": "15m"}
 t("MachineManagementSession opened with generateName", SESSION, audit(SESSION, "create", None, user=CUST, resp=obj(SESSION, "web-1-x7k2p", sspec)),
-  "open", f"{CUST} opened a Boot BMC session web-1-x7k2p on machine web-1")
+  "open", f"{CUST} opened a boot-control BMC session web-1-x7k2p on machine web-1")
 t("MachineManagementSession opened by name", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST, resp=obj(SESSION, "web-1-bmc", sspec)),
-  "open", f"{CUST} opened a Boot BMC session web-1-bmc on machine web-1")
+  "open", f"{CUST} opened a boot-control BMC session web-1-bmc on machine web-1")
 t("MachineManagementSession opened, metadata level", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST),
   "create", f"{CUST} added BMC session web-1-bmc")
 t("MachineManagementSession ready", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,

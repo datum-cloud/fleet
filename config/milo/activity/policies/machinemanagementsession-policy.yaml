@@ -40,10 +40,13 @@ spec:
         && has(audit.responseObject.spec.machineRef)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} opened a
-        {{ audit.responseObject.spec.profile }} BMC session
-        {{ link(audit.responseObject.metadata.name, audit.responseObject) }} on machine
-        {{ audit.responseObject.spec.machineRef.name }}
+        ? 'Fleet' : link(actor, actorRef) }} opened
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }} BMC
+        session {{ link(audit.responseObject.metadata.name, audit.responseObject) }} on
+        machine {{ audit.responseObject.spec.machineRef.name }}
 
     # Fleet writes status as the session runs. It is Ready once and Ended once.
     - name: ready

@@ -23,8 +23,13 @@ appear. See
 | Change | Sentence |
 | --- | --- |
 | Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-ex1: Clear a stuck PCIe device` |
-| The power cycle finishes | `Power cycle of server node7-rack9-ex1 succeeded` |
-| The BMC refuses it | `Power cycle of server node7-rack9-ex1 failed: the BMC presented a key that is not approved` |
+| The power cycle finishes | `Fleet power-cycled node7-rack9-ex1` |
+| The BMC refuses it | `Fleet started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved` |
+| A customer's install finishes | `Fleet installed Debian 12 on node7-rack9-ex1` |
+| A customer's install is cut off | `Fleet started a Debian 12 install on node7-rack9-ex1 · Install interrupted` |
+| A wipe fails | `Fleet started a wipe of node7-rack9-ex1 · Wipe failed` |
+| A server qualifies | `Fleet qualified node7-rack9-ex1 · Passed` |
+| A provider opens a BMC session | `metal-provider@example.com opened an observe-only BMC session on server node7-rack9-ex1 for allocation alloc-8f2c1` |
 | Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-ex1 eth0 and sw9-rack9-ex1 Ethernet12: Moved to a spare switch port after port 11 failed` |
 | Staff put a server up for sale | `alice@example.com put server node7-rack9-ex1 up for sale in pool ex1-general: Qualified after the PSU swap` |
 | Staff take it off sale | `alice@example.com took server node7-rack9-ex1 off sale` |
@@ -43,7 +48,8 @@ appear. See
 | A note admin deletes it | `admin@example.com deleted note note-x7k2p from device srv2-rk01-dfw3` |
 
 [`test/activity-policies/journeys.test.yaml`](../../test/activity-policies/journeys.test.yaml)
-holds these cases with their full audit events.
+holds most of these cases with their full audit events; the install, wipe,
+qualification and BMC session results are in the coverage tests.
 [`coverage.test.yaml`](../../test/activity-policies/coverage.test.yaml) holds
 one case for every rule, and the requests no rule may describe.
 
@@ -96,9 +102,20 @@ annotation to null in a merge patch when it has none.
 
 - Requests that failed, were refused, or were dry runs: every rule matches only
   a 2xx response without `dryRun=` in the request URI.
-- Status writes, except an operation's final phase. The custody coordinator
-  writes an operation's status once per phase, so a power cycle reads as one
-  request and one result. Capacity, allocation, Machine and Installation status
+- Status writes, except the one that ends an operation. The custody
+  coordinator writes an operation's status once per phase, so a power cycle
+  reads as one request and one result. A result reads "Fleet power-cycled
+  node7" when the operation succeeded, and "Fleet started a power cycle of
+  node7 · Power cycle failed" otherwise. Installs, wipes, disk wipes,
+  qualifications and BMC resets take their ending from the outcome the
+  coordinator records (failed, refused, interrupted, result unknown, stopped or
+  cancelled), and only an outcome of succeeded reads as success. An outcome
+  without a result reads as result unknown. A qualification that succeeded
+  ends in "· Passed" on purpose, as the staff design asks. An operation
+  that ended before outcomes were recorded, and the kinds without one, read
+  from the phase, with the failure message after it. An install names the
+  label of the image Fleet admitted, recorded on the operation, or else the
+  image's name. Capacity, allocation, Machine and Installation status
   is rewritten as controllers observe it and is not described. A Machine's
   results come from Events instead: see [Result entries](#result-entries).
 - Fleet controllers' own writes to the main resource of a record, such as

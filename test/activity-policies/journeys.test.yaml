@@ -105,7 +105,7 @@ tests:
           phase: Succeeded
     exp_policy: fleet.datumapis.com-devicepoweroperation
     exp_rule: succeeded
-    exp_summary: "Power cycle of server node7-rack9-ex1 succeeded"
+    exp_summary: "Fleet power-cycled node7-rack9-ex1"
     exp_change_source: system
 
   - name: a refused power cycle says why
@@ -137,8 +137,8 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
           reason: BMCKeyChanged
           message: the BMC presented a key that is not approved
-    exp_rule: failed
-    exp_summary: "Power cycle of server node7-rack9-ex1 failed: the BMC presented a key that is not approved"
+    exp_rule: ended
+    exp_summary: "Fleet started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved"
 
   - name: a power operation still running writes no sentence
     audit:
