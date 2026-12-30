@@ -387,8 +387,6 @@ export const INSTALL_WORDS = {
   buildChange: (from: string, to: string) => `${from} → ${to} build`,
   /** A reinstall that changes the image. */
   replacesImage: (label: string) => `Replaces ${label}`,
-  /** Under a command whose image is to be chosen. */
-  imagesHint: 'List the images with datumctl metal images list',
   /** The rows and steps of how the last attempt ended. */
   lastAttempt: 'Last install',
   /** Before the time the current install succeeded. */
@@ -397,11 +395,12 @@ export const INSTALL_WORDS = {
   loginMissing: 'No login reported',
   loginNoAddress: (user: string) => `Log in as ${user}. The address isn't known. Contact support to get it.`,
   hostKeyNote: 'If SSH refuses to connect after the reinstall',
-  actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again', cancel: 'Cancel' },
+  actions: { install: 'Install operating system', reinstall: 'Reinstall', retry: 'Try again' },
   powerOff: 'Not available while an install is under way',
   releaseNote: 'An install is under way. The release waits until it ends.',
   dialog: {
     title: 'Install an operating system',
+    reinstallTitle: (machine: string) => `Reinstall ${machine}`,
     image: 'Image',
     chooseImage: 'Choose an image',
     noImages: 'No images are available to this project yet',
@@ -410,11 +409,21 @@ export const INSTALL_WORDS = {
     keys: 'SSH public keys',
     keysHint: 'One per line, up to 5. Anyone who can view this project can see them.',
     keysPlaceholder: 'ssh-ed25519 AAAA...',
-    disk: 'Disk',
-    diskValue: "This server's install disk",
-    erased: 'Everything on this disk is erased.',
-    confirm: (machine: string) => `Type ${machine} to confirm`,
-    confirmMismatch: "The name doesn't match.",
+    /** An image that takes SSH keys, installed without one. */
+    noKey: 'No SSH key. No one can log in.',
+    /** An image that takes none, such as Talos. */
+    takesNoKeys: (image: string) => `${image} takes no SSH keys`,
+    /** The label of an image beside another of the same label: "Debian 12 · 15 Dec build". */
+    imageBuild: (label: string, build: string) => `${label} · ${build}`,
+    /** "960 GB NVMe", or nothing when the Machine doesn't report its boot disk. */
+    diskFirst: (disk?: string) => (disk ? `Installs to the ${disk} boot disk` : 'Installs to the boot disk'),
+    /** What a reinstall replaces: "Debian 12 (1 Dec build)", and the disk's size. */
+    diskReplaces: (what: string, size?: string) => `Replaces ${what} and erases the ${size ? `${size} ` : ''}boot disk`,
+    replacesWhat: (label: string, build?: string) => (build ? `${label} (${build})` : label),
+    /** No current system known, after an attempt that may have changed the disk. */
+    diskUnknown: (size?: string) => `Erases whatever is on the ${size ? `${size} ` : ''}boot disk`,
+    otherDrives: 'Other drives are left as they are',
+    powersOn: 'Powers on to install, then turns off again',
     cancel: 'Cancel',
     submit: 'Install',
     submitting: 'Requesting...',
@@ -433,8 +442,7 @@ export const INSTALL_WORDS = {
     tooLongTogether: 'These keys are too long together. Use fewer keys, or shorter ones.',
   },
   errors: {
-    keysUnsupported: "Installs with SSH keys aren't available here yet. Nothing was requested.",
-    forbidden: "You don't have permission to install on this machine.",
+    forbidden: "You can't install an operating system on this machine. Ask a project owner for access.",
     refused: "The install wasn't accepted. Nothing was requested.",
     privateKey: 'One of the keys is a private key. Nothing was requested. Replace that key pair, then use the new public key.',
     tooManyKeys: 'An install takes at most 5 keys. Nothing was requested.',
@@ -443,13 +451,13 @@ export const INSTALL_WORDS = {
     replaced: (machine: string) => `${machine} was released, and a new machine has its name. Nothing was requested.`,
     unavailable: (machine: string) => `${machine} has changed, so an operating system can't be installed on it. Nothing was requested.`,
     unchecked: "This machine couldn't be checked. Nothing was requested. Try again.",
+    /** The OS or the current install changed while the dialog was open. */
+    changed: (machine: string) => `${machine} changed while this was open. Nothing was requested. Check it, then try again.`,
+    /** Another install of the Machine has not ended. */
+    unfinished: (image: string) => `The ${image} install on this machine hasn't finished. Nothing was requested.`,
+    /** The dialog's name was taken by another request. */
+    nameTaken: "An install was already requested from this dialog. Check the machine's page.",
     unconfirmed: "The install couldn't be confirmed. Check the machine's page before you try again.",
-  },
-  cancel: {
-    done: 'Install request removed',
-    changed: 'The install already started or changed, so it was not cancelled.',
-    forbidden: "You don't have permission to cancel this install.",
-    failed: "Couldn't cancel the install.",
   },
 } as const;
 

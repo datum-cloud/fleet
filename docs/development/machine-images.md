@@ -133,7 +133,7 @@ as `spec.image.digest` and the Installation reports it as
 
 ## SSH public keys
 
-Status: **implemented, and not offered in the customer portal yet**. No install
+Status: **implemented**, in the cloud portal and `datumctl metal`. No install
 with keys has run on hardware.
 
 An Installation's `spec.sshAuthorizedKeys` lists at most five OpenSSH public

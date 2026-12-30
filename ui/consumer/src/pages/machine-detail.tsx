@@ -14,7 +14,7 @@ import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../componen
 import { canInstall, hasRunningJob } from '../installs';
 import { osInstalling } from '../../../shared/machine-status';
 import { When } from '../../../shared/ui';
-import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
+import { ApiError, useCatalog, useInstalls, useMachine } from '../lib/api';
 import { machineChip } from '../machine-chip';
 import { hasServer, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
@@ -87,7 +87,6 @@ export default function MachineDetail({ currentUser }: { currentUser?: PluginCur
   const { data, isLoading, error, refetch } = useMachine(projectId, machineName);
   const { data: offerings } = useCatalog(projectId);
   const installsRead = useInstalls(projectId, machineName);
-  const { data: images } = useImages(projectId);
   const [releasing, setReleasing] = useState(false);
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
@@ -182,7 +181,6 @@ export default function MachineDetail({ currentUser }: { currentUser?: PluginCur
           <OperatingSystemSlot
             machine={machine}
             installs={installs}
-            images={images}
             failed={!!installsRead.error}
             onRetry={() => void installsRead.refetch()}
             onInstall={(next) => {
