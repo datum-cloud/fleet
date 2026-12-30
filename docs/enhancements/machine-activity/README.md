@@ -531,9 +531,10 @@ must approve this questionnaire before the enhancement becomes implementable.
 #### How do operators enable or disable the feature in a live cluster?
 
 Apply the new policies with the Fleet bundle's activity policies, grant the
-Metal provider `core.miloapis.com/events.create` in consumer projects, and
-deploy the manager and webhooks that write Events and the label. Removing the
-event rules stops result entries; the Events are still recorded.
+Metal provider `core.miloapis.com/events.create` and
+`core.miloapis.com/events.get` in consumer projects, and deploy the manager and
+webhooks that write Events and the label. Removing the event rules stops result
+entries; the Events are still recorded.
 
 #### Does enabling the feature change any default behavior?
 
