@@ -484,6 +484,99 @@ spec:
                 - wipe
                 - fence
                 - began
+              # The boot disk record. The coordinator is its only writer.
+              operatingSystem:
+                type: object
+                description: What is on the server's boot disk, as far as Fleet knows. The coordinator decides it in the write that ends an operation that can change the disk. Absent reads Unknown.
+                required: [state]
+                properties:
+                  state:
+                    type: string
+                    enum: [NotInstalled, Installed, ExistingSystem, Unknown]
+                  image:
+                    type: object
+                    required: [name]
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      displayName:
+                        type: string
+                        maxLength: 63
+                      buildDate:
+                        type: string
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+                  installedAt:
+                    type: string
+                    format: date-time
+                  operation:
+                    type: object
+                    required: [kind, name, fence]
+                    properties:
+                      kind:
+                        type: string
+                        minLength: 1
+                        maxLength: 63
+                      name:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      fence:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                  reason:
+                    type: string
+                    enum: [NotRecorded, InstallNotCompleted, WipeNotCompleted, WipeNotProven, DisksWiped, ImageNotRecorded, DriveMoved, DeviceRecreated]
+                  since:
+                    type: string
+                    format: date-time
+                  adoption:
+                    type: object
+                    required: [allocation]
+                    properties:
+                      allocation:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      replaced:
+                        type: object
+                        required: [reason]
+                        properties:
+                          reason:
+                            type: string
+                            enum: [NotRecorded, InstallNotCompleted, WipeNotCompleted, WipeNotProven, DisksWiped, ImageNotRecorded, DriveMoved, DeviceRecreated]
+                          operation:
+                            type: object
+                            required: [kind, name, fence]
+                            properties:
+                              kind:
+                                type: string
+                                minLength: 1
+                                maxLength: 63
+                              name:
+                                type: string
+                                minLength: 1
+                                maxLength: 253
+                              fence:
+                                type: integer
+                                format: int64
+                                minimum: 1
+                          since:
+                            type: string
+                            format: date-time
+                x-kubernetes-validations:
+                - rule: (self.state == 'Installed') == (has(self.image) && has(self.installedAt))
+                  message: an image and its install time are recorded exactly when the state is Installed
+                - rule: (self.state == 'Unknown') == has(self.reason)
+                  message: a reason is recorded exactly when the state is Unknown
+                - rule: self.state == 'ExistingSystem' || (has(self.reason) && self.reason in ['NotRecorded', 'DriveMoved', 'DeviceRecreated']) || has(self.operation)
+                  message: a state an operation's end set names that operation
+                - rule: (has(self.reason) && self.reason == 'NotRecorded') != has(self.since)
+                  message: every recorded state has a time
+                - rule: (self.state == 'ExistingSystem') == has(self.adoption)
+                  message: an adoption claim is recorded exactly when the state is ExistingSystem
             required:
             - deviceRef
             - holder

@@ -97,6 +97,17 @@ Apply the ServerStatus definition before the manager that writes the field.
 Without it the API server drops the field, and the manager rewrites each
 affected summary on every pass.
 
+## The boot disk
+
+`status.operatingSystem` is what is on the server's boot disk: `NotInstalled`,
+`Installed` with the image, `ExistingSystem` for an adopted server, or
+`Unknown` with a reason. The projector copies it from custody, whose
+coordinator records it when an operation that can change the disk ends; see
+[what is on the boot disk](device-custody.md#what-is-on-the-boot-disk). A
+server whose custody records nothing reads `Unknown` with `NotRecorded`.
+While `status.operation` names an install or a wipe, the disk may be
+changing.
+
 ## Stages
 
 A server is in exactly one of the nine stages. Retirement and customer use win

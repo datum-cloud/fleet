@@ -324,6 +324,7 @@ func DeviceInstallationKind() Kind {
 			return extra
 		},
 		Outcome: OutcomeInstall,
+		Disk:    DiskInstalls,
 		Reasons: installationReasons(),
 		Evidence: StrictEvidence(installationEvidenceLimit, func(operation ops.Operation, evidence *ops.InstallationEvidence) error {
 			if err := validateVerifiedBootstrap(operation.(*ops.DeviceInstallation), evidence.InstallerVerifiedBootstrap); err != nil {
@@ -362,6 +363,7 @@ func DeviceWipeKind() Kind {
 		Naming:  DeterministicName,
 		Steps:   ops.WipeSteps,
 		Outcome: OutcomeWipe,
+		Disk:    DiskErases,
 		Name: func(operation ops.Operation) string {
 			wipe := operation.(*ops.DeviceWipe)
 			if recovery := wipe.Spec.Recovery; recovery != nil {

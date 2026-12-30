@@ -111,6 +111,10 @@ type Kind struct {
 	// Outcome names the cause list and disk rules the kind's outcome uses.
 	// A kind with none records no outcome, only its final power reading.
 	Outcome OutcomeFamily
+	// Disk is what an operation of the kind does to the server's boot disk,
+	// for the record custody keeps of it. A kind whose outcome records a
+	// disk effect names one; any other kind leaves the record as it is.
+	Disk DiskRole
 	// Steps are the progress steps a site may report for a running
 	// operation of this kind, with whether the server reports in each and
 	// the staff sentences each shows. A kind with none takes no progress
@@ -338,6 +342,9 @@ func (r *Registry) Register(kind Kind) error {
 	}
 	if kind.ProvesSuccess != nil && !kind.EvidenceRequired {
 		return fmt.Errorf("%s: proof of success needs required evidence", name)
+	}
+	if kind.Outcome.setsDisk() != (kind.Disk != "") || kind.Disk != "" && !kind.Disk.known() {
+		return fmt.Errorf("%s: a kind names a disk role exactly when its outcome records a disk effect", name)
 	}
 	if _, ok := kind.New().(ops.Stoppable); kind.Stoppable && !ok {
 		return fmt.Errorf("%s: a stoppable kind's objects implement ops.Stoppable", name)

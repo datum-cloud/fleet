@@ -513,6 +513,8 @@ func (a *Allocator) claim(ctx context.Context, allocation *fleetv1.MachineAlloca
 		default:
 			return false, ErrPhysicalInputs
 		}
+	} else if allocation.Spec.Adopted() {
+		err = a.Custody.ClaimAdopted(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 	} else {
 		err = a.Custody.Claim(ctx, allocation.Spec.DeviceRef.Name, uid, allocation.Name, took)
 	}

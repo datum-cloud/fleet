@@ -256,6 +256,9 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 	// admitted against the earlier one still runs.
 	if custody.Spec.ActiveOperation == nil && custody.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		setDeviceUID(custody, device)
+		// The new Device may be another server, so nothing recorded of
+		// the earlier one's disk holds.
+		custody.Spec.OperatingSystem = diskRecreated(c.now())
 		// A Device registered again under a retired one's name finds the
 		// custody that was kept for its mark, and its server is in service.
 		if custody.Spec.Holder.Type == ops.HolderRetired && custody.Spec.Held != nil && inventory.LifecycleOf(device) != inventory.DeviceRetired {
@@ -520,6 +523,7 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		custody.Spec.ActiveOperation = nil
 		withdrawn := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: ops.PhaseCancelled, Reason: ReasonWithdrawn, Message: message, FinishedAt: metav1.NewTime(c.now())}
 		c.recordOutcome(ctx, custody, *active, withdrawn, nil)
+		c.recordDisk(&custody.Spec, *withdrawn, nil)
 		*c.resultSlot(&custody.Spec, active.Kind) = withdrawn
 		_, err := c.writeCustody(ctx, custody)
 		return true, err
@@ -798,7 +802,10 @@ func (c *Coordinator) siteSeen(ctx context.Context, device *inventory.Device) (i
 // finishActive ends the active operation with the site's result. A staff
 // holder returns to None. report is the site result custody accepts, or nil
 // when the coordinator ends the operation alone.
-func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte, report *SiteResult) {
+//
+// operation is the operation the result is for, as the coordinator read it to
+// check the evidence, or nil.
+func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, phase ops.Phase, reason, message string, evidence []byte, report *SiteResult, operation ops.Operation) {
 	spec := &custody.Spec
 	spec.ActiveOperation = nil
 	result := &ops.OperationResult{OperationReference: active.OperationReference, Fence: active.Fence, Phase: phase, Reason: reason, Message: BoundMessage(message), FinishedAt: metav1.NewTime(c.now())}
@@ -806,6 +813,7 @@ func (c *Coordinator) finishActive(ctx context.Context, custody *ops.DeviceCusto
 		result.Evidence = &runtime.RawExtension{Raw: append([]byte(nil), evidence...)}
 	}
 	c.recordOutcome(ctx, custody, active, result, report)
+	c.recordDisk(spec, *result, operation)
 	*c.resultSlot(spec, active.Kind) = result
 	if spec.Holder.Type == ops.HolderService {
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
@@ -860,7 +868,7 @@ func CurrentResult(spec *ops.DeviceCustodySpec) *ops.OperationResult {
 // result it can accept: the deadline passed, or the evidence is invalid. It
 // raises the fence, so nothing the old worker sends later matches.
 func (c *Coordinator) failActive(ctx context.Context, custody *ops.DeviceCustody, active ops.ActiveOperation, reason, message string, report *SiteResult) {
-	c.finishActive(ctx, custody, active, ops.PhaseFailed, reason, message, nil, report)
+	c.finishActive(ctx, custody, active, ops.PhaseFailed, reason, message, nil, report, nil)
 	custody.Spec.Fence++
 }
 
