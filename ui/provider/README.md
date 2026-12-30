@@ -1090,8 +1090,10 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   `requiredVersion: false`, matching the host's Router ^8.3.1 major version.
   Authenticated host integration remains an acceptance check, not proven by
   local harness tests.
-- staff-portal shares only the `badge`, `button`, `card`, `icons` and
-  `skeleton` datum-ui subpaths. Everything else, including the data table, is
+- staff-portal shares datum-ui subpaths as singletons. The plugin takes
+  `badge`, `button`, `card`, `date-time`, `hooks`, `icons`, `skeleton` and
+  `tooltip` from the host; `date-time`, `hooks` and `tooltip` are for the
+  `ui/shared` components. Everything else, including the data table, is
   bundled, so its peer packages are runtime dependencies here.
 - Both network traffic views bundle datum-ui's `chart` entry and its Recharts
   peer together. The remote ships its own chart dimensions and tooltip styles;

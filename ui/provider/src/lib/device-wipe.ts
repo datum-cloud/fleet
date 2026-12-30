@@ -48,7 +48,7 @@ export function wipeBlock(device: Device, { custody, custodyError, requests = []
   if (custody === undefined) return W.blocked.checkingCustody;
   if (custody === null) return W.blocked.noCustody;
   const { holder, activeOperation } = custody.spec;
-  const held = holderBlock(holder.type === 'Release' ? 'releasing' : holder.type === 'Allocation' ? 'allocated' : holder.type === 'Retired' ? 'retired' : holder.type === 'None' ? 'free' : 'held', activeOperation && `${activeOperation.kind} ${activeOperation.name}`);
+  const held = holderBlock(holder.type === 'Release' ? 'releasing' : holder.type === 'Allocation' ? 'allocated' : holder.type === 'Retired' ? 'retired' : holder.type === 'None' ? 'free' : 'held', !!activeOperation, activeOperation?.kind);
   if (held) return held;
   const pending = requests.find(wipeRunning);
   if (pending) return W.blocked.requested(pending.metadata.name);
@@ -58,11 +58,11 @@ export function wipeBlock(device: Device, { custody, custodyError, requests = []
 type Holder = 'free' | 'allocated' | 'releasing' | 'retired' | 'held';
 
 /** Who holds the server and what runs on it, as both the Server page (custody) and the Servers row (its summary) know it. */
-function holderBlock(holder: Holder, operation?: string): string | undefined {
+function holderBlock(holder: Holder, running: boolean, kind?: string): string | undefined {
   if (holder === 'releasing') return W.blocked.releasing;
   if (holder === 'allocated') return W.blocked.allocated;
   if (holder === 'retired') return W.blocked.retired;
-  if (operation) return W.blocked.running(operation);
+  if (running) return W.blocked.running(kind);
   if (holder === 'held') return W.blocked.held;
   return undefined;
 }
@@ -73,13 +73,13 @@ function holderBlock(holder: Holder, operation?: string): string | undefined {
  * the Device, custody and wipe requests as the Server page does
  * (wipeBlock), so a reason the row cannot see still blocks the send.
  */
-export function wipeRowBlock(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation'>, { machine }: { machine?: boolean } = {}): string | undefined {
+export function wipeRowBlock(state: Pick<ServerStateView, 'stage' | 'heldBy' | 'operation' | 'operationKind'>, { machine }: { machine?: boolean } = {}): string | undefined {
   const { heldBy, operation } = state;
   const holder: Holder = heldBy === 'Release' || state.stage === 'Releasing' ? 'releasing'
     : heldBy === 'Customer' || state.stage === 'InUse' || machine ? 'allocated'
     : heldBy === 'Retired' || state.stage === 'Retired' ? 'retired'
     : heldBy === 'Service' ? 'held' : 'free';
-  return holderBlock(holder, operation);
+  return holderBlock(holder, !!operation, state.operationKind);
 }
 
 /**

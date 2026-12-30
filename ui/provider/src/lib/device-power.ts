@@ -7,6 +7,7 @@
 // See "Device page: power" in docs/development/staff-inventory-ui.md.
 import { useQuery } from '@tanstack/react-query';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type DevicePowerOperation, type List, type ObservedSystem, type PowerAction, type PowerEvidence } from '../../../shared/fleet-api';
+import { runningOperationWords } from '../../../shared/wording';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, proxyFetch } from './api';
 import { staleReason, type Tone } from './device-discovery';
 import { runsExternalWorkload } from './external-workload';
@@ -83,7 +84,7 @@ export function powerBlock(device: Device, { custody, custodyError, operations =
   const { holder, activeOperation } = custody.spec;
   if (holder.type === 'Allocation' || holder.type === 'Release') return 'Allocated to a customer';
   if (holder.type === 'Retired') return 'Retired';
-  if (activeOperation) return `${activeOperation.kind} ${activeOperation.name} is running`;
+  if (activeOperation) return runningOperationWords(activeOperation.kind);
   if (holder.type !== 'None') return 'Held for a staff operation';
   const pending = operations.find(running);
   if (pending) return `${ACTION_WORDS[pending.spec.action] ?? pending.spec.action} is in progress`;
@@ -123,7 +124,7 @@ export function powerRequest(device: Device, action: PowerAction, reason: string
 // ---- How an operation reads ----
 
 const PHASE_WORDS: Record<string, string> = {
-  Pending: 'Pending', Admitted: 'Admitted', Dispatched: 'Sent', Verifying: 'Verifying',
+  Pending: 'Pending', Admitted: 'Starting', Dispatched: 'Sent', Verifying: 'Verifying',
   Succeeded: 'Succeeded', Failed: 'Refused', Cancelled: 'Cancelled',
 };
 

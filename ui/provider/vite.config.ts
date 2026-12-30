@@ -6,10 +6,10 @@ import { assertFixtureMode } from './scripts/fixture-mode';
 import { sharedPackages } from '../shared/vite-shared-packages';
 
 // The host (staff-portal) loads this remote and provides react / react-dom /
-// react-router / @tanstack/react-query and a few datum-ui subpaths as shared
+// react-router / @tanstack/react-query and datum-ui subpaths as shared
 // singletons. staff-portal runs react-router 8 (^8.3.1), which the local
-// harness matches, and shares only five datum-ui subpaths; the rest (data-table, page-title, …)
-// are bundled into the plugin.
+// harness matches. The plugin lists the datum-ui subpaths it uses from the
+// host below; the rest (data-table, page-title, …) are bundled into it.
 //
 // Assets are fetched server-side by staff-portal's asset proxy and served
 // under /api/plugins/<slug>/…, so the browser never contacts this origin.
@@ -68,12 +68,16 @@ export default defineConfig(({ command, mode, isPreview }) => {
           'react-dom/client': { singleton: true, requiredVersion: false },
           'react-router': { singleton: true, requiredVersion: false },
           '@tanstack/react-query': { singleton: true, requiredVersion: false },
-          // Every datum-ui subpath staff-portal's federation-host.ts shares.
+          // The datum-ui subpaths the host shares.
+          // date-time, hooks and tooltip are for ui/shared/ui (When, …).
           '@datum-cloud/datum-ui/badge': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/button': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/card': { singleton: true, requiredVersion: false },
+          '@datum-cloud/datum-ui/date-time': { singleton: true, requiredVersion: false },
+          '@datum-cloud/datum-ui/hooks': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/icons': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/skeleton': { singleton: true, requiredVersion: false },
+          '@datum-cloud/datum-ui/tooltip': { singleton: true, requiredVersion: false },
         },
       }),
     ],

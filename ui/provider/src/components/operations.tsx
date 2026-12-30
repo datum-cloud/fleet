@@ -20,6 +20,7 @@ import { useBulkRun } from './bulk-actions';
 import { FieldSelect } from './field-select';
 import { Panel, Pill, type Tone } from './fleet-ui';
 import { ScrollFrame } from './scroll-fade';
+import { StaffWhen } from './staff-when';
 
 const TIMING_TONE: Record<'slow' | 'stalled' | 'overdue', Tone> = { slow: 'info', stalled: 'attention', overdue: 'attention' };
 
@@ -80,8 +81,8 @@ export function OperationsTab({ read, serverOf, allServersHref }: { read: Operat
     // A power operation's action is the tooltip: the line is the one every page shows, and custody does not record the action.
     { id: 'operation', size: 340, header: W.columns.operation, cell: cell((r) => <span title={r.record.action ? ACTION_WORDS[r.record.action] : undefined}><OperationLine record={r.record} now={now} /></span>) },
     { id: 'outcome', size: 110, header: W.columns.outcome, cell: cell((r) => { const outcome = operationOutcome(r.record); return outcome ? <span title={r.record.qualification ? outcome.detail : [r.record.reason, r.record.message].filter(Boolean).join(': ') || undefined}><Pill tone={outcome.tone}>{outcome.label}</Pill>{r.record.qualification && outcome.detail && <Text as="span" size="xs" textColor="muted" className="block min-w-56 max-w-64 whitespace-normal">{outcome.detail}</Text>}</span> : <Text size="sm" textColor="muted">{W.blank}</Text>; }) },
-    { id: 'started', size: 150, header: W.columns.started, cell: cell((r) => <Text size="sm" textColor="muted">{stamp(r.record.admittedAt ?? r.record.createdAt)}</Text>) },
-    { id: 'deadline', size: 150, header: W.columns.deadline, cell: cell((r) => <Text size="sm" textColor="muted">{isRunning(r.record) ? stamp(r.record.deadline) : W.blank}</Text>) },
+    { id: 'started', size: 150, header: W.columns.started, cell: cell((r) => <Text size="sm" textColor="muted">{stamp(r.record.admittedAt ?? r.record.createdAt, now)}</Text>) },
+    { id: 'deadline', size: 150, header: W.columns.deadline, cell: cell((r) => <Text size="sm" textColor="muted">{isRunning(r.record) ? stamp(r.record.deadline, now) : W.blank}</Text>) },
     { id: 'request', size: 110, header: W.columns.request, cell: cell((r) => r.record.requestId ? <Button type="secondary" theme="link" size="link" htmlType="button" className="fleet-link" onClick={() => setFilter('request', r.record.requestId!)}>{r.record.requestId}</Button> : <Text size="sm" textColor="muted">{W.blank}</Text>) },
   ], [now, setFilter]);
 
@@ -125,8 +126,7 @@ export function OperationsTab({ read, serverOf, allServersHref }: { read: Operat
   );
 }
 
-/** "2026-12-10 12:04 UTC": a stamp staff in any office read the same. */
-function stamp(value?: string) {
-  const at = value ? Date.parse(value) : NaN;
-  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : W.blank;
+/** A start or a deadline, compared down the column, so absolute and in UTC. */
+function stamp(value: string | undefined, now: number) {
+  return value && Number.isFinite(Date.parse(value)) ? <StaffWhen at={value} form="absolute" now={now} /> : W.blank;
 }
