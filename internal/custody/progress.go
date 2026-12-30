@@ -650,6 +650,11 @@ func (c *Coordinator) events(ctx context.Context, operation ops.Operation, state
 	ctx, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
 	for _, object := range regarding {
+		if ctx.Err() != nil {
+			// The budget ran out on the Event before; this one is skipped
+			// with it, and the next change logs the skip.
+			return
+		}
 		name, uid := eventIdentity(gvk.Kind, operation.GetName(), object.Kind, key)
 		err := c.Client.Get(ctx, client.ObjectKey{Namespace: operation.GetNamespace(), Name: name}, &corev1.Event{})
 		if err == nil {

@@ -22,7 +22,8 @@ import (
 
 // TestHungEventsDoNotHoldBackWipeStatus runs a pass's worth of step reports
 // and a result while every Event create hangs until its context ends. The
-// first change spends the pass's limit, the rest try no Event, and every
+// first change's Event on the wipe spends the pass's limit, so its Event on
+// the Device and the rest of the pass try none, and every
 // status is still written with the caller's own context. The next pass
 // records Events again.
 func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
@@ -101,7 +102,7 @@ func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
 
 	pass := WithEventBudget(e.ctx)
 	report(pass, 0, ops.StepErasing, 1)
-	tried(2, "the pass's first change")
+	tried(1, "the pass's first change")
 	report(pass, 1, ops.StepErasing, 1)
 
 	// A result whose status write conflicts is copied again in the pass.
@@ -123,7 +124,7 @@ func TestHungEventsDoNotHoldBackWipeStatus(t *testing.T) {
 	}
 
 	report(WithEventBudget(e.ctx), 0, ops.StepVerifying, 2)
-	tried(2, "the next pass")
+	tried(1, "the next pass")
 	if ctx.Err() != nil {
 		t.Fatal("the Events held the caller until its own deadline")
 	}
