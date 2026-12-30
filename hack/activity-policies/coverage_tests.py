@@ -116,10 +116,10 @@ def t(name, kind, a, rule=None, summary=None, no_match=False):
                        responseObject={"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422})
         tests.append({"name": f"{name}, refused", "policy": policy_name(kind), "audit": refused, "exp_no_match": True})
         # A person whose address is in Fleet's domain is still a person, not
-        # Fleet: only system identities read as Fleet.
+        # Datum: only Fleet's system identities read as Datum.
         user = a["user"]["username"]
-        shown_as = "Fleet" if user.startswith("system:") and user.endswith("@fleet.datumapis.com") else user
-        if not (user.startswith("system:") and shown_as != "Fleet") and summary.startswith(shown_as + " "):
+        shown_as = "Datum" if user.startswith("system:") and user.endswith("@fleet.datumapis.com") else user
+        if not (user.startswith("system:") and shown_as != "Datum") and summary.startswith(shown_as + " "):
             tests.append({"name": f"{name}, by a person in Fleet's domain", "policy": policy_name(kind),
                           "audit": dict(a, user={"username": FLEET_DOMAIN_PERSON}), "exp_policy": policy_name(kind), "exp_rule": rule,
                           "exp_summary": FLEET_DOMAIN_PERSON + summary[len(shown_as):]})
@@ -316,7 +316,7 @@ t("Cable added with two lanes", "Cable", audit("Cable", "create", "trunk-a01-b01
   "create-lanes", "alice@example.com added cable Trunk A01 to B01 with 2 lanes")
 t("Cable added, metadata level", "Cable", audit("Cable", "create", cable), "create", f"alice@example.com added cable {cable}")
 t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:control@fleet.datumapis.com"), "create",
-  f"Fleet added cable {cable}")
+  f"Datum added cable {cable}")
 t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
   "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
 t("Cable reconnected", "Cable", audit("Cable", "patch", cable, req=with_reason({"spec": one_lane}), resp=obj("Cable", cable, one_lane)),
@@ -342,7 +342,7 @@ t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity"
   "create-with-body", f"alice@example.com created the sale settings of server {dev}, off sale")
 t("MachineCapacity created for sale by Fleet", "MachineCapacity", audit("MachineCapacity", "create", cap,
   user="system:control@fleet.datumapis.com", resp=obj("MachineCapacity", cap, on_sale)),
-  "create-with-body", f"Fleet created the sale settings of server {dev}, for sale")
+  "create-with-body", f"Datum created the sale settings of server {dev}, for sale")
 t("MachineCapacity created, metadata level", "MachineCapacity", audit("MachineCapacity", "create", cap), "create",
   f"alice@example.com created sale settings {cap}")
 t("MachineCapacity deleted", "MachineCapacity", audit("MachineCapacity", "delete", cap), "delete",
@@ -389,11 +389,11 @@ allocspec = {"consumerRef": {"apiGroup": "resourcemanager.miloapis.com", "kind":
              "machineCapacityRef": {"namespace": NS, "name": cap}}
 t("MachineAllocation created by Fleet", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com",
   resp=obj("MachineAllocation", alloc, allocspec, labels=dev_uid)),
-  "allocate", f"Fleet allocated server {dev} to machine web-1 in project acme-prod")
+  "allocate", f"Datum allocated server {dev} to machine web-1 in project acme-prod")
 t("MachineAllocation metadata-level create", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com"),
-  "create", f"Fleet created allocation {alloc}")
+  "create", f"Datum created allocation {alloc}")
 t("MachineAllocation deleted by Fleet", "MachineAllocation", audit("MachineAllocation", "delete", alloc, user="system:fleet-release-controller@fleet.datumapis.com"),
-  "delete", f"Fleet deleted allocation {alloc}")
+  "delete", f"Datum deleted allocation {alloc}")
 t("MachineAllocation changed by a person", "MachineAllocation", audit("MachineAllocation", "patch", alloc), "update",
   f"alice@example.com changed allocation {alloc}")
 t("MachineAllocation status is not described", "MachineAllocation", audit("MachineAllocation", "update", alloc, sub="status",
@@ -443,7 +443,7 @@ def outcome_of(result):
 def results(kind, name, spec, cancel_spec, done, run, noun, outcome, admitted, admits, labels=None, annotations=None, s=dev):
     """Every way an operation ends, as Fleet's sentence."""
     labels = dev_uid if labels is None else labels
-    ok, started = f"Fleet {done.format(s=s)}", f"Fleet started {run.format(s=s)} · {noun}"
+    ok, started = f"Datum {done.format(s=s)}", f"Datum started {run.format(s=s)} · {noun}"
 
     def end(test, status, rule_name, summary, body=spec, with_uid=True):
         t(f"{kind} {test}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
@@ -500,7 +500,7 @@ for kind, word, spec, request, done, run, noun, outcome in ops:
     # Only staff request a recovery.
     if kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest"):
         t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
-          "request-for-allocation", f"Fleet {request} for allocation {alloc}")
+          "request-for-allocation", f"Datum {request} for allocation {alloc}")
     # The release controller records an acceptance, not an admission.
     admits = kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest")
     admitted = ADMITTED if admits else {"acceptance": {"at": LET_IN_AT, "fence": 3}}
@@ -539,8 +539,8 @@ for test, annotations, label in (("with the image's label", {LABEL_KEY: "Debian 
                                  ("with other annotations", {"fleet.datumapis.com/login-user": "debian"}, "debian-12-20261201")):
     a = "an" if label[0] in "AEIOUaeiou" else "a"
     for result, rule_name, summary in (
-            ("Succeeded", "succeeded", f"Fleet installed {label} on {dev}"),
-            ("Interrupted", "ended", f"Fleet started {a} {label} install on {dev} · Install interrupted")):
+            ("Succeeded", "succeeded", f"Datum installed {label} on {dev}"),
+            ("Interrupted", "ended", f"Datum started {a} {label} install on {dev} · Install interrupted")):
         t(f"{kind} {test}, outcome {result}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
           resp=obj(kind, name, install_spec, labels=dev_uid, annotations=annotations,
                    status={"phase": "Succeeded" if result == "Succeeded" else "Failed", "outcome": outcome_of(result), **ADMITTED})),
@@ -551,16 +551,16 @@ graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
 graceful_name = f"{dev}-devicepoweroperation-graceful"
 t("DevicePowerOperation graceful restart requested for an allocation", "DevicePowerOperation",
   audit("DevicePowerOperation", "create", None, user=FLEET_USER, resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid)),
-  "request-for-allocation", f"Fleet asked to gracefully restart server {dev} for allocation {alloc}")
+  "request-for-allocation", f"Datum asked to gracefully restart server {dev} for allocation {alloc}")
 t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
   audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
         resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
-  "succeeded", f"Fleet gracefully restarted {dev}")
+  "succeeded", f"Datum gracefully restarted {dev}")
 t("DevicePowerOperation graceful restart failed", "DevicePowerOperation",
   audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
         resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid,
                  status={"phase": "Failed", "reason": "Synthetic", **ADMITTED})),
-  "ended", f"Fleet started a graceful restart of {dev} · Graceful restart failed: Synthetic")
+  "ended", f"Datum started a graceful restart of {dev} · Graceful restart failed: Synthetic")
 
 # ---- management sessions -------------------------------------------------
 kind = "DeviceManagementSession"
@@ -595,7 +595,7 @@ results(kind, name, spec, spec, "ended a power-control BMC session on {s}", "a p
         ADMITTED, True)
 t(f"{kind} stopped without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
   resp=obj(kind, name, stopped, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **ADMITTED})),
-  "ended", f"Fleet started a power-control BMC session on {dev} · BMC session failed: DeadlineExceeded")
+  "ended", f"Datum started a power-control BMC session on {dev} · BMC session failed: DeadlineExceeded")
 for phase in ("Admitted", "Dispatched"):
     t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
       resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase})), no_match=True)
@@ -615,7 +615,7 @@ t("DeviceCommissioningPlanApproval withdrawn", "DeviceCommissioningPlanApproval"
 t("DeviceCommissioningPlanApproval is immutable", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "patch", "burnin-v3-approval"),
   no_match=True)
 t("DeviceCustody created", "DeviceCustody", audit("DeviceCustody", "create", dev, user=COORDINATOR,
-  resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Fleet created the custody record of server {dev}")
+  resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Datum created the custody record of server {dev}")
 t("DeviceCustody rewritten by the coordinator is not described", "DeviceCustody", audit("DeviceCustody", "update", dev, user=COORDINATOR), no_match=True)
 t("DeviceCustody deleted", "DeviceCustody", audit("DeviceCustody", "delete", dev), "delete", f"alice@example.com deleted the custody record of server {dev}")
 t("DeviceCustody changed by a person", "DeviceCustody", audit("DeviceCustody", "patch", dev), "update",
@@ -675,7 +675,7 @@ for kind, word, name in simple:
     t(f"{kind} written by Fleet is not described", kind, audit(kind, "update", name, user="system:control@fleet.datumapis.com"), no_match=True)
     negatives(kind, name)
 t("MachineClass published by Fleet", "MachineClass", audit("MachineClass", "create", "general-purpose", user="system:control@fleet.datumapis.com"),
-  "create", "Fleet added machine class general-purpose")
+  "create", "Datum added machine class general-purpose")
 
 # ---- access grants ------------------------------------------------------
 grant = "general-purpose-acme-prod"

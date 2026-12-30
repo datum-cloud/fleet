@@ -57,9 +57,10 @@ def touches(field):
 
 # ---- summary fragments ---------------------------------------------------
 WHO = "{{ link(actor, actorRef) }}"
-# Fleet's controllers authenticate as system:<name>@fleet.datumapis.com.
+# Fleet's controllers authenticate as system:<name>@fleet.datumapis.com and
+# read as "Datum", in both portals.
 WHO_ANY = ("{{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
-           " ? 'Fleet' : link(actor, actorRef) }}")
+           " ? 'Datum' : link(actor, actorRef) }}")
 NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
 DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
@@ -798,7 +799,7 @@ HEADER = """\
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device

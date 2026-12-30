@@ -23,12 +23,12 @@ appear. See
 | Change | Sentence |
 | --- | --- |
 | Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-ex1: Clear a stuck PCIe device` |
-| The power cycle finishes | `Fleet power-cycled node7-rack9-ex1` |
-| The BMC refuses it | `Fleet started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved` |
-| A customer's install finishes | `Fleet installed Debian 12 on node7-rack9-ex1` |
-| A customer's install is cut off | `Fleet started a Debian 12 install on node7-rack9-ex1 · Install interrupted` |
-| A wipe fails | `Fleet started a wipe of node7-rack9-ex1 · Wipe failed` |
-| A server qualifies | `Fleet qualified node7-rack9-ex1 · Passed` |
+| The power cycle finishes | `Datum power-cycled node7-rack9-ex1` |
+| The BMC refuses it | `Datum started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved` |
+| A customer's install finishes | `Datum installed Debian 12 on node7-rack9-ex1` |
+| A customer's install is cut off | `Datum started a Debian 12 install on node7-rack9-ex1 · Install interrupted` |
+| A wipe fails | `Datum started a wipe of node7-rack9-ex1 · Wipe failed` |
+| A server qualifies | `Datum qualified node7-rack9-ex1 · Passed` |
 | A provider opens a BMC session | `metal-provider@example.com opened an observe-only BMC session on server node7-rack9-ex1 for allocation alloc-8f2c1` |
 | Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-ex1 eth0 and sw9-rack9-ex1 Ethernet12: Moved to a spare switch port after port 11 failed` |
 | Staff put a server up for sale | `alice@example.com put server node7-rack9-ex1 up for sale in pool ex1-general: Qualified after the PSU swap` |
@@ -36,7 +36,7 @@ appear. See
 | netbox-provider imports a record | `netbox-provider imported cable node7 eth0 from NetBox (dcim.cables #380, mapping full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping full-10)` |
 | netbox-provider gives up a record another writer created | `netbox-provider released its fields on device node7.rack9.ex1` |
-| Fleet allocates a server | `Fleet allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
+| Datum allocates a server | `Datum allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
 | Staff retire a Device | `alice@example.com retired device node7.rack9.ex1: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
 | A customer turns a machine off | `carol@example.com set the power of web-1 to Off` |
@@ -67,7 +67,7 @@ label. Their design is [Machine activity](../enhancements/machine-activity/READM
 Every sentence names the authenticated actor of the audit event, never text a
 caller put in the request. People appear by their username, linked. Fleet's
 controllers authenticate as `system:<name>@fleet.datumapis.com` and read as
-**Fleet**. netbox-provider authenticates with a client certificate whose CN is
+**Datum**. netbox-provider authenticates with a client certificate whose CN is
 `system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username; only that
 username reads as **netbox-provider**. A person who sends
 `fieldManager=netbox-provider` is still named as themselves. Any other identity
@@ -104,8 +104,8 @@ annotation to null in a merge patch when it has none.
   a 2xx response without `dryRun=` in the request URI.
 - Status writes, except the one that ends an operation. The custody
   coordinator writes an operation's status once per phase, so a power cycle
-  reads as one request and one result. A result reads "Fleet power-cycled
-  node7" when the operation succeeded, and "Fleet started a power cycle of
+  reads as one request and one result. A result reads "Datum power-cycled
+  node7" when the operation succeeded, and "Datum started a power cycle of
   node7 · Power cycle failed" otherwise. Installs, wipes, disk wipes,
   qualifications and BMC resets take their ending from the outcome the
   coordinator records (failed, refused, interrupted, result unknown, stopped or

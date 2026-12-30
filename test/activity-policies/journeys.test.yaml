@@ -105,7 +105,7 @@ tests:
           phase: Succeeded
     exp_policy: fleet.datumapis.com-devicepoweroperation
     exp_rule: succeeded
-    exp_summary: "Fleet power-cycled node7-rack9-ex1"
+    exp_summary: "Datum power-cycled node7-rack9-ex1"
     exp_change_source: system
 
   - name: a refused power cycle says why
@@ -138,7 +138,7 @@ tests:
           reason: BMCKeyChanged
           message: the BMC presented a key that is not approved
     exp_rule: ended
-    exp_summary: "Fleet started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved"
+    exp_summary: "Datum started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved"
 
   - name: a power operation still running writes no sentence
     audit:
@@ -195,7 +195,7 @@ tests:
               name: alloc-8f2c1
           action: "On"
     exp_rule: request-for-allocation
-    exp_summary: "Fleet asked to power on server node7-rack9-ex1 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to power on server node7-rack9-ex1 for allocation alloc-8f2c1"
     exp_change_source: system
 
   - name: metadata-level power request still names the actor

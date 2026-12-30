@@ -15,7 +15,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -40,7 +40,7 @@ spec:
         && has(audit.responseObject.spec.targetRef)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added
+        ? 'Datum' : link(actor, actorRef) }} added
         {{ link(audit.responseObject.spec.type
         in {'Note': 'a note', 'WipeRecord': 'a wipe record', 'Ticket': 'a ticket'} ?
         {'Note': 'a note', 'WipeRecord': 'a wipe record', 'Ticket':
@@ -79,7 +79,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted
+        ? 'Datum' : link(actor, actorRef) }} deleted
         {{ 'deletes.assetnotes.fleet.datumapis.com/note-type' in audit.annotations
         && audit.annotations['deletes.assetnotes.fleet.datumapis.com/note-type']
         in {'Note': 'note', 'WipeRecord': 'wipe record', 'Ticket': 'ticket'} ? {'Note':
@@ -113,7 +113,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added note {{ link(audit.objectRef.name,
+        ? 'Datum' : link(actor, actorRef) }} added note {{ link(audit.objectRef.name,
         audit.objectRef) }}{{ type(audit.requestObject) == map
         && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -135,7 +135,7 @@ spec:
         && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added note {{
+        ? 'Datum' : link(actor, actorRef) }} added note {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -155,4 +155,4 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted note {{ audit.objectRef.name }}
+        ? 'Datum' : link(actor, actorRef) }} deleted note {{ audit.objectRef.name }}

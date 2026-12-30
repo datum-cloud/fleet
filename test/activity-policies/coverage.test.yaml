@@ -35185,7 +35185,7 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "fleet.datumapis.com-cable"
     exp_rule: "create"
-    exp_summary: "Fleet added cable c-node7-ipmi"
+    exp_summary: "Datum added cable c-node7-ipmi"
   - name: "Cable added by Fleet, as a dry run"
     policy: "fleet.datumapis.com-cable"
     audit:
@@ -36222,7 +36222,7 @@ tests:
           reclaimPolicy: "Retain"
     exp_policy: "metal.datumapis.com-machinecapacity"
     exp_rule: "create-with-body"
-    exp_summary: "Fleet created the sale settings of server node7-rack9-ex1, for sale"
+    exp_summary: "Datum created the sale settings of server node7-rack9-ex1, for sale"
   - name: "MachineCapacity created for sale by Fleet, as a dry run"
     policy: "metal.datumapis.com-machinecapacity"
     audit:
@@ -37683,7 +37683,7 @@ tests:
           machineCapacityRef: {"namespace": "default", "name": "slot-rack9-u02"}
     exp_policy: "metal.datumapis.com-machineallocation"
     exp_rule: "allocate"
-    exp_summary: "Fleet allocated server node7-rack9-ex1 to machine web-1 in project acme-prod"
+    exp_summary: "Datum allocated server node7-rack9-ex1 to machine web-1 in project acme-prod"
   - name: "MachineAllocation created by Fleet, as a dry run"
     policy: "metal.datumapis.com-machineallocation"
     audit:
@@ -37768,7 +37768,7 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machineallocation"
     exp_rule: "create"
-    exp_summary: "Fleet created allocation alloc-8f2c1"
+    exp_summary: "Datum created allocation alloc-8f2c1"
   - name: "MachineAllocation metadata-level create, as a dry run"
     policy: "metal.datumapis.com-machineallocation"
     audit:
@@ -37829,7 +37829,7 @@ tests:
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machineallocation"
     exp_rule: "delete"
-    exp_summary: "Fleet deleted allocation alloc-8f2c1"
+    exp_summary: "Datum deleted allocation alloc-8f2c1"
   - name: "MachineAllocation deleted by Fleet, as a dry run"
     policy: "metal.datumapis.com-machineallocation"
     audit:
@@ -38253,7 +38253,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to wipe server node7-rack9-ex1 under cleaning policy nist-clear for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to wipe server node7-rack9-ex1 under cleaning policy nist-clear for allocation alloc-8f2c1"
   - name: "DeviceWipe requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -38616,7 +38616,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "succeeded"
-    exp_summary: "Fleet wiped node7-rack9-ex1"
+    exp_summary: "Datum wiped node7-rack9-ex1"
   - name: "DeviceWipe ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -38725,7 +38725,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
   - name: "DeviceWipe ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -38844,7 +38844,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled: synthetic failure"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled: synthetic failure"
   - name: "DeviceWipe ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -38958,7 +38958,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe refused: synthetic refusal"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe refused: synthetic refusal"
   - name: "DeviceWipe refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39062,7 +39062,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
   - name: "DeviceWipe failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39170,7 +39170,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: DeadlineExceeded"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: DeadlineExceeded"
   - name: "DeviceWipe failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39282,7 +39282,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled"
   - name: "DeviceWipe cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39383,7 +39383,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet wiped node7-rack9-ex1"
+    exp_summary: "Datum wiped node7-rack9-ex1"
   - name: "DeviceWipe succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39482,7 +39482,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe failed: synthetic failure"
   - name: "DeviceWipe failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39588,7 +39588,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe refused: the device-uid label does not match the Device"
   - name: "DeviceWipe failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39696,7 +39696,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "succeeded"
-    exp_summary: "Fleet wiped node7-rack9-ex1"
+    exp_summary: "Datum wiped node7-rack9-ex1"
   - name: "DeviceWipe outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39819,7 +39819,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe failed"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe failed"
   - name: "DeviceWipe outcome Failed reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -39956,7 +39956,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe refused"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe refused"
   - name: "DeviceWipe outcome Refused reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40093,7 +40093,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe interrupted"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe interrupted"
   - name: "DeviceWipe outcome Interrupted reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40230,7 +40230,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
   - name: "DeviceWipe outcome Unknown reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40367,7 +40367,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe stopped"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe stopped"
   - name: "DeviceWipe outcome Stopped reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40504,7 +40504,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe cancelled"
   - name: "DeviceWipe outcome Cancelled reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40639,7 +40639,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
   - name: "DeviceWipe outcome Unknown is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40765,7 +40765,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
   - name: "DeviceWipe outcome without a result is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40878,7 +40878,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe result unknown"
   - name: "DeviceWipe outcome without a result, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -40992,7 +40992,7 @@ tests:
           admission: {"fence": 3}
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe refused"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe refused"
   - name: "DeviceWipe outcome Refused after an admission reads refused, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -41113,7 +41113,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet wiped node7-rack9-ex1"
+    exp_summary: "Datum wiped node7-rack9-ex1"
   - name: "DeviceWipe outcome Succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -41225,7 +41225,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicewipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe of node7-rack9-ex1 \u00b7 Wipe interrupted"
+    exp_summary: "Datum started a wipe of node7-rack9-ex1 \u00b7 Wipe interrupted"
   - name: "DeviceWipe outcome Interrupted without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewipe"
     audit:
@@ -41802,7 +41802,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked for an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked for an install run on server node7-rack9-ex1 with image debian-13 for allocation alloc-8f2c1"
   - name: "DeviceInstallation requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42159,7 +42159,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed debian-13 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-13 on node7-rack9-ex1"
   - name: "DeviceInstallation ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42265,7 +42265,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
   - name: "DeviceInstallation ended Failed, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42381,7 +42381,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled: synthetic failure"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled: synthetic failure"
   - name: "DeviceInstallation ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42492,7 +42492,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused: synthetic refusal"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused: synthetic refusal"
   - name: "DeviceInstallation refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42593,7 +42593,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
   - name: "DeviceInstallation failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42698,7 +42698,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: DeadlineExceeded"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: DeadlineExceeded"
   - name: "DeviceInstallation failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42807,7 +42807,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled"
   - name: "DeviceInstallation cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -42905,7 +42905,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet installed debian-13 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-13 on node7-rack9-ex1"
   - name: "DeviceInstallation succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43001,7 +43001,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed: synthetic failure"
   - name: "DeviceInstallation failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43104,7 +43104,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused: the device-uid label does not match the Device"
   - name: "DeviceInstallation failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43209,7 +43209,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed debian-13 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-13 on node7-rack9-ex1"
   - name: "DeviceInstallation outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43329,7 +43329,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install failed"
   - name: "DeviceInstallation outcome Failed reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43463,7 +43463,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused"
   - name: "DeviceInstallation outcome Refused reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43597,7 +43597,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation outcome Interrupted reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43731,7 +43731,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
   - name: "DeviceInstallation outcome Unknown reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43865,7 +43865,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install stopped"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install stopped"
   - name: "DeviceInstallation outcome Stopped reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -43999,7 +43999,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install cancelled"
   - name: "DeviceInstallation outcome Cancelled reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44131,7 +44131,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
   - name: "DeviceInstallation outcome Unknown is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44254,7 +44254,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
   - name: "DeviceInstallation outcome without a result is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44364,7 +44364,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install result unknown"
   - name: "DeviceInstallation outcome without a result, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44475,7 +44475,7 @@ tests:
           admission: {"fence": 3}
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install refused"
   - name: "DeviceInstallation outcome Refused after an admission reads refused, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44593,7 +44593,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet installed debian-13 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-13 on node7-rack9-ex1"
   - name: "DeviceInstallation outcome Succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -44702,7 +44702,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a debian-13 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started a debian-13 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation outcome Interrupted without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -45270,7 +45270,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to qualify server node7-rack9-ex1 under plan burnin-v3 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to qualify server node7-rack9-ex1 under plan burnin-v3 for allocation alloc-8f2c1"
   - name: "DeviceCommissioning requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -45627,7 +45627,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "succeeded"
-    exp_summary: "Fleet qualified node7-rack9-ex1 \u00b7 Passed"
+    exp_summary: "Datum qualified node7-rack9-ex1 \u00b7 Passed"
   - name: "DeviceCommissioning ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -45733,7 +45733,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
   - name: "DeviceCommissioning ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -45849,7 +45849,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled: synthetic failure"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled: synthetic failure"
   - name: "DeviceCommissioning ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -45960,7 +45960,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification refused: synthetic refusal"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification refused: synthetic refusal"
   - name: "DeviceCommissioning refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46061,7 +46061,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
   - name: "DeviceCommissioning failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46166,7 +46166,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: DeadlineExceeded"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: DeadlineExceeded"
   - name: "DeviceCommissioning failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46275,7 +46275,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled"
   - name: "DeviceCommissioning cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46373,7 +46373,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet qualified node7-rack9-ex1 \u00b7 Passed"
+    exp_summary: "Datum qualified node7-rack9-ex1 \u00b7 Passed"
   - name: "DeviceCommissioning succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46469,7 +46469,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification failed: synthetic failure"
   - name: "DeviceCommissioning failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46572,7 +46572,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification refused: the device-uid label does not match the Device"
   - name: "DeviceCommissioning failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46677,7 +46677,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "succeeded"
-    exp_summary: "Fleet qualified node7-rack9-ex1 \u00b7 Passed"
+    exp_summary: "Datum qualified node7-rack9-ex1 \u00b7 Passed"
   - name: "DeviceCommissioning outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46797,7 +46797,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification failed"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification failed"
   - name: "DeviceCommissioning outcome Failed reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -46931,7 +46931,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification refused"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification refused"
   - name: "DeviceCommissioning outcome Refused reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47065,7 +47065,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification interrupted"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification interrupted"
   - name: "DeviceCommissioning outcome Interrupted reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47199,7 +47199,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
   - name: "DeviceCommissioning outcome Unknown reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47333,7 +47333,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification stopped"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification stopped"
   - name: "DeviceCommissioning outcome Stopped reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47467,7 +47467,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification cancelled"
   - name: "DeviceCommissioning outcome Cancelled reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47599,7 +47599,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
   - name: "DeviceCommissioning outcome Unknown is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47722,7 +47722,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
   - name: "DeviceCommissioning outcome without a result is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47832,7 +47832,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification result unknown"
   - name: "DeviceCommissioning outcome without a result, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -47943,7 +47943,7 @@ tests:
           admission: {"fence": 3}
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification refused"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification refused"
   - name: "DeviceCommissioning outcome Refused after an admission reads refused, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -48061,7 +48061,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet qualified node7-rack9-ex1 \u00b7 Passed"
+    exp_summary: "Datum qualified node7-rack9-ex1 \u00b7 Passed"
   - name: "DeviceCommissioning outcome Succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -48170,7 +48170,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicecommissioning"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a qualification of node7-rack9-ex1 \u00b7 Qualification interrupted"
+    exp_summary: "Datum started a qualification of node7-rack9-ex1 \u00b7 Qualification interrupted"
   - name: "DeviceCommissioning outcome Interrupted without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicecommissioning"
     audit:
@@ -48738,7 +48738,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to force off server node7-rack9-ex1 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to force off server node7-rack9-ex1 for allocation alloc-8f2c1"
   - name: "DevicePowerOperation requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49095,7 +49095,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet forced off node7-rack9-ex1"
+    exp_summary: "Datum forced off node7-rack9-ex1"
   - name: "DevicePowerOperation ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49201,7 +49201,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
   - name: "DevicePowerOperation ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49317,7 +49317,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off cancelled: synthetic failure"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off cancelled: synthetic failure"
   - name: "DevicePowerOperation ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49428,7 +49428,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off refused: synthetic refusal"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off refused: synthetic refusal"
   - name: "DevicePowerOperation refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49529,7 +49529,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
   - name: "DevicePowerOperation failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49634,7 +49634,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: DeadlineExceeded"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: DeadlineExceeded"
   - name: "DevicePowerOperation failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49743,7 +49743,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off cancelled"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off cancelled"
   - name: "DevicePowerOperation cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49841,7 +49841,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet forced off node7-rack9-ex1"
+    exp_summary: "Datum forced off node7-rack9-ex1"
   - name: "DevicePowerOperation succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -49937,7 +49937,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off failed: synthetic failure"
   - name: "DevicePowerOperation failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -50040,7 +50040,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a force-off of node7-rack9-ex1 \u00b7 Force-off refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a force-off of node7-rack9-ex1 \u00b7 Force-off refused: the device-uid label does not match the Device"
   - name: "DevicePowerOperation failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -50596,7 +50596,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to wipe disks on server node7-rack9-ex1 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to wipe disks on server node7-rack9-ex1 for allocation alloc-8f2c1"
   - name: "DeviceDiskWipe requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -50953,7 +50953,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "succeeded"
-    exp_summary: "Fleet wiped disks on node7-rack9-ex1"
+    exp_summary: "Datum wiped disks on node7-rack9-ex1"
   - name: "DeviceDiskWipe ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51059,7 +51059,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
   - name: "DeviceDiskWipe ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51175,7 +51175,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled: synthetic failure"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled: synthetic failure"
   - name: "DeviceDiskWipe ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51286,7 +51286,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused: synthetic refusal"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused: synthetic refusal"
   - name: "DeviceDiskWipe refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51387,7 +51387,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
   - name: "DeviceDiskWipe failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51492,7 +51492,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: DeadlineExceeded"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: DeadlineExceeded"
   - name: "DeviceDiskWipe failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51601,7 +51601,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled"
   - name: "DeviceDiskWipe cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51699,7 +51699,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet wiped disks on node7-rack9-ex1"
+    exp_summary: "Datum wiped disks on node7-rack9-ex1"
   - name: "DeviceDiskWipe succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51795,7 +51795,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed: synthetic failure"
   - name: "DeviceDiskWipe failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -51898,7 +51898,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused: the device-uid label does not match the Device"
   - name: "DeviceDiskWipe failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52003,7 +52003,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "succeeded"
-    exp_summary: "Fleet wiped disks on node7-rack9-ex1"
+    exp_summary: "Datum wiped disks on node7-rack9-ex1"
   - name: "DeviceDiskWipe outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52123,7 +52123,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe failed"
   - name: "DeviceDiskWipe outcome Failed reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52257,7 +52257,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused"
   - name: "DeviceDiskWipe outcome Refused reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52391,7 +52391,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe interrupted"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe interrupted"
   - name: "DeviceDiskWipe outcome Interrupted reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52525,7 +52525,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
   - name: "DeviceDiskWipe outcome Unknown reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52659,7 +52659,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe stopped"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe stopped"
   - name: "DeviceDiskWipe outcome Stopped reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52793,7 +52793,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe cancelled"
   - name: "DeviceDiskWipe outcome Cancelled reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -52925,7 +52925,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
   - name: "DeviceDiskWipe outcome Unknown is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -53048,7 +53048,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
   - name: "DeviceDiskWipe outcome without a result is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -53158,7 +53158,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe result unknown"
   - name: "DeviceDiskWipe outcome without a result, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -53269,7 +53269,7 @@ tests:
           admission: {"fence": 3}
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe refused"
   - name: "DeviceDiskWipe outcome Refused after an admission reads refused, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -53387,7 +53387,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet wiped disks on node7-rack9-ex1"
+    exp_summary: "Datum wiped disks on node7-rack9-ex1"
   - name: "DeviceDiskWipe outcome Succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -53496,7 +53496,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicediskwipe"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe interrupted"
+    exp_summary: "Datum started a disk wipe of node7-rack9-ex1 \u00b7 Disk wipe interrupted"
   - name: "DeviceDiskWipe outcome Interrupted without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicediskwipe"
     audit:
@@ -54064,7 +54064,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to reset the BMC of server node7-rack9-ex1 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to reset the BMC of server node7-rack9-ex1 for allocation alloc-8f2c1"
   - name: "DeviceBMCReset requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54421,7 +54421,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "succeeded"
-    exp_summary: "Fleet reset the BMC of node7-rack9-ex1"
+    exp_summary: "Datum reset the BMC of node7-rack9-ex1"
   - name: "DeviceBMCReset ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54527,7 +54527,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
   - name: "DeviceBMCReset ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54643,7 +54643,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled: synthetic failure"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled: synthetic failure"
   - name: "DeviceBMCReset ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54754,7 +54754,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused: synthetic refusal"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused: synthetic refusal"
   - name: "DeviceBMCReset refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54855,7 +54855,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
   - name: "DeviceBMCReset failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -54960,7 +54960,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: DeadlineExceeded"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: DeadlineExceeded"
   - name: "DeviceBMCReset failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55069,7 +55069,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled"
   - name: "DeviceBMCReset cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55167,7 +55167,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet reset the BMC of node7-rack9-ex1"
+    exp_summary: "Datum reset the BMC of node7-rack9-ex1"
   - name: "DeviceBMCReset succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55263,7 +55263,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed: synthetic failure"
   - name: "DeviceBMCReset failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55366,7 +55366,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused: the device-uid label does not match the Device"
   - name: "DeviceBMCReset failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55471,7 +55471,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "succeeded"
-    exp_summary: "Fleet reset the BMC of node7-rack9-ex1"
+    exp_summary: "Datum reset the BMC of node7-rack9-ex1"
   - name: "DeviceBMCReset outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55591,7 +55591,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset failed"
   - name: "DeviceBMCReset outcome Failed reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55725,7 +55725,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused"
   - name: "DeviceBMCReset outcome Refused reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55859,7 +55859,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset interrupted"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset interrupted"
   - name: "DeviceBMCReset outcome Interrupted reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -55993,7 +55993,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
   - name: "DeviceBMCReset outcome Unknown reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56127,7 +56127,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset stopped"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset stopped"
   - name: "DeviceBMCReset outcome Stopped reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56261,7 +56261,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset cancelled"
   - name: "DeviceBMCReset outcome Cancelled reads from the outcome, not the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56393,7 +56393,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
   - name: "DeviceBMCReset outcome Unknown is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56516,7 +56516,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
   - name: "DeviceBMCReset outcome without a result is never success, whatever the phase, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56626,7 +56626,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset result unknown"
   - name: "DeviceBMCReset outcome without a result, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56737,7 +56737,7 @@ tests:
           admission: {"fence": 3}
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset refused"
   - name: "DeviceBMCReset outcome Refused after an admission reads refused, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56855,7 +56855,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet reset the BMC of node7-rack9-ex1"
+    exp_summary: "Datum reset the BMC of node7-rack9-ex1"
   - name: "DeviceBMCReset outcome Succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -56964,7 +56964,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicebmcreset"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset interrupted"
+    exp_summary: "Datum started a BMC reset of node7-rack9-ex1 \u00b7 BMC reset interrupted"
   - name: "DeviceBMCReset outcome Interrupted without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicebmcreset"
     audit:
@@ -57820,7 +57820,7 @@ tests:
         status: {"phase": "Succeeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "succeeded"
-    exp_summary: "Fleet recovered node7-rack9-ex1"
+    exp_summary: "Datum recovered node7-rack9-ex1"
   - name: "DeviceReleaseRecovery ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -57934,7 +57934,7 @@ tests:
           acceptance: {"at": "2026-01-02T03:04:05Z", "fence": 3}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: synthetic failure"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: synthetic failure"
   - name: "DeviceReleaseRecovery ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58056,7 +58056,7 @@ tests:
           acceptance: {"at": "2026-01-02T03:04:05Z", "fence": 3}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery cancelled: synthetic failure"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery cancelled: synthetic failure"
   - name: "DeviceReleaseRecovery ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58174,7 +58174,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery refused: synthetic refusal"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery refused: synthetic refusal"
   - name: "DeviceReleaseRecovery refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58284,7 +58284,7 @@ tests:
         status: {"phase": "Failed", "reason": "DeadlineExceeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: DeadlineExceeded"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: DeadlineExceeded"
   - name: "DeviceReleaseRecovery failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58394,7 +58394,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery cancelled"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery cancelled"
   - name: "DeviceReleaseRecovery cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58501,7 +58501,7 @@ tests:
         status: {"phase": "Succeeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet recovered node7-rack9-ex1"
+    exp_summary: "Datum recovered node7-rack9-ex1"
   - name: "DeviceReleaseRecovery succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58602,7 +58602,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: synthetic failure"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery failed: synthetic failure"
   - name: "DeviceReleaseRecovery failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -58706,7 +58706,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicereleaserecovery"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a recovery of node7-rack9-ex1 \u00b7 Recovery refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a recovery of node7-rack9-ex1 \u00b7 Recovery refused: the device-uid label does not match the Device"
   - name: "DeviceReleaseRecovery failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicereleaserecovery"
     audit:
@@ -59556,7 +59556,7 @@ tests:
         status: {"phase": "Succeeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "succeeded"
-    exp_summary: "Fleet completed a wipe request for node7-rack9-ex1"
+    exp_summary: "Datum completed a wipe request for node7-rack9-ex1"
   - name: "DeviceWipeRequest ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -59661,7 +59661,7 @@ tests:
           acceptance: {"at": "2026-01-02T03:04:05Z", "fence": 3}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: synthetic failure"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: synthetic failure"
   - name: "DeviceWipeRequest ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -59774,7 +59774,7 @@ tests:
           acceptance: {"at": "2026-01-02T03:04:05Z", "fence": 3}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request cancelled: synthetic failure"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request cancelled: synthetic failure"
   - name: "DeviceWipeRequest ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -59883,7 +59883,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request refused: synthetic refusal"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request refused: synthetic refusal"
   - name: "DeviceWipeRequest refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -59984,7 +59984,7 @@ tests:
         status: {"phase": "Failed", "reason": "DeadlineExceeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: DeadlineExceeded"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: DeadlineExceeded"
   - name: "DeviceWipeRequest failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -60085,7 +60085,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request cancelled"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request cancelled"
   - name: "DeviceWipeRequest cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -60183,7 +60183,7 @@ tests:
         status: {"phase": "Succeeded", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet completed a wipe request for node7-rack9-ex1"
+    exp_summary: "Datum completed a wipe request for node7-rack9-ex1"
   - name: "DeviceWipeRequest succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -60275,7 +60275,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "acceptance": {"at": "2026-01-02T03:04:05Z", "fence": 3}}
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: synthetic failure"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request failed: synthetic failure"
   - name: "DeviceWipeRequest failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -60370,7 +60370,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicewiperequest"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a wipe request for node7-rack9-ex1 \u00b7 Wipe request refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a wipe request for node7-rack9-ex1 \u00b7 Wipe request refused: the device-uid label does not match the Device"
   - name: "DeviceWipeRequest failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicewiperequest"
     audit:
@@ -60844,7 +60844,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed Debian 12 on node7-rack9-ex1"
+    exp_summary: "Datum installed Debian 12 on node7-rack9-ex1"
   - name: "DeviceInstallation with the image's label, outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -60965,7 +60965,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a Debian 12 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started a Debian 12 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation with the image's label, outcome Interrupted, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61091,7 +61091,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed Ubuntu 24.04 on node7-rack9-ex1"
+    exp_summary: "Datum installed Ubuntu 24.04 on node7-rack9-ex1"
   - name: "DeviceInstallation with a label that starts with a vowel, outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61212,7 +61212,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started an Ubuntu 24.04 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started an Ubuntu 24.04 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation with a label that starts with a vowel, outcome Interrupted, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61338,7 +61338,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed debian-12-20261201 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-12-20261201 on node7-rack9-ex1"
   - name: "DeviceInstallation with an empty label, outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61459,7 +61459,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-12-20261201 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started a debian-12-20261201 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation with an empty label, outcome Interrupted, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61585,7 +61585,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet installed debian-12-20261201 on node7-rack9-ex1"
+    exp_summary: "Datum installed debian-12-20261201 on node7-rack9-ex1"
   - name: "DeviceInstallation with other annotations, outcome Succeeded, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61706,7 +61706,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-deviceinstallation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a debian-12-20261201 install on node7-rack9-ex1 \u00b7 Install interrupted"
+    exp_summary: "Datum started a debian-12-20261201 install on node7-rack9-ex1 \u00b7 Install interrupted"
   - name: "DeviceInstallation with other annotations, outcome Interrupted, as a dry run"
     policy: "fleet.datumapis.com-deviceinstallation"
     audit:
@@ -61824,7 +61824,7 @@ tests:
           authority: {"allocationRef": {"name": "alloc-8f2c1"}}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "request-for-allocation"
-    exp_summary: "Fleet asked to gracefully restart server node7-rack9-ex1 for allocation alloc-8f2c1"
+    exp_summary: "Datum asked to gracefully restart server node7-rack9-ex1 for allocation alloc-8f2c1"
   - name: "DevicePowerOperation graceful restart requested for an allocation, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -61917,7 +61917,7 @@ tests:
         status: {"phase": "Succeeded"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "succeeded"
-    exp_summary: "Fleet gracefully restarted node7-rack9-ex1"
+    exp_summary: "Datum gracefully restarted node7-rack9-ex1"
   - name: "DevicePowerOperation graceful restart ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -62018,7 +62018,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicepoweroperation"
     exp_rule: "ended"
-    exp_summary: "Fleet started a graceful restart of node7-rack9-ex1 \u00b7 Graceful restart failed: Synthetic"
+    exp_summary: "Datum started a graceful restart of node7-rack9-ex1 \u00b7 Graceful restart failed: Synthetic"
   - name: "DevicePowerOperation graceful restart failed, as a dry run"
     policy: "fleet.datumapis.com-devicepoweroperation"
     audit:
@@ -63206,7 +63206,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "succeeded"
-    exp_summary: "Fleet ended a power-control BMC session on node7-rack9-ex1"
+    exp_summary: "Datum ended a power-control BMC session on node7-rack9-ex1"
   - name: "DeviceManagementSession ended Succeeded, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63318,7 +63318,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
   - name: "DeviceManagementSession ended Failed, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63440,7 +63440,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session cancelled: synthetic failure"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session cancelled: synthetic failure"
   - name: "DeviceManagementSession ended Cancelled, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63557,7 +63557,7 @@ tests:
         status: {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session refused: synthetic refusal"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session refused: synthetic refusal"
   - name: "DeviceManagementSession refused before it was let in, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63664,7 +63664,7 @@ tests:
         status: {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}}
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
   - name: "DeviceManagementSession failed with an admission and no time is not called refused, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63775,7 +63775,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: DeadlineExceeded"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: DeadlineExceeded"
   - name: "DeviceManagementSession failure without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63890,7 +63890,7 @@ tests:
         status: {"phase": "Cancelled"}
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session cancelled"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session cancelled"
   - name: "DeviceManagementSession cancellation without a message or reason, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -63994,7 +63994,7 @@ tests:
         status: {"phase": "Succeeded", "admission": {"fence": 3}, "admittedAt": "2026-01-02T03:04:05Z"}
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "succeeded-without-device-uid"
-    exp_summary: "Fleet ended a power-control BMC session on node7-rack9-ex1"
+    exp_summary: "Datum ended a power-control BMC session on node7-rack9-ex1"
   - name: "DeviceManagementSession succeeded without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -64096,7 +64096,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: synthetic failure"
   - name: "DeviceManagementSession failed after it was let in, without the device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -64205,7 +64205,7 @@ tests:
           message: "the device-uid label does not match the Device"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended-without-device-uid"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session refused: the device-uid label does not match the Device"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session refused: the device-uid label does not match the Device"
   - name: "DeviceManagementSession failed for a wrong device-uid label, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -64317,7 +64317,7 @@ tests:
           admittedAt: "2026-01-02T03:04:05Z"
     exp_policy: "fleet.datumapis.com-devicemanagementsession"
     exp_rule: "ended"
-    exp_summary: "Fleet started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: DeadlineExceeded"
+    exp_summary: "Datum started a power-control BMC session on node7-rack9-ex1 \u00b7 BMC session failed: DeadlineExceeded"
   - name: "DeviceManagementSession stopped without a message gives its reason, as a dry run"
     policy: "fleet.datumapis.com-devicemanagementsession"
     audit:
@@ -64938,7 +64938,7 @@ tests:
         spec: {"deviceRef": {"name": "node7-rack9-ex1"}}
     exp_policy: "fleet.datumapis.com-devicecustody"
     exp_rule: "create"
-    exp_summary: "Fleet created the custody record of server node7-rack9-ex1"
+    exp_summary: "Datum created the custody record of server node7-rack9-ex1"
   - name: "DeviceCustody created, as a dry run"
     policy: "fleet.datumapis.com-devicecustody"
     audit:
@@ -67996,7 +67996,7 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machineclass"
     exp_rule: "create"
-    exp_summary: "Fleet added machine class general-purpose"
+    exp_summary: "Datum added machine class general-purpose"
   - name: "MachineClass published by Fleet, as a dry run"
     policy: "metal.datumapis.com-machineclass"
     audit:
@@ -69028,6 +69028,22 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
+  - name: "Machine requested by Datum, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 201}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "create"
+    exp_summary: "eve@fleet.datumapis.com requested web-1"
   - name: "Machine requested with generateName"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -70301,6 +70317,22 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
+  - name: "Machine released by Datum, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "release"
+    exp_summary: "eve@fleet.datumapis.com started a release of web-1"
   - name: "Machine changed"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -71213,6 +71245,33 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
+  - name: "Installation requested by Datum, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "eve@fleet.datumapis.com started a Debian 12 install on web-1"
   - name: "Installation requested, metadata level"
     policy: "metal.datumapis.com-installation"
     audit:
