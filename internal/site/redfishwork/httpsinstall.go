@@ -116,7 +116,74 @@ type HTTPSInstall struct {
 	flow *bootFlow
 }
 
-var _ site.Kind = HTTPSInstall{}
+var (
+	_ site.Kind         = HTTPSInstall{}
+	_ site.StepReporter = HTTPSInstall{}
+)
+
+// reportedStep names the progress step a flow's journaled step begins, for
+// the steps every flow shares: the power off before the boot, the window,
+// the enrollment, the firmware and the arm, and the power on. Steps that undo
+// a failed run name none: Undoing covers them.
+func (f bootFlow) reportedStep(journaled string) (string, bool) {
+	firmware := f.firmware
+	switch {
+	case strings.Contains(journaled, "undo"), f.powerReturn != "" && journaled == f.powerReturn, f.orderReturn != "" && strings.HasPrefix(journaled, f.orderReturn),
+		journaled == f.record, journaled == f.close:
+		return "", false
+	case journaled == f.powerOff:
+		return ops.StepPoweringOff, true
+	case journaled == f.powerOn:
+		return ops.StepPoweringOn, true
+	case journaled == f.window, journaled == f.enrollRoot, strings.HasPrefix(journaled, f.arm),
+		journaled == firmware.plan, journaled == firmware.enable, journaled == firmware.applyOn, journaled == firmware.applyOff:
+		return ops.StepArmingBoot, true
+	}
+	return "", false
+}
+
+// ReportedStep names the progress step each journaled step of an install
+// begins. The restore, the root's removal and the power on from the disk
+// restart the server to its disk, and the verified report checks the
+// result. The steps that undo a failed install name none.
+func (k HTTPSInstall) ReportedStep(journaled string) (string, bool) {
+	flow := k.as()
+	switch {
+	case strings.Contains(journaled, "undo"):
+		return "", false
+	case strings.HasPrefix(journaled, flow.restore), journaled == flow.removeRoot, journaled == stepDiskPowerOn, journaled == stepConfirmDiskBoot:
+		return ops.StepRestartingToDisk, true
+	case journaled == stepReportVerified:
+		return ops.StepCheckingEvidence, true
+	}
+	return flow.reportedStep(journaled)
+}
+
+// heardInstall records the server's reports the boot endpoint shows: a boot
+// file fetched since the last read, or a post from its installer, and
+// reports the step the installer is on. Once the installer's configuration
+// is fetched the installer runs; its started post means it writes the image,
+// and started with the boot-data code that it writes the first-boot data.
+// A written disk stays in the step it was until the site restarts the
+// server to it.
+func heardInstall(work *site.Work, now time.Time, status httpsboot.WindowStatus, served *httpsboot.Served) {
+	seen := status.Served
+	if seen.Loader && !served.Loader || seen.Script && !served.Script || seen.Vmlinuz && !served.Vmlinuz || seen.Initrd && !served.Initrd || seen.Config && !served.Config {
+		work.Heard(now)
+	}
+	*served = seen
+	if at := status.InstallerLastStatusAt; at != nil {
+		work.Heard(*at)
+	}
+	switch installer := status.Installer; {
+	case installer.State == httpsboot.InstallerStarted && installer.Code == httpsboot.InstallerCodeBootData:
+		work.Report(ops.StepWritingBootData, nil)
+	case installer.State == httpsboot.InstallerStarted:
+		work.Report(ops.StepWritingImage, nil)
+	case installer.State == "" && (seen.Config || status.ConfigHandedOut()):
+		work.Report(ops.StepInstallerRunning, nil)
+	}
+}
 
 // The install's journaled steps, in order. The enrollment and the power off
 // are journaled only when the worker has to do them. The window opens before
@@ -178,6 +245,9 @@ type bootFlow struct {
 	// the customer's take it, never an install, whose other disks keep the
 	// customer's data.
 	armOn bool
+	// notStarted is the cause a fetch window that ended with nothing
+	// running names.
+	notStarted ops.CauseReason
 }
 
 // hidesURIOff refuses a flow that does not arm on, on a BMC that hides
@@ -187,7 +257,7 @@ const hidesURIOff = "this BMC hides HttpBootUri while the server is off; Fleet a
 var installFlow = bootFlow{record: stepInstallRecord, window: stepInstallWindow, enrollRoot: stepInstallEnrollRoot, powerOff: stepInstallPowerOff,
 	arm: stepInstallArm, powerOn: stepInstallPowerOn, restore: stepInstallRestore, close: stepInstallClose,
 	windowRecord: installWindowRecord, enrollRecord: installEnrollRecord, firmware: firmwareStepsOf("install"), powerReturn: stepInstallPowerReturn, orderReturn: stepInstallOrderReturn,
-	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation"}
+	removeRoot: stepInstallRemoveRoot, noun: "install", purpose: "an HTTPS installation", notStarted: ops.CauseInstallerNotStarted}
 
 // as is the flow the worker runs: the install's, unless another kind
 // borrowed the worker's boot steps.
@@ -331,7 +401,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 // nothing is sent.
 func began(ctx context.Context, work *site.Work, noun string) error {
 	unknown := func(why string, err error) error {
-		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint holds no window of this operation, and " + why +
+		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint shows this site no window of this operation, and " + why +
 			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
 	}
 	connection := conn(work)
@@ -742,6 +812,7 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// changes power.
 		orderReturn := false
 		if _, requested, _ := journalEntry(work, stepInstallWindow); !windowRefused && (requested || adopted) {
+			work.Undoing(ops.StepUndoing)
 			undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			_, armed, _ := journalEntry(work, stepInstallArm)
@@ -758,10 +829,19 @@ func (k HTTPSInstall) Run(ctx context.Context, work *site.Work) (evidence any, e
 		// A failure after the worker changed the server says what it did.
 		err = appendCause(ctx, err, k.serverChanges(work, unsent))
 		err = appendCause(ctx, err, k.leftoverNote(work))
+		err = k.withProofs(ctx, work, plan, adopted, err)
 	}()
+	// A run that finds its own journal takes over one an earlier site
+	// process began.
+	if _, resumed, _ := journalEntry(work, stepInstallRecord); resumed {
+		work.Report(ops.StepResuming, nil)
+	}
 	record, adopted, err = k.record(ctx, work, plan, &unsent)
 	if err != nil {
 		return nil, err
+	}
+	if adopted {
+		work.Report(ops.StepResuming, nil)
 	}
 	// Until the arm is journaled the worker may still enroll the root or
 	// power the server off. A resumed worker reads the server again first,
@@ -926,12 +1006,47 @@ func appendCauseOf(noun string, ctx context.Context, cause error, clause string)
 	case errors.As(cause, &refusal):
 		return &custody.Refusal{Reason: refusal.Reason, Message: refusal.Message + suffix}
 	case errors.As(cause, &failure):
-		return &site.Cause{Message: failure.Message + suffix, Err: cause}
+		return &site.Cause{Message: failure.Message + suffix, Err: cause, Outcome: failure.Outcome}
 	case site.DeadlinePassed(ctx):
 		return &site.Cause{Message: "the operation's deadline passed" + suffix, Err: cause}
 	}
 	return &site.Cause{Message: "the " + noun + " stopped before it finished" + suffix, Err: cause}
 }
+
+// withProofs attaches to an install's failure the evidence its disk effect
+// rests on: whether the boot window was opened, and, read once more from
+// the boot endpoint after the undo, the window's fate and the installer's
+// last status. The coordinator reads the proofs from them, never from the
+// message. A window the endpoint cannot show this run's adds nothing but
+// that it was opened, which proves nothing. Only the install's own flow
+// attaches it; a kind that borrows the worker's boot steps has its own
+// evidence.
+func (k HTTPSInstall) withProofs(ctx context.Context, work *site.Work, plan installPlan, adopted bool, cause error) error {
+	if k.flow != nil || cause == nil {
+		return cause
+	}
+	_, requested, err := journalEntry(work, stepInstallWindow)
+	if err != nil {
+		return cause
+	}
+	proofs := ops.InstallationEvidence{Window: &ops.BootWindowEvidence{Opened: requested || adopted}}
+	if proofs.Window.Opened {
+		read, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReadWithin)
+		defer cancel()
+		status, found, err := k.endpoint().Window(read, plan.key)
+		if err == nil && found && ownWindow(work, status) {
+			// An endpoint too old to say whether it handed the config out
+			// is read as having handed it out.
+			proofs.Window.Closed, proofs.Window.ConfigHandedOut = status.Closed, status.ConfigHandedOut() || status.ConfigTaken == nil
+			proofs.Installer = &ops.InstallerStatusEvidence{State: status.Installer.State, Code: status.Installer.Code}
+		}
+	}
+	return &site.FailedWith{Err: cause, Evidence: proofs}
+}
+
+// proofReadWithin bounds the read of the boot endpoint that a failure's
+// proofs rest on.
+const proofReadWithin = 10 * time.Second
 
 // closeAttempts is how often a verified install tries to close its window.
 const closeAttempts = 3
@@ -2359,10 +2474,13 @@ func (k HTTPSInstall) readWindowFrom(ctx context.Context, endpoint InstallEndpoi
 func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan installPlan, window installWindow) error {
 	watch, written := k.watchPower(work), false
 	var offSince time.Time
+	var served httpsboot.Served
+	fetchExpires := window.Request.FetchExpires
+	work.Report(ops.StepAwaitingInstaller, &fetchExpires)
 	for {
 		power, powerErr := watch.read(ctx, written)
 		if errors.Is(powerErr, redfish.ErrIdentity) {
-			return &site.Cause{Message: "the BMC reports another system", Err: powerErr}
+			return &site.Cause{Message: "the BMC reports another system", Err: powerErr, Outcome: ops.CauseWrongServer}
 		}
 		status, read, err := k.readWindow(ctx, work, plan, window)
 		if err != nil {
@@ -2377,21 +2495,22 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			if _, err := k.servedLoader(status); err != nil {
 				return err
 			}
+			heardInstall(work, k.now(), status, &served)
 			switch {
 			case status.Closed:
-				return &site.Cause{Message: "the install window closed before the installer finished"}
+				return &site.Cause{Message: "the install window closed before the installer finished", Outcome: ops.CauseTimedOut}
 			case status.Report != nil:
 				return &site.Cause{Message: "the boot endpoint took a first-boot report before the installed OS booted, so no report can prove the install"}
 			case status.Installer.State == httpsboot.InstallerFailed:
 				return &site.Cause{Message: custody.InstallerFailedPrefix + installerCode(status.Installer.Code) + blockedBy(plan.serial, status.Installer)}
 			case status.Installer.State == "" && !k.now().Before(window.Request.FetchExpires):
 				if status.Served.Config {
-					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it"}
+					return &site.Cause{Message: "the fetch window ended with no installer running: its config was consumed, and a failed transfer or a dead installer never used it", Outcome: k.as().notStarted}
 				}
 				if status.ConfigHandedOut() {
 					return &site.Cause{Message: fetchEndedUnreported + configHandedOut + ", so an installer may be running"}
 				}
-				return &site.Cause{Message: fetchEndedUnreported + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched}
+				return &site.Cause{Message: fetchEndedUnreported + k.nothingFetched(ctx, work, plan, status), Err: errNothingFetched, Outcome: k.as().notStarted}
 			}
 		}
 		written = read && status.Installer.State == httpsboot.InstallerWritten
@@ -2404,7 +2523,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 					offSince = k.now()
 				}
 				if k.now().Sub(offSince) > k.offGrace() {
-					return &site.Cause{Message: "the server powered off before the installer reported the disk written"}
+					return &site.Cause{Message: "the server powered off before the installer reported the disk written", Outcome: ops.CauseServerPoweredOff}
 				}
 			} else {
 				offSince = time.Time{}
@@ -2890,6 +3009,8 @@ func bootURISecret(stored string, loader httpsboot.BootURL) (string, bool) {
 // the window check before it; the two clocks are compared only against the
 // deadline, with custody's first-boot clock skew allowed.
 func (k HTTPSInstall) awaitReport(ctx context.Context, work *site.Work, plan installPlan, window installWindow) (ops.FirstBootEvidence, error) {
+	reportExpires := window.Request.ReportExpires
+	work.Report(ops.StepAwaitingFirstBoot, &reportExpires)
 	for {
 		status, read, err := k.readWindow(ctx, work, plan, window)
 		if err != nil {

@@ -20,8 +20,10 @@ import (
 )
 
 var (
-	configRoot     = filepath.Join("..", "..", "..", "..", "config")
-	componentRoot  = filepath.Join(configRoot, "components", "device-operations")
+	configRoot    = filepath.Join("..", "..", "..", "..", "config")
+	componentRoot = filepath.Join(configRoot, "components", "device-operations")
+	// steppedKinds are the kinds that declare steps, with them.
+	steppedKinds   = map[string][]DeclaredStep{"DeviceInstallation": InstallSteps, "DeviceWipe": WipeSteps, "DeviceCommissioning": CommissioningSteps}
 	operationKinds = []string{"DeviceInstallation", "DeviceWipe", "DevicePowerOperation", "DeviceCommissioning", "DeviceDiskWipe", "DeviceBMCReset", "DeviceManagementSession"}
 	// stoppableKinds may change one spec field, the stop request, from false
 	// to true. Every other field is immutable.
@@ -185,6 +187,8 @@ func TestCRDContract(t *testing.T) {
 	// field the coordinator writes, such as status.admission, is never pruned
 	// from one kind.
 	reference := crds["DeviceWipe"].Spec.Versions[0].Schema.OpenAPIV3Schema
+	// Power and management sessions change no disk and record no outcome.
+	outcomeKinds := map[string]bool{"DeviceInstallation": true, "DeviceWipe": true, "DeviceCommissioning": true, "DeviceDiskWipe": true, "DeviceBMCReset": true}
 	for _, kind := range operationKinds {
 		schema := crds[kind].Spec.Versions[0].Schema.OpenAPIV3Schema
 		for _, field := range []string{"creator", "deviceRef", "authority"} {
@@ -195,27 +199,59 @@ func TestCRDContract(t *testing.T) {
 		for field, want := range reference.Properties["status"].Properties {
 			got, ok := schema.Properties["status"].Properties[field]
 			// Evidence is typed per kind, and only a kind that reports steps
-			// carries progress, with its own steps.
-			if field != "evidence" && field != "progress" && (!ok || !reflect.DeepEqual(got, want)) {
+			// carries progress and the step record, with its own steps.
+			if field == "outcome" && !outcomeKinds[kind] {
+				if ok {
+					t.Fatalf("%s status.outcome present; only an operation with an outcome records one", kind)
+				}
+				continue
+			}
+			if field != "evidence" && field != "progress" && field != "steps" && field != "omittedSteps" && (!ok || !reflect.DeepEqual(got, want)) {
 				t.Fatalf("%s status.%s differs from the shared status", kind, field)
 			}
 		}
-		if _, progress := schema.Properties["status"].Properties["progress"]; progress != (kind == "DeviceWipe") {
-			t.Fatalf("%s status.progress present = %t; only DeviceWipe reports steps", kind, progress)
+		declared, reports := steppedKinds[kind]
+		for _, field := range []string{"progress", "steps", "omittedSteps"} {
+			if _, present := schema.Properties["status"].Properties[field]; present != reports {
+				t.Fatalf("%s status.%s present = %t; only a kind that declares steps keeps it", kind, field, present)
+			}
+		}
+		if !reports {
+			continue
+		}
+		// The steps the CRD takes are the ones the site and coordinator use.
+		status := schema.Properties["status"].Properties
+		for name, enum := range map[string][]extensionsv1.JSON{"progress.step": status["progress"].Properties["step"].Enum, "steps.step": status["steps"].Items.Schema.Properties["step"].Enum} {
+			var got []string
+			for _, value := range enum {
+				var step string
+				if err := json.Unmarshal(value.Raw, &step); err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, step)
+			}
+			if !slices.Equal(got, StepNames(declared)) {
+				t.Fatalf("%s %s = %v, want %v", kind, name, got, StepNames(declared))
+			}
+		}
+		if items := status["steps"].MaxItems; items == nil || *items != MaxOperationSteps {
+			t.Fatalf("%s status.steps maxItems = %v, want %d", kind, items, MaxOperationSteps)
+		}
+		if _, drives := status["progress"].Properties["drives"]; drives != (kind == "DeviceWipe") {
+			t.Fatalf("%s progress.drives present = %t; only a wipe reports drives", kind, drives)
 		}
 	}
-	// The wipe's progress steps are the ones the site and coordinator use.
-	steps := reference.Properties["status"].Properties["progress"].Properties["step"]
-	var enum []string
-	for _, value := range steps.Enum {
-		var step string
-		if err := json.Unmarshal(value.Raw, &step); err != nil {
+	// Every waiting reason is one the CRD takes.
+	var reasons []WaitingReason
+	for _, value := range reference.Properties["status"].Properties["waiting"].Properties["reason"].Enum {
+		var reason WaitingReason
+		if err := json.Unmarshal(value.Raw, &reason); err != nil {
 			t.Fatal(err)
 		}
-		enum = append(enum, step)
+		reasons = append(reasons, reason)
 	}
-	if !slices.Equal(enum, WipeSteps) {
-		t.Fatalf("progress steps = %v, want %v", enum, WipeSteps)
+	if !slices.Equal(reasons, WaitingReasons) {
+		t.Fatalf("waiting reasons = %v, want %v", reasons, WaitingReasons)
 	}
 	// Power evidence is typed, so the API server prunes anything else.
 	power := crds["DevicePowerOperation"].Spec.Versions[0].Schema.OpenAPIV3Schema
@@ -295,8 +331,9 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	const namespaceRead = "core.miloapis.com/namespaces.get"
 	permissions[namespaceRead] = true
 	// Milo declares Events. The coordinator records one at each step of a
-	// wipe and when it ends.
+	// wipe and when it ends, and reads it by name first.
 	permissions["core.miloapis.com/events.create"] = true
+	permissions["core.miloapis.com/events.get"] = true
 	roles := map[string]role{}
 	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
 		roles[r.Metadata.Name] = r
@@ -350,11 +387,11 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-discovery-refresh-reader":         p(group+"deviceinstallations", read...),
 		"fleet.datumapis.com-discovery-power-refresh-reader":   p(group+"devicecustodies", read...),
 	}
-	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{"core.miloapis.com/events.create"}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
+	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{"core.miloapis.com/events.create", "core.miloapis.com/events.get"}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}
-	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"), p(group+"devicewiperequests", "get"))
+	coordinator = slices.Concat(coordinator, p(group+"devicecommissioningplans", read...), p(group+"devicecommissioningplanapprovals", read...), p(group+"devicereleaserecoveries", "get"), p(group+"devicewiperequests", "get"), p(group+"cleaningpolicies", "get"))
 	want["fleet.datumapis.com-device-coordinator"] = slices.Concat(coordinator, p(group+"sites", "list"), p(group+"deviceclaims", "get"), p(group+"facilities", "get"), p(group+"racks", "get"))
 	if len(roles) != len(want) {
 		t.Fatalf("roles = %v", roles)

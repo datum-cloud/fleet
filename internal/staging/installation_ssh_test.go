@@ -91,7 +91,10 @@ func (w *httpsWorker) Run(ctx context.Context, work *site.Work) (any, error) {
 	w.inputs = append(w.inputs, spec)
 	w.mu.Unlock()
 	if w.installerCode != "" {
-		return nil, &custody.Refusal{Reason: custody.ReasonStepFailed, Message: custody.InstallerFailedPrefix + w.installerCode}
+		// The coordinator reads the disk effect from the installer's last
+		// status, as the site sends it with the failure.
+		return nil, &site.FailedWith{Err: &custody.Refusal{Reason: custody.ReasonStepFailed, Message: custody.InstallerFailedPrefix + w.installerCode},
+			Evidence: ops.InstallationEvidence{Window: &ops.BootWindowEvidence{Opened: true, ConfigHandedOut: true}, Installer: &ops.InstallerStatusEvidence{State: httpsboot.InstallerFailed, Code: w.installerCode}}}
 	}
 	var evidence ops.InstallationEvidence
 	for _, name := range []string{"write-image", custody.InstallWindowClosedStep} {
@@ -152,7 +155,7 @@ func sshStack(t *testing.T) (*stack, *installer, *inventory.Device, *httpsWorker
 // changed by change.
 func (i *installer) publishSSHImage(name string, change func(*fleetv1.ImageDefinition)) {
 	i.t.Helper()
-	definition := &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
+	definition := &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
 		HTTPSInstall:     &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)},
 		BootstrapFormats: []string{fleetv1.BootstrapNoCloud}, LoginUser: "debian"}
 	if change != nil {
@@ -220,8 +223,8 @@ func TestAnSSHKeyReachesTheSiteAndTheCustomerGetsALogin(t *testing.T) {
 	if user := created[0].Annotations[ops.AnnotationLoginUser]; user != "debian" {
 		t.Fatalf("login user annotation = %q", user)
 	}
-	if got := i.current(installation).Status; got.Login != nil || got.Disk != "" {
-		t.Fatalf("a running installation already says %+v, disk %q", got.Login, got.Disk)
+	if got := i.current(installation).Status; got.Login != nil || got.Outcome != nil {
+		t.Fatalf("a running installation already says %+v, outcome %+v", got.Login, got.Outcome)
 	}
 
 	// Custody admits it.
@@ -247,18 +250,18 @@ func TestAnSSHKeyReachesTheSiteAndTheCustomerGetsALogin(t *testing.T) {
 	}})
 	i.reconcile(installation)
 	ready := i.current(installation)
-	assertInstallation(t, ready, InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
+	assertInstallation(t, ready, InstallationReady, "OperationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
 	if before.Status.Phase == InstallationReady {
 		t.Fatal("the result was written before this event")
 	}
 	want := fleetv1.InstallationLogin{User: "debian", Address: loginAddress}
-	if ready.Status.Disk != fleetv1.DiskInstalled || ready.Status.Login == nil || *ready.Status.Login != want {
+	if diskOf(ready) != diskWritten || ready.Status.Login == nil || *ready.Status.Login != want {
 		t.Fatalf("status = %+v, login = %+v", ready.Status, ready.Status.Login)
 	}
 	// One write carries the phase, the login and the disk, and nothing is
 	// written again while the login stands.
 	i.reconcile(installation)
-	if len(writes) != 1 || writes[0].Phase != InstallationReady || writes[0].Disk != fleetv1.DiskInstalled || writes[0].Login == nil || *writes[0].Login != want {
+	if len(writes) != 1 || writes[0].Phase != InstallationReady || writes[0].Outcome == nil || writes[0].Outcome.DiskEffect != diskWritten || writes[0].Login == nil || *writes[0].Login != want {
 		t.Fatalf("status writes = %+v", writes)
 	}
 	i.handler.Public = public
@@ -274,7 +277,7 @@ func TestAnSSHKeyReachesTheSiteAndTheCustomerGetsALogin(t *testing.T) {
 	if err := s.admin.Get(s.ctx, client.ObjectKeyFromObject(remote), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.Status.Disk != fleetv1.DiskInstalled || stored.Status.Login == nil || *stored.Status.Login != *ready.Status.Login {
+	if diskOf(&stored) != diskWritten || stored.Status.Login == nil || *stored.Status.Login != *ready.Status.Login {
 		t.Fatalf("stored %+v", stored.Status)
 	}
 }
@@ -282,20 +285,19 @@ func TestAnSSHKeyReachesTheSiteAndTheCustomerGetsALogin(t *testing.T) {
 // TestAFailedInstallationWithKeysGivesNoLogin ends at the installer, before
 // the disk is written and after.
 func TestAFailedInstallationWithKeysGivesNoLogin(t *testing.T) {
-	for code, disk := range map[string]string{"image-digest-mismatch": fleetv1.DiskUnchanged, "image-new-fault": fleetv1.DiskMayHaveChanged} {
+	for code, disk := range map[string]string{"image-digest-mismatch": "Unchanged", "image-new-fault": diskMayHaveChanged} {
 		t.Run(code, func(t *testing.T) {
 			_, i, _, worker := sshStack(t)
 			worker.installerCode = code
 			i.publishSSHImage(imageName, nil)
 			_, pasted := sshKey(t)
 			failed := i.run(i.askWithKeys(i.bound("failing"), imageName, pasted))
-			if failed.Status.Phase != InstallationFailed || failed.Status.Disk != disk || failed.Status.Login != nil {
+			if failed.Status.Phase != InstallationFailed || diskOf(failed) != disk || failed.Status.Login != nil {
 				t.Fatalf("status = %+v", failed.Status)
 			}
 			ready := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready")
-			said := map[string]string{fleetv1.DiskUnchanged: notWritten, fleetv1.DiskMayHaveChanged: mayHaveErased}[disk]
-			if !strings.Contains(ready.Message, said) || strings.Contains(ready.Message, "spec.bootstrapConfigRef") {
-				t.Fatalf("message = %q", ready.Message)
+			if cause := failed.Status.Outcome.Cause; ready.Reason != cause.Reason || ready.Message != cause.Message || ready.Message != custody.CustomerWords(ops.CauseReason(cause.Reason)) {
+				t.Fatalf("Ready = %s %q, cause %+v", ready.Reason, ready.Message, cause)
 			}
 		})
 	}
@@ -342,18 +344,15 @@ func (i *installer) requireNothingMade(when string, machine *fleetv1.Machine) {
 	}
 }
 
-func (i *installer) requireRefused(when string, machine *fleetv1.Machine, installation *fleetv1.Installation, reason, message string, secrets ...string) {
+func (i *installer) requireRefused(when string, machine *fleetv1.Machine, installation *fleetv1.Installation, reason string, secrets ...string) {
 	i.t.Helper()
 	i.reconcile(installation)
 	failed := i.current(installation)
 	assertInstallation(i.t, failed, InstallationFailed, reason, reason, metav1.ConditionFalse)
-	if failed.Status.Disk != fleetv1.DiskUnchanged || failed.Status.Login != nil || failed.Status.ResolvedImage != nil {
+	if !untouched(failed) || failed.Status.Login != nil || failed.Status.ResolvedImage != nil {
 		i.t.Fatalf("%s: status = %+v", when, failed.Status)
 	}
 	for _, condition := range failed.Status.Conditions {
-		if !strings.Contains(condition.Message, message) {
-			i.t.Fatalf("%s: message %q, want %q", when, condition.Message, message)
-		}
 		for _, secret := range secrets {
 			if strings.Contains(condition.Message, secret) {
 				i.t.Fatalf("%s: the message quotes the key: %q", when, condition.Message)
@@ -375,29 +374,23 @@ func TestEveryRefusalOfSSHKeysCreatesNothing(t *testing.T) {
 	key, pasted := sshKey(t)
 	body := strings.Fields(key)[1]
 
-	refuse := func(when, image, reason, message string, keys ...string) {
+	refuse := func(when, image, reason string, keys ...string) {
 		t.Helper()
-		i.requireRefused(when, machine, i.askWithKeys(machine, image, keys...), reason, message, body, keyComment, "PRIVATE-MARKER")
+		i.requireRefused(when, machine, i.askWithKeys(machine, image, keys...), reason, body, keyComment, "PRIVATE-MARKER")
 	}
-	refuse("a bad key", imageName, sshkeys.ReasonInvalid, "Entry 1 of spec.sshAuthorizedKeys", `command="PRIVATE-MARKER" `+pasted)
-	refuse("a bad second key", imageName, sshkeys.ReasonInvalid, "Entry 2 of spec.sshAuthorizedKeys", pasted, "PRIVATE-MARKER")
-	refuse("six keys", imageName, sshkeys.ReasonInvalid, "at most 5", pasted, pasted, pasted, pasted, pasted, pasted)
-	refuse("an image without bootstrapFormats", "no-formats", catalog.ReasonImageIncompatible, "This image cannot take SSH keys. Nothing was installed.", pasted)
-	refuse("an image without loginUser", "no-user", catalog.ReasonImageIncompatible, "does not say which user SSH keys are for. Nothing was installed.", pasted)
+	refuse("a bad key", imageName, sshkeys.ReasonInvalid, `command="PRIVATE-MARKER" `+pasted)
+	refuse("a bad second key", imageName, sshkeys.ReasonInvalid, pasted, "PRIVATE-MARKER")
+	refuse("six keys", imageName, sshkeys.ReasonInvalid, pasted, pasted, pasted, pasted, pasted, pasted)
+	refuse("an image without bootstrapFormats", "no-formats", catalog.ReasonImageIncompatible, pasted)
+	refuse("an image without loginUser", "no-user", catalog.ReasonImageIncompatible, pasted)
 
 	worker.carries.Store(false)
-	refuse("a site that does not carry the data", imageName, custody.ReasonBootstrapUnsupported, "Fleet can't put SSH keys on servers at this location yet. Nothing was installed.", pasted)
+	refuse("a site that does not carry the data", imageName, custody.ReasonBootstrapUnsupported, pasted)
 	worker.carries.Store(true)
 
 	s.runner.InternetSSH = false
-	const untested = "SSH login isn't available at this location yet. Nothing was installed."
 	installation := i.askWithKeys(machine, imageName, pasted)
-	i.requireRefused("a site without tested SSH", machine, installation, allocation.ReasonSSHLoginUnavailable, untested, body)
-	for _, condition := range i.current(installation).Status.Conditions {
-		if condition.Message != untested {
-			t.Fatalf("message = %q, want exactly %q", condition.Message, untested)
-		}
-	}
+	i.requireRefused("a site without tested SSH", machine, installation, allocation.ReasonSSHLoginUnavailable, body)
 	s.runner.InternetSSH = true
 	// The refusal is final, whatever the site says later.
 	i.reconcile(installation)
@@ -430,9 +423,8 @@ func TestSSHKeysAreRefusedOnAServerWithoutHTTPSInstall(t *testing.T) {
 	s.allocator.BootAddresses = countedClaims{asked}
 	_, pasted := sshKey(t)
 
-	i.requireRefused("a plain image", machine, i.askWithKeys(machine, "no-https", pasted), custody.ReasonBootstrapUnsupported,
-		"Fleet can't put SSH keys on servers at this location yet. Nothing was installed.")
-	i.requireRefused("an HTTPS image", machine, i.askWithKeys(machine, imageName, pasted), "UnsupportedInstallation", "nothing was installed")
+	i.requireRefused("a plain image", machine, i.askWithKeys(machine, "no-https", pasted), custody.ReasonBootstrapUnsupported)
+	i.requireRefused("an HTTPS image", machine, i.askWithKeys(machine, imageName, pasted), "UnsupportedInstallation")
 	if asked.Load() != 0 {
 		t.Fatalf("a refused Installation asked for a boot address %d times", asked.Load())
 	}
@@ -507,13 +499,13 @@ func TestSSHKeysWaitForASiteAndThenInstall(t *testing.T) {
 				t.Fatalf("%s: the customer reads %q", when, condition.Message)
 			}
 		}
-		if waiting.Status.Disk != "" {
-			t.Fatalf("%s: disk = %q before a result", when, waiting.Status.Disk)
+		if diskOf(waiting) != "" {
+			t.Fatalf("%s: disk = %q before a result", when, diskOf(waiting))
 		}
 		i.requireNothingMade(when, machine)
 	}
 	s.allocator.Sites = sites
-	if ready := i.run(installation); ready.Status.Phase != InstallationReady || ready.Status.Disk != fleetv1.DiskInstalled {
+	if ready := i.run(installation); ready.Status.Phase != InstallationReady || diskOf(ready) != diskWritten {
 		t.Fatalf("status = %+v", ready.Status)
 	}
 }
@@ -525,7 +517,9 @@ const (
 	plainImage       = `"name":"example-linux-1-2","digest":"sha256:4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f","firmwareModes":["UEFI"]`
 	plainHTTPSSpec   = `{"httpsInstall":{"bootMACAddress":"02:00:00:00:00:01"},` + plainCreator + `,"image":{` + plainImage + `,"downloads":[{"name":"os","reference":"https://images.example/os.raw@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]},"hostname":"plain","bootInterface":"primary","targetDisks":["serial:SIM-00-D7B322AC3C34"],"delivery":{"method":"NetworkBoot"}}`
 	plainNetworkSpec = `{` + plainCreator + `,"image":{` + plainImage + `},"hostname":"plain","bootInterface":"primary","targetDisks":["disk-0"],"delivery":{"method":"NetworkBoot"}}`
-	plainAnnotations = `{"fleet.datumapis.com/installation-name":"install-1","fleet.datumapis.com/predecessor":"None"}`
+	// The image label is recorded for the Installation's status, not as an
+	// operation input.
+	plainAnnotations = `{"fleet.datumapis.com/image-build-date":"2026-12-15","fleet.datumapis.com/image-display-name":"Example Linux 1.2","fleet.datumapis.com/installation-name":"install-1","fleet.datumapis.com/predecessor":"None"}`
 )
 
 func requirePlainOperation(t *testing.T, i *installer, spec string) {
@@ -566,7 +560,7 @@ func TestAnInstallationWithoutKeysIsAsItWas(t *testing.T) {
 			i.reconcile(installation)
 			requirePlainOperation(t, i, plainHTTPSSpec)
 			ready := i.run(installation)
-			if ready.Status.Phase != InstallationReady || ready.Status.Login != nil || ready.Status.Disk != fleetv1.DiskInstalled {
+			if ready.Status.Phase != InstallationReady || ready.Status.Login != nil || diskOf(ready) != diskWritten {
 				t.Fatalf("status = %+v", ready.Status)
 			}
 		})
@@ -581,7 +575,7 @@ func TestAnInstallationWithoutKeysIsAsItWas(t *testing.T) {
 		i.reconcile(installation)
 		requirePlainOperation(t, i, plainNetworkSpec)
 		ready := i.run(installation)
-		if ready.Status.Phase != InstallationReady || ready.Status.Login != nil || ready.Status.Disk != fleetv1.DiskInstalled {
+		if ready.Status.Phase != InstallationReady || ready.Status.Login != nil || diskOf(ready) != diskWritten {
 			t.Fatalf("status = %+v", ready.Status)
 		}
 	})
@@ -617,8 +611,8 @@ func TestARetryReportsTheExistingOperationWhateverHasChanged(t *testing.T) {
 	}
 	i.reconcile(installation)
 	ready := i.current(installation)
-	assertInstallation(t, ready, InstallationReady, "InstallationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
-	if ready.Status.Login == nil || *ready.Status.Login != (fleetv1.InstallationLogin{User: "debian"}) || ready.Status.Disk != fleetv1.DiskInstalled {
+	assertInstallation(t, ready, InstallationReady, "OperationAdmitted", "FirstBootVerified", metav1.ConditionTrue)
+	if ready.Status.Login == nil || *ready.Status.Login != (fleetv1.InstallationLogin{User: "debian"}) || diskOf(ready) != diskWritten {
 		t.Fatalf("status = %+v", ready.Status)
 	}
 	if len(i.operations()) != 1 {

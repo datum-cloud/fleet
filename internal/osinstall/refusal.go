@@ -2,6 +2,8 @@ package osinstall
 
 import (
 	"errors"
+	"maps"
+	"slices"
 
 	"go.datum.net/fleet/internal/httpsboot"
 )
@@ -212,6 +214,17 @@ var mayHaveWritten = map[string]bool{
 func MayHaveWritten(code string) bool {
 	wrote, known := mayHaveWritten[code]
 	return wrote || !known
+}
+
+// KnownCode reports whether code is one the installer posts.
+func KnownCode(code string) bool {
+	_, known := mayHaveWritten[code]
+	return known
+}
+
+// Codes returns every code the installer posts, sorted.
+func Codes() []string {
+	return slices.Sorted(maps.Keys(mayHaveWritten))
 }
 
 // Refusal is an install that stopped, with the code it posts.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -531,13 +532,39 @@ func TestAClaimForAReleasedAllocationFreesTheServer(t *testing.T) {
 			}
 			t.Fatalf("custody = %+v, want an admitted operation %v", e.custody(used).Spec, want)
 		}
+		settle := func() {
+			t.Helper()
+			if err := e.loop.Settle(e.ctx, used); err != nil {
+				t.Fatal(err)
+			}
+		}
 		admitted(true)
 		remove(t, allocation)
 		refuses("with an operation admitted")
-		// The coordinator withdraws an admission whose operation is gone, so
-		// only the fence still shows it.
+		// The operation stays active without its object until its deadline.
+		settle()
+		before := *e.custody(used).Spec.ActiveOperation
 		remove(t, operation)
-		admitted(false)
-		refuses("after the admission was withdrawn")
+		coordinator := e.loop.Coordinator
+		defer func(now func() time.Time) { coordinator.Now = now }(coordinator.Now)
+		for _, at := range []time.Time{time.Now(), before.Deadline.Add(coordinator.SkewMargin() - time.Second)} {
+			coordinator.Now = func() time.Time { return at }
+			settle()
+			if active := e.custody(used).Spec.ActiveOperation; active == nil || active.OperationReference != before.OperationReference || active.Fence != before.Fence {
+				t.Fatalf("at %s, active = %+v, want %+v", at, active, before)
+			}
+			refuses("with the operation active without its object")
+		}
+		// Then only the raised fence still shows it.
+		coordinator.Now = func() time.Time { return before.Deadline.Add(coordinator.SkewMargin() + time.Second) }
+		settle()
+		state := e.custody(used).Spec
+		if last := state.LastResult; state.ActiveOperation != nil || last == nil || last.OperationReference != before.OperationReference || last.Reason != custody.ReasonDeadlineExceeded {
+			t.Fatalf("custody = %+v, want the operation ended at its deadline", state)
+		}
+		if claimed := state.Holder.ClaimFence; claimed == nil || state.Fence <= *claimed {
+			t.Fatalf("custody = %+v, want its fence above the claim's", state)
+		}
+		refuses("after the deadline")
 	})
 }

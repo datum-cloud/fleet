@@ -66,7 +66,9 @@ field or view.
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
    (always `default`), the UID and a per-record verification row are not
    shown. No page has a general History tab; it returns when an activity
-   timeline exists. A Device's Recent operations card lists its operations. The breadcrumb is the way back; there is no separate back link.
+   timeline exists. A server's live operation is a banner under its header,
+   and its History card links to all its operations. The breadcrumb is the
+   way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -1056,7 +1058,7 @@ discovery interval.
   the package's restricted state when the read is denied (401, 403) and its
   error state with Retry when it failed; the status is the tooltip. The
   server's error message is never shown. Results: Pending,
-  Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
+  Starting, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
   `Failed` that custody never admitted) or Failed (red, admitted, so a command
   may have been sent); Expired (amber,
   `Cancelled` with `Expired`) or Cancelled (amber).
@@ -1268,14 +1270,15 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 - **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
   in `lib/server-page.ts`); see
   [Server test and Device function](#server-test-and-device-function).
-- **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
+- **Header** (`ServerHeader` in `components/server-cards/header.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state with its age, as the
   site page's header. The age, and the mark on an old read, are those of
   [Device page: power](#device-page-power-implemented-in-the-ui). The actions are **Power ▾** (the existing power control as a menu
   of the actions the BMC offers), **Qualify**
-  ([below](#server-page-qualify)) and **Wipe**
-  ([below](#server-page-wipe)). The sale button, Edit record, refresh and
+  ([below](#server-page-qualify)), **Wipe** ([below](#server-page-wipe)) and,
+  while a stopped release needs it, **Recover**
+  ([below](#server-page-recover)). The sale button, Edit record, refresh and
   More are left off this page; there is no BMC reset in the UI.
 - **Cards** (`ServerCards`). Every card is the site page's `SiteSection` on a
   datum-ui Card, with the same header and no hint sentence in it. One card per
@@ -1296,12 +1299,11 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
     the ports carry no MAC, the interfaces follow with their MAC, link and
     speed. Host IP addresses are not recorded on the Device.
   - Lifecycle: stage and how long, held by, customer, project, allocation and
-    the Device's own lifecycle, then the sale record as label and value rows
-    (sale state, pool, Location with Change, Reserved for, Machine, offerings,
-    or the register step).
-  - Recent operations: the newest five of this server's power, qualification,
-    wipe and installation operations (`useOperations`, filtered to the
-    Device), linking to the Operations page.
+    the Device's own lifecycle, then the sale record as label and value rows:
+    the OS first (see
+    [Server page: operation banner and OS row](#server-page-operation-banner-and-os-row)),
+    then sale state, pool, Location with Change, Reserved for, Machine,
+    offerings, or the register step.
   - Hardware: CPU, cores, memory, disks, NICs, GPUs and boot mode from the sale
     record's `status.hardware` when exactly one record names this Device
     incarnation, else what the BMC observed, then each drive the BMC reports.
@@ -1312,18 +1314,19 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   - BMC and discovery: the Device page's identity and NIC comparisons,
     management facts and discovery health.
   - History and Records, collapsed at the bottom: the server's timeline
-    (slice P5) and the API records behind the page.
+    (slice P5), ending in **All operations** (the Operations page filtered to
+    the server), and the API records behind the page.
 - **Words.** Every Server page word is in `SERVER_PAGE` (its `cards` part for
   the header and cards) and `HOLDER_WORDS` in `ui/shared/wording.ts`.
 
 The fixture preview has no metrics, so switch traffic is left out there.
-`server-page.test.tsx` covers a healthy server, one needing action, one in
-use, one with no summary, a stale summary, Not recorded values, recent
-operations, the header's actions, the collapsed cards, ports and feeds,
-and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
+`server-page.test.tsx` covers a healthy server, one needing action, one in use,
+one with no summary, a stale summary, Not recorded values, the operation banner
+and OS row, the header's actions, the collapsed cards, ports and feeds, and a
+non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
-`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
-and `server-page-history`.
+`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware` and
+`server-page-history`.
 
 - **History (slice P5).** The Server page's History tab tells the server's
   changes and operations as Fleet's ActivityPolicy sentences (actor, reason,
@@ -1331,12 +1334,59 @@ and `server-page-history`.
   `ui/provider/README.md`. A request's entries are read from two 30-day
   windows, up to 2,000. It replaces the History placeholder this page
   carried since slice 6.
-- **Operations (slice P4).** A Server page's Recent operations card reads
-  each operation through `operationView` (`lib/operations.ts`), the same
-  reading as the Servers list's Operation column and the Operations page. The
-  card reads the five operation kinds once (the same query as the Operations
-  page) and filters them to the Device. All servers and the Operations page are described in
-  `ui/provider/README.md`.
+- **Operations (slice P4).** A Server page has no operations card: what
+  runs is the header's banner, and the History card's **All operations**
+  opens the Operations page filtered to the server (`op_server`), which then
+  lists every operation of that Device, however old. All servers and the
+  Operations page are described in `ui/provider/README.md`.
+
+### Server page: operation banner and OS row
+
+- **Banner.** One slim row directly under the header's facts line
+  (`components/server-cards/operation-banner.tsx`, read by
+  `lib/operation-banner.ts`). It shows while an install, wipe, BMC reset or
+  qualification runs, or after one ended Failed, Refused, Result unknown,
+  Interrupted or Stopped; Succeeded, Cancelled and no operation show none,
+  and there is at most one. The page reads only this Device's operations of
+  those four kinds, by the device-uid label custody requires before it
+  admits one, every 10 s. When a kind cannot be read the banner reads
+  **Operations could not be read**, never nothing. The operation is
+  custody's active one when it is one of those kinds. When custody was read
+  and names none, a listed record that still looks running does not show as
+  running, unless custody has not admitted it yet (Pending). Else it is the
+  newest that runs, else the newest that ended.
+- **When an ended banner clears.** A Failed, Refused, Result unknown,
+  Interrupted or Stopped banner stands until a newer install, wipe, BMC
+  reset or qualification starts or ends, or for 7 days after it ended.
+  Custody records no time for a holder change, so a new holder does not
+  clear it. A spinner or icon, a bold noun-first lead ("Install
+  stalled", "Wipe resuming"; only a running step leads with a verb,
+  "Installing Debian 12"), muted details (the step, time so far, Must finish
+  by, No report for, Was due, and for an ended one the step it stopped at,
+  the disk effect and the end), then the API's own Next sentence
+  (`progress.stalledMessage`, `progress.overdueMessage` or
+  `outcome.nextMessage`, as written) and **Open detail**. Tint is info while
+  it runs, warning when it needs a look, destructive only for Failed. Times
+  are UTC; a deadline is absolute and so far is a duration. Until an
+  operation has a page of its own, Open detail opens the Operations page
+  filtered to the server. Power operations and wipe requests have no banner.
+  A Failed operation with no recorded outcome reads "<kind> failed", with no
+  step, disk effect or Next, as nothing says what it did. An install's lead
+  names its image by the holding Machine's catalog label only; the raw image
+  name is the lead's tooltip.
+- **OS row.** The first row under Sale record (`lib/server-os.ts`). Its only
+  source is the customer Machine that holds the server: its
+  `status.operatingSystem`, read with the staff words of `readOsStatus`. It
+  reads "Debian 12 · 15 Dec build · installed 3 hours ago", "Reinstalling
+  Debian 12" while an install replaces an OS, "Not installed yet" before the
+  first install finishes (the banner says what runs), and Unknown, with why
+  in its tooltip, once an outcome may have changed the disk. It shows no
+  value while the Machine loads. A failed read reads Unknown, as the OS could
+  not be read, and never the data from before it. Without a Machine, or an
+  OS status on it, it reads Unknown, as the server's OS is not recorded yet.
+  The newest successful installation is never read as what is on the disk.
+- **Words.** `OPERATION_BANNER_WORDS` and `SERVER_PAGE.cards.os` in
+  `ui/shared/wording.ts`.
 
 ### Server page: Qualify
 
@@ -1438,6 +1488,43 @@ that succeeds makes the server available again.
   with Fleet's reason and each wipe's result as the tooltip. Wipe requests and
   their wipes are listed on the Operations page and in the server's history.
 
+### Server page: Recover
+
+**Implemented in the UI.** **Recover** asks Fleet to wipe and release a server
+whose release stopped. It creates a DeviceReleaseRecovery, and Fleet's release
+controller decides it from live records; see
+[recovering a stranded server](../operations/site-execution.md#recovering-a-stranded-server).
+
+- **Who sees it.** Only staff with the release recovery operator role; the page
+  checks whether the caller may create recoveries.
+- **When it shows.** Only while a current `ServerStatus` has the stage Releasing
+  and its next step is to create a recovery. The page matches Fleet's own step
+  (`RECOVERY_STEP`), and the Go test `TestThePortalKnowsEveryRecoveryStep` fails
+  when the two differ. It does not show when something else comes first, such as
+  an operation to wait for, a drive to move or a cleaning policy to set. Nor does
+  it show for a server that a Machine still has, although a recovery is one of
+  the steps when that Machine's project is gone: use the runbook for that.
+- **When it is off.** The button is disabled, with the reason as its tooltip:
+  the server runs a workload Fleet did not install, no system UUID is recorded,
+  custody or the recoveries cannot be read, a recovery or an operation is in
+  progress, or no single allocation names a server whose custody was lost.
+- **From the Servers list.** Each such row's ⋯ menu offers **Recover…** to the
+  same staff and opens the same dialog, which runs the same checks.
+- **What it names.** The dialog shows the allocation, holder and fence that the
+  page read, and the request carries them with the Device's UID, the
+  allocation's UID when it was read, and the system UUID. If any of them changes
+  after **Continue**, the dialog asks again. Fleet refuses the request when
+  custody changed since.
+- **The request.** A reason is required, at most 512 characters. A recovery
+  erases every drive, so the dialog asks again, naming the server. As with Wipe,
+  it is sent once, and stays off after a lost answer until the page is loaded
+  again.
+- **The outcome.** The latest recovery shows beside the button while it runs and
+  for an hour after: Pending, Accepted, Wiping, Releasing, Recovered, Refused,
+  Failed, Cancelled or Expired, with Fleet's reason as the tooltip. When the
+  last one did not succeed, the dialog says why above the form. Recoveries are
+  not listed on the Operations page or in the server's history; their wipes are.
+
 ### Server page: Create plan
 
 **Implemented in the UI.** The Qualify dialog offers **Create plan** when the
@@ -1499,8 +1586,8 @@ confirmation. `components/create-plan.tsx` is the form,
 A Device that is not a server opens the Server page's layout: the same
 header and the same `SiteSection` cards, one card per topic, no tabs and no
 hint sentences (`components/device-page.tsx`). It shares the header, the
-Identity, Location and Recent operations cards and the collapsed cards with
-the Server page (`components/server-cards.tsx`).
+Identity and Location cards and the collapsed cards with
+the Server page (`components/server-cards/`).
 
 - **Header** (`DeviceHeader`). The name, a badge for the Device's function
   (Network, Power or Passive), a lifecycle badge when the record is not
@@ -1515,8 +1602,8 @@ the Server page (`components/server-cards.tsx`).
 
   | Function | Cards |
   | --- | --- |
-  | Network | Identity, Location, Management, Ports and cabling, Recent operations |
-  | Power | Identity, Location, Management, Outlets and feeds, Recent operations |
+  | Network | Identity, Location, Management, Ports and cabling |
+  | Power | Identity, Location, Management, Outlets and feeds |
   | Passive | Identity, Location |
 
   **Ports and cabling** is the Device page's picture and component table,
@@ -1525,8 +1612,8 @@ the Server page (`components/server-cards.tsx`).
   draw when telemetry reports one (`portRows` in `lib/server-page.ts`). When
   no outlet or inlet has a Cable, one line says so and the column is left
   out. **Management** shows the management address and provider host and
-  appears only when one is recorded. **Recent operations** appears only when
-  the Device has operations.
+  appears only when one is recorded. A Network or Power Device's History card
+  ends in **All operations**, the Operations page filtered to it.
 - **Missing values** read "Not recorded". A card with nothing to show is
   left out.
 - **History and Records** are collapsed cards at the bottom, as on the
@@ -2053,7 +2140,7 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's Recent operations card; a server is registered from its Device's record in Inventory |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's banner or All operations link; a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |

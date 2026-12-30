@@ -54,6 +54,15 @@ type RedfishConnection struct {
 	note     string
 }
 
+// LastPower is the server's power state as the run last read it, unless a
+// power command was sent since.
+func (c *RedfishConnection) LastPower() (string, time.Time, bool) {
+	if c == nil || c.BMC == nil {
+		return "", time.Time{}, false
+	}
+	return c.BMC.LastPower()
+}
+
 // MediaClient reads the site worker's client certificate for the central
 // media service, or nil when the site has none.
 func (c *RedfishConnection) MediaClient(ctx context.Context) (*tls.Certificate, error) {

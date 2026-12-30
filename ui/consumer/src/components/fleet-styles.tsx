@@ -1,7 +1,10 @@
-// The few styles the host's Tailwind build doesn't include. The plugin has no
+import { FLEET_SHARED_CSS } from '../../../shared/ui';
+
+// The few styles the host's Tailwind build doesn't include, after those of the
+// shared components (chips, amber and red text, steps, commands, drives). The plugin has no
 // CSS build, so they ship inline, as network-services-operator's NLB pages do.
 // Colours come from the host theme's variables, so dark mode follows.
-const FLEET_CSS = `
+export const FLEET_CSS = `
 .fleet-eyebrow { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .fleet-accent { color: var(--btn-primary); }
 .fleet-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; border-radius: 9999px; background: var(--muted-foreground); }
@@ -10,15 +13,8 @@ const FLEET_CSS = `
 .fleet-dot[data-tone="ok"] { background: var(--foreground); }
 .fleet-dot[data-tone="warning"] { background: var(--warning); }
 .fleet-dot[data-tone="danger"] { background: var(--destructive); }
-/* Badges whose text reads at 4.5:1. datum-ui's light badges draw a pale colour on a tint of itself. */
-.fleet-chip { --tone: var(--muted-foreground); background: color-mix(in srgb, var(--tone) 12%, var(--background)); color: color-mix(in srgb, var(--tone) 60%, var(--foreground)); }
-.fleet-chip[data-tone="quiet"] { color: color-mix(in srgb, var(--tone) 80%, var(--foreground)); }
-.fleet-chip[data-tone="running"] { --tone: var(--success); }
-.fleet-chip[data-tone="next"] { --tone: var(--primary); }
-.fleet-chip[data-tone="warning"] { --tone: var(--warning); }
-.fleet-chip[data-tone="danger"] { --tone: var(--destructive); }
-/* Amber mixed with the text colour, as in the chips: the plain one is too pale to read on a light card. */
-.fleet-warn { color: color-mix(in srgb, var(--warning) 60%, var(--foreground)); }
+/* The OS column's cap in the Machines list; the host has no max-w-44 utility. */
+.fleet-os-cell { min-width: 0; max-width: 11rem; }
 .fleet-profile-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
 /* A tinted card for the one step the page asks for. */
 .fleet-next { background: color-mix(in srgb, var(--btn-primary) 10%, var(--card)); border-color: color-mix(in srgb, var(--btn-primary) 35%, var(--border)); }
@@ -65,5 +61,5 @@ const FLEET_CSS = `
 }`;
 
 export function FleetStyles() {
-  return <style>{FLEET_CSS}</style>;
+  return <style>{FLEET_SHARED_CSS + FLEET_CSS}</style>;
 }

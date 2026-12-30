@@ -16,7 +16,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -32,7 +32,8 @@ spec:
     kind: DeviceManagementSession
   auditRules:
     # The Device link carries the UID from the device-uid label. The coordinator
-    # fails an operation without one; the last rule describes that result.
+    # fails an operation without one; the without-device-uid rules describe that
+    # result.
     - name: open
       match: >-
         audit.verb == 'create'
@@ -42,9 +43,12 @@ spec:
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} opened a
-        {{ audit.responseObject.spec.profile }}
-        {{ link('management session', audit.responseObject) }} on server {{
+        ? 'Datum' : link(actor, actorRef) }} opened
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }}
+        {{ link('BMC session', audit.responseObject) }} on server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
@@ -58,7 +62,7 @@ spec:
         && !audit.requestURI.contains('dryRun=')
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} requested a management
+        ? 'Datum' : link(actor, actorRef) }} requested a management
         session{{ has(audit.objectRef.name)
         ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}
 
@@ -90,7 +94,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted management session
+        ? 'Datum' : link(actor, actorRef) }} deleted management session
         {{ audit.objectRef.name }}
 
     # The custody coordinator writes status once per phase; only the final phase
@@ -102,95 +106,82 @@ spec:
         && audit.verb in ['update', 'patch']
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
+        && has(audit.responseObject.status)
+        && has(audit.responseObject.status.phase)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && audit.responseObject.status.phase == 'Succeeded'
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} ended
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }}
+        {{ link('BMC session', audit.responseObject) }} on {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
+
+    # Fleet records when it lets an operation in. One that failed without that
+    # record was refused, and nothing ran.
+    - name: ended
+      match: >-
+        has(audit.objectRef.subresource)
+        && audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
+        && has(audit.responseObject.status)
+        && has(audit.responseObject.status.phase)
+        && has(audit.responseObject.metadata.labels)
+        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
+        && audit.responseObject.status.phase in ['Failed', 'Cancelled']
+        && has(audit.objectRef.name)
+      summary: >-
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} started
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }}
+        {{ link('BMC session', audit.responseObject) }} on {{
+        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
+        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
+        'name': audit.responseObject.spec.deviceRef.name, 'uid':
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} ·
+        {{ audit.responseObject.status.phase == 'Cancelled' ? 'BMC session cancelled' :
+        has(audit.responseObject.status.admittedAt) ||
+        has(audit.responseObject.status.admission) ? 'BMC session failed'
+        : 'BMC session refused' }}{{ has(audit.responseObject.status.message)
+        ? ': ' + audit.responseObject.status.message
+        : has(audit.responseObject.status.reason)
+        ? ': ' + audit.responseObject.status.reason : '' }}
+
+    # The coordinator fails an operation without the device-uid label, so these
+    # name the server without a link.
+    - name: succeeded-without-device-uid
+      match: >-
+        has(audit.objectRef.subresource)
+        && audit.objectRef.subresource == 'status'
+        && audit.verb in ['update', 'patch']
+        && !audit.requestURI.contains('dryRun=')
+        && has(audit.responseObject.spec)
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
         && audit.responseObject.status.phase == 'Succeeded'
         && has(audit.objectRef.name)
       summary: >-
-        {{ link('Management session', audit.responseObject) }} on server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
-        ended
-
-    # Fleet records when it lets an operation in. One that failed without that
-    # record was refused, and nothing ran.
-    - name: refused
-      match: >-
-        has(audit.objectRef.subresource)
-        && audit.objectRef.subresource == 'status'
-        && audit.verb in ['update', 'patch']
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Failed'
-        && !has(audit.responseObject.status.admittedAt)
-        && !has(audit.responseObject.status.admission)
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ link('Management session', audit.responseObject) }} on server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
-        refused{{ has(audit.responseObject.status.message)
-        ? ': ' + audit.responseObject.status.message
-        : has(audit.responseObject.status.reason)
-        ? ': ' + audit.responseObject.status.reason : '' }}
-
-    - name: failed
-      match: >-
-        has(audit.objectRef.subresource)
-        && audit.objectRef.subresource == 'status'
-        && audit.verb in ['update', 'patch']
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Failed'
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ link('Management session', audit.responseObject) }} on server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
-        failed{{ has(audit.responseObject.status.message)
-        ? ': ' + audit.responseObject.status.message
-        : has(audit.responseObject.status.reason)
-        ? ': ' + audit.responseObject.status.reason : '' }}
-
-    - name: cancelled
-      match: >-
-        has(audit.objectRef.subresource)
-        && audit.objectRef.subresource == 'status'
-        && audit.verb in ['update', 'patch']
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Cancelled'
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ link('Management session', audit.responseObject) }} on server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
-        cancelled{{ has(audit.responseObject.status.message)
-        ? ': ' + audit.responseObject.status.message
-        : has(audit.responseObject.status.reason)
-        ? ': ' + audit.responseObject.status.reason : '' }}
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} ended
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }}
+        {{ link('BMC session', audit.responseObject) }} on
+        {{ audit.responseObject.spec.deviceRef.name }}
 
     - name: ended-without-device-uid
       match: >-
@@ -201,15 +192,21 @@ spec:
         && has(audit.responseObject.spec)
         && has(audit.responseObject.status)
         && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
+        && audit.responseObject.status.phase in ['Failed', 'Cancelled']
         && has(audit.objectRef.name)
       summary: >-
-        Management session {{ audit.objectRef.name }} on server
-        {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'ended',
-        'Failed': has(audit.responseObject.status.admittedAt) ||
-        has(audit.responseObject.status.admission) ? 'failed' : 'was refused',
-        'Cancelled': 'was cancelled'}[audit.responseObject.status.phase] }}{{
-        has(audit.responseObject.status.message)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} started
+        {{ has(audit.responseObject.spec.profile) && audit.responseObject.spec.profile
+        in {'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot':
+        'a boot-control'} ? {'Observe': 'an observe-only', 'Power': 'a power-control',
+        'Boot': 'a boot-control'}[audit.responseObject.spec.profile] : 'a' }}
+        {{ link('BMC session', audit.responseObject) }} on
+        {{ audit.responseObject.spec.deviceRef.name }} ·
+        {{ audit.responseObject.status.phase == 'Cancelled' ? 'BMC session cancelled' :
+        has(audit.responseObject.status.admittedAt) ||
+        has(audit.responseObject.status.admission) ? 'BMC session failed'
+        : 'BMC session refused' }}{{ has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}

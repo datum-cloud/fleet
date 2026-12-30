@@ -80,6 +80,11 @@ var (
 		httpsboot.EraseDone:       bootv1.EraseDone,
 		httpsboot.InstallerFailed: bootv1.EraseFailed,
 	})
+	bootEntryOutcomes = newEnum("boot entry outcome", map[string]bootv1.BootEntriesOutcome{
+		httpsboot.BootEntriesClean:      bootv1.BootEntriesClean,
+		httpsboot.BootEntriesIncomplete: bootv1.BootEntriesIncomplete,
+		httpsboot.BootEntriesUnknown:    bootv1.BootEntriesUnknown,
+	})
 	burnInResults = newEnum("burn-in result", map[string]bootv1.BurnInResult{
 		httpsboot.BurnInPassed: bootv1.BurnInResultPassed,
 		httpsboot.BurnInFailed: bootv1.BurnInResultFailed,
@@ -206,7 +211,7 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		if err != nil {
 			return bootv1.BootWindowStatus{}, err
 		}
-		status.Installer = &bootv1.InstallerStatus{State: state, Code: window.Installer.Code, Bootstrap: window.Installer.Bootstrap}
+		status.Installer = &bootv1.InstallerStatus{State: state, Code: window.Installer.Code, Bootstrap: window.Installer.Bootstrap, LastStatusAt: kindTimePointer(window.InstallerLastStatusAt)}
 		if conflict := window.Installer.Conflict; conflict != (httpsboot.DiskConflict{}) {
 			status.Installer.Conflict = &bootv1.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type, Reason: conflict.Reason}
 		}
@@ -250,6 +255,19 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 		status.Erase = &bootv1.EraseStatus{Run: erase.Run, State: state, Code: erase.Code, AuthorizedAt: kindTimePointer(erase.AuthorizedAt), LastStatusAt: kindTimePointer(erase.LastStatusAt)}
 		for _, disk := range erase.Disks {
 			status.Erase.Disks = append(status.Erase.Disks, bootv1.ErasedDisk(disk))
+		}
+	}
+	if entries := window.BootEntries; entries != nil {
+		outcome, err := bootEntryOutcomes.kind(entries.Outcome)
+		if err != nil {
+			return bootv1.BootWindowStatus{}, err
+		}
+		status.BootEntries = &bootv1.BootEntries{Outcome: outcome, DeletedMore: entries.DeletedMore, LeftMore: entries.LeftMore, BootNext: entries.BootNext}
+		for _, entry := range entries.Deleted {
+			status.BootEntries.Deleted = append(status.BootEntries.Deleted, bootv1.BootEntry(entry))
+		}
+		for _, entry := range entries.Left {
+			status.BootEntries.Left = append(status.BootEntries.Left, bootv1.BootEntry(entry))
 		}
 	}
 	return status, nil
@@ -324,6 +342,7 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 			return httpsboot.Window{}, err
 		}
 		window.Installer = httpsboot.InstallerStatus{State: state, Code: installer.Code, Bootstrap: installer.Bootstrap}
+		window.InstallerLastStatusAt = wireTimePointer(installer.LastStatusAt)
 		if conflict := installer.Conflict; conflict != nil {
 			window.Installer.Conflict = httpsboot.DiskConflict{Target: conflict.Target, Device: conflict.Device, Serial: conflict.Serial, UUID: conflict.UUID, Type: conflict.Type, Reason: conflict.Reason}
 		}
@@ -370,6 +389,19 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 		window.Erase = &httpsboot.EraseStatus{Run: erase.Run, State: state, Code: erase.Code, AuthorizedAt: wireTimePointer(erase.AuthorizedAt), LastStatusAt: wireTimePointer(erase.LastStatusAt)}
 		for _, disk := range erase.Disks {
 			window.Erase.Disks = append(window.Erase.Disks, httpsboot.ErasedDisk(disk))
+		}
+	}
+	if entries := status.BootEntries; entries != nil {
+		outcome, err := bootEntryOutcomes.wire(entries.Outcome)
+		if err != nil {
+			return httpsboot.Window{}, err
+		}
+		window.BootEntries = &httpsboot.BootEntries{Outcome: outcome, DeletedMore: entries.DeletedMore, LeftMore: entries.LeftMore, BootNext: entries.BootNext}
+		for _, entry := range entries.Deleted {
+			window.BootEntries.Deleted = append(window.BootEntries.Deleted, httpsboot.BootEntry(entry))
+		}
+		for _, entry := range entries.Left {
+			window.BootEntries.Left = append(window.BootEntries.Left, httpsboot.BootEntry(entry))
 		}
 	}
 	return window, nil

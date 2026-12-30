@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/sshkeys"
 )
 
@@ -29,7 +30,7 @@ func TestInstallAgainstAnAPIServer(t *testing.T) {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	environment := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "base", "crd")}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func TestInstallAgainstAnAPIServer(t *testing.T) {
 	}
 	done := items[0]
 	now := metav1.Now()
-	done.Status = fleetv1.InstallationStatus{Phase: phaseReady, Disk: fleetv1.DiskInstalled, MachineUID: string(current.UID), CompletedAt: &now}
+	done.Status = fleetv1.InstallationStatus{Phase: phaseReady, Outcome: outcomeFor(phaseReady, diskWritten), MachineUID: string(current.UID), CompletedAt: &now}
 	if err := api.Status().Update(ctx, &done); err != nil {
 		t.Fatal(err)
 	}

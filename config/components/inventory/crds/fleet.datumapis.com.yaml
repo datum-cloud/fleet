@@ -662,6 +662,22 @@ spec:
                       endpoint: {type: string, maxLength: 2048}
                       secretVersionSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
                       accepted: {type: boolean}
+                  # The power-only read for a server whose custody names an
+                  # allocation. A read from an earlier endpoint does not count.
+                  power:
+                    type: object
+                    required: [state, observedAt, endpoint, systemUUID]
+                    properties:
+                      state: {type: string, maxLength: 63}
+                      observedAt: {type: string, format: date-time}
+                      endpoint: {type: string, maxLength: 2048}
+                      systemUUID: {type: string, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+                      bootOverride:
+                        type: object
+                        required: [enabled]
+                        properties:
+                          enabled: {type: string, maxLength: 63}
+                          target: {type: string, maxLength: 63}
                   tls:
                     type: object
                     required: [observedAt, endpoint, publicKeySHA256]
@@ -727,6 +743,12 @@ spec:
                               maxItems: 16
                               items: {type: string, minLength: 1, maxLength: 63}
                             resetTypesObserved: {type: boolean}
+                            bootOverride:
+                              type: object
+                              required: [enabled]
+                              properties:
+                                enabled: {type: string, maxLength: 63}
+                                target: {type: string, maxLength: 63}
                             networkInterfaces:
                               type: array
                               maxItems: 32

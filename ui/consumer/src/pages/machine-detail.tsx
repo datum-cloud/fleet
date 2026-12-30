@@ -1,22 +1,25 @@
 import { InstallDialog, type InstallRequest } from '../components/install-dialog';
-import { dayFormat, Details, History } from '../components/machine-facts';
+import { Details } from '../components/machine-facts';
+import { MachineHistory, type PluginCurrentUser } from '../components/machine-history';
 import { MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
 import { OperatingSystemSlot } from '../components/operating-system-card';
 import { PowerDialog, PowerMenu, PowerRequestNote, RestartDialog } from '../components/power-dialog';
 import { Readings } from '../components/readings';
 import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
+import { NetworkCard } from '../components/network-card';
 import { ServerCard } from '../components/server-card';
+import { StorageCard } from '../components/storage-card';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
-import { machineHistory } from '../history';
-import { canInstall, hasRunningJob, installAction, loginOf, osView } from '../installs';
-import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
+import { canInstall, hasRunningJob } from '../installs';
+import { osInstalling } from '../../../shared/machine-status';
+import { When } from '../../../shared/ui';
+import { ApiError, useCatalog, useInstalls, useMachine } from '../lib/api';
 import { machineChip } from '../machine-chip';
-import { hasServer, serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
+import { hasServer, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { DateTime } from '@datum-cloud/datum-ui/date-time';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -31,19 +34,15 @@ import { useParams } from 'react-router';
 
 const WORDS = MACHINE_PAGE_WORDS;
 
-// Where it is, and since when it is the customer's. The Bound condition's time
-// is only its last change, so it counts only while Bound is True.
+// Where it is, and since when it is being released.
 function Subline({ machine }: { machine: MachineDetailModel }) {
-  const bound = machine.conditions.find((c) => c.type === 'Bound');
-  const since = bound?.status === 'True' && !serverGone(machine) ? bound.lastTransitionTime : undefined;
-  const date = machine.deletingSince ?? since;
   return (
     <span className="text-muted-foreground text-sm">
       {machine.placement ?? machine.location}
-      {date && (
+      {machine.deletingSince && (
         <>
-          {` · ${machine.deletingSince ? WORDS.releasingSince : WORDS.dedicatedSince} `}
-          <DateTime date={date} variant="absolute" format={dayFormat(date, 'MMMM')} />
+          {` · ${WORDS.releasingSince} `}
+          <When at={machine.deletingSince} form="absolute" />
         </>
       )}
     </span>
@@ -81,13 +80,13 @@ function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | un
   return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
-export default function MachineDetail() {
+/** The host passes `currentUser`, so the customer's own History rows read "You". */
+export default function MachineDetail({ currentUser }: { currentUser?: PluginCurrentUser }) {
   const { projectId, machineName } = useParams<{ projectId: string; machineName: string }>();
   const base = usePluginBase();
   const { data, isLoading, error, refetch } = useMachine(projectId, machineName);
   const { data: offerings } = useCatalog(projectId);
   const installsRead = useInstalls(projectId, machineName);
-  const { data: images } = useImages(projectId);
   const [releasing, setReleasing] = useState(false);
   // The state the open power dialog asks for, fixed when it opens.
   const [powering, setPowering] = useState<PowerState>();
@@ -101,17 +100,8 @@ export default function MachineDetail() {
   // A 403 is an answer: what was read before it no longer counts.
   const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
   const installs = installsRefused ? undefined : installsRead.data;
-  const view = machine && installs && osView(machine, installs);
-  const installing = view?.state.kind === 'installing';
+  const installing = osInstalling(machine?.os);
   const installRunning = !!machine && !!installs && hasRunningJob(machine, installs);
-
-  // Only an install sets the address. Without one on offer or on its way, none is to come.
-  const addressComing =
-    !!machine &&
-    !!view &&
-    !installsRead.error &&
-    (installAction(machine, view) === 'install' ||
-      (canInstall(machine) && (view.state.kind === 'waiting' || view.state.kind === 'installing')));
 
   // The request stays while the dialog closes. It is dropped when the page
   // would no longer offer it, such as once the machine is being released.
@@ -129,7 +119,7 @@ export default function MachineDetail() {
       testId="fleet-plugin-machine-detail"
       title={machineName ?? 'Machine'}
       crumbs={[{ label: 'Machines', href: base }, { label: machineName ?? '' }]}
-      status={machine && <MachineStatusChip chip={machineChip(machine, view, !installsRead.error)} />}
+      status={machine && <MachineStatusChip chip={machineChip(machine, installs, !installsRead.error)} />}
       description={
         machine && (
           <>
@@ -181,11 +171,16 @@ export default function MachineDetail() {
       {machine && (
         <>
           {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
-          <ServerCard machine={machine} login={view && loginOf(view)?.address} addressComing={addressComing} />
+          <ServerCard machine={machine} />
+          {hasServer(machine) && (
+            <div className="grid items-start gap-4 lg:grid-cols-2">
+              <NetworkCard machine={machine} />
+              <StorageCard machine={machine} />
+            </div>
+          )}
           <OperatingSystemSlot
             machine={machine}
             installs={installs}
-            images={images}
             failed={!!installsRead.error}
             onRetry={() => void installsRead.refetch()}
             onInstall={(next) => {
@@ -196,9 +191,12 @@ export default function MachineDetail() {
           {hasServer(machine) && <Readings />}
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <Details machine={machine} />
-            <History
-              events={machineHistory(machine, installs, images)}
-              installs={installsRead.error ? 'failed' : installs ? 'read' : 'loading'}
+            <MachineHistory
+              projectId={projectId ?? ''}
+              machine={machine}
+              installs={installs}
+              installsRead={!!installs || !!installsRead.error}
+              currentUser={currentUser}
             />
           </div>
         </>

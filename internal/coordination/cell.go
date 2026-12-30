@@ -54,7 +54,13 @@ var ErrNotServing = errors.New("coordination: the site process is stopping or do
 // ErrResultPublished means the handoff already carries the assignment's
 // result, which the site's cache has not shown yet. The worker sends nothing
 // and the result stands.
-var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result (%w)", site.ErrBegun)
+var ErrResultPublished = fmt.Errorf("coordination: the handoff already carries the assignment's result, or its answer (%w)", site.ErrBegun)
+
+// firstDelivery is how long after its admission an assignment's handoff can
+// be created at the cell and still count as its first delivery.
+const firstDelivery = 2 * time.Minute
+
+var errRecordInDoubt = fmt.Errorf("coordination: the handoff was created more than %s after the admission, which was before this site process took the lease (%w)", firstDelivery, site.ErrRecordInDoubt)
 
 // ErrBegunElsewhere means the handoff carries a begun record this process
 // did not write: another site process began the assignment. The worker stops
@@ -153,7 +159,9 @@ type SiteReconciler struct {
 	// answer to its write was lost.
 	Writer string
 
-	once     sync.Once
+	once sync.Once
+	// started is when this process first held the site's lease.
+	started  time.Time
 	base     context.Context
 	stop     context.CancelFunc
 	finished chan event.GenericEvent
@@ -221,6 +229,17 @@ func (r *SiteReconciler) init() {
 			r.Runner.Progressed = func(assignment site.Assignment) { r.wake(AssignmentName(assignment)) }
 		}
 	})
+}
+
+// leads records when this process first held the site's lease, and returns
+// it. The manager starts neither shutdown nor a reconcile before that.
+func (r *SiteReconciler) leads() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.started.IsZero() {
+		r.started = r.now()
+	}
+	return r.started
 }
 
 func (r *SiteReconciler) now() time.Time {
@@ -367,6 +386,7 @@ func (r *SiteReconciler) settled(name string, stop int64) {
 // shutdown runs until the manager stops, then stops every worker and waits
 // for it. No worker starts afterwards.
 func (r *SiteReconciler) shutdown(ctx context.Context) error {
+	r.leads()
 	<-ctx.Done()
 	r.mu.Lock()
 	r.stopped = true
@@ -380,6 +400,7 @@ func (r *SiteReconciler) shutdown(ctx context.Context) error {
 // starts its assignment's worker if it has none.
 func (r *SiteReconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
 	r.init()
+	r.leads()
 	// A worker that had stopped before this reconcile began has stored its
 	// result, if it has one, so this reconcile publishes it.
 	r.mu.Lock()
@@ -561,17 +582,32 @@ func (r *SiteReconciler) reconcileResult(ctx context.Context, handoff *MachineAl
 // what the handoff's report already says. The handoff's creation time is the
 // report's series, so a recreated handoff, numbered from 1 again, orders
 // after the old one. The status write is conditional on the handoff read,
-// so two site processes cannot give two reports one number.
+// so two site processes cannot give two reports one number. Once the site
+// holds the result, the write that carries it carries the run's final step
+// list instead of a report.
 func (r *SiteReconciler) stepReport(handoff *MachineAllocationHandoff, assignment site.Assignment, observation *Observation) {
 	var current *Observation
 	if held := handoff.Status.Observation; held != nil && held.Cell == r.Cell && held.AssignmentDigest == observation.AssignmentDigest {
 		current = held
 		observation.StepSequence = held.StepSequence
 	}
-	if observation.Result != nil || answered(handoff) {
+	if answered(handoff) {
 		return
 	}
 	activity, found := r.Runner.Results.Activity(assignment.Device, assignment.Operation, assignment.Fence)
+	if observation.Result != nil {
+		// The final step list goes with the result, in the same write. A
+		// process that restarted since keeps the list the handoff holds.
+		switch {
+		case found && len(activity.Steps) > 0:
+			final := activity.SiteSteps(assignment)
+			observation.FinalSteps = &final
+		case current != nil && current.FinalSteps != nil:
+			kept := *current.FinalSteps
+			observation.FinalSteps = &kept
+		}
+		return
+	}
 	if !found {
 		return
 	}
@@ -609,6 +645,13 @@ func standingResult(handoff *MachineAllocationHandoff, cell string, assignment s
 	}
 	result := *prior.Result
 	return &result
+}
+
+// concluded reports whether the assignment has ended for every site process:
+// the handoff carries its result, or the coordinator answered it. An answered
+// handoff no longer carries the result.
+func concluded(handoff *MachineAllocationHandoff, cell string, assignment site.Assignment) bool {
+	return answered(handoff) || standingResult(handoff, cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil
 }
 
 // begunRecord is the begun record the handoff's status carries for exactly
@@ -670,11 +713,14 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	if err != nil {
 		return false, err
 	}
-	if standingResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+	if concluded(handoff, r.Cell, assignment) {
 		return false, ErrResultPublished
 	}
 	began := begunRecord(handoff, r.Cell, assignment)
 	if began == nil {
+		if r.recordInDoubt(handoff, assignment) {
+			return false, errRecordInDoubt
+		}
 		return false, nil
 	}
 	r.mu.Lock()
@@ -687,6 +733,18 @@ func (r *SiteReconciler) Began(ctx context.Context, assignment site.Assignment) 
 	}
 	r.seen[handoff.Name] = *began
 	return true, nil
+}
+
+// recordInDoubt reports whether a handoff with no begun record may have lost
+// one. The record goes with the cell's copy of the handoff, and a copy
+// created again looks like a first one, except that it is created long after
+// the admission. An assignment admitted since this process took the site's
+// lease is not in doubt: no earlier process had it.
+//
+// Three clocks meet here: the coordinator's for the admission, the cell API
+// server's for the copy, and this process's for its lease.
+func (r *SiteReconciler) recordInDoubt(handoff *MachineAllocationHandoff, assignment site.Assignment) bool {
+	return assignment.AdmittedAt.Before(r.leads()) && handoff.CreationTimestamp.Sub(assignment.AdmittedAt) > firstDelivery
 }
 
 func sameBegan(a, b Began) bool {
@@ -703,14 +761,13 @@ func (r *SiteReconciler) Begin(ctx context.Context, assignment site.Assignment) 
 	name := AssignmentName(assignment)
 	r.mu.Lock()
 	stopped := r.stopped
-	_, confirmed := r.began[name]
 	r.mu.Unlock()
-	switch {
-	case stopped || r.base.Err() != nil:
+	if stopped || r.base.Err() != nil {
 		return ErrNotServing
-	case confirmed:
-		return nil
 	}
+	// A record this process confirmed before does not decide: the handoff may
+	// have been answered since. So each call reads the handoff from the API
+	// server, and one that cannot be read begins nothing.
 	// Another status write between the read and the record's own write is a
 	// conflict. That write can be the record of another process, so each try
 	// of begin reads the handoff again. Begin uses the same retry as
@@ -726,7 +783,7 @@ func (r *SiteReconciler) begin(ctx context.Context, name string, assignment site
 	if err != nil {
 		return err
 	}
-	if standingResult(handoff, r.Cell, assignment, Digest(handoff.Spec.AssignmentJSON)) != nil {
+	if concluded(handoff, r.Cell, assignment) {
 		return ErrResultPublished
 	}
 	if began := begunRecord(handoff, r.Cell, assignment); began != nil {

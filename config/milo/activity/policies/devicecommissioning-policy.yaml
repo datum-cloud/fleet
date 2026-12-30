@@ -16,7 +16,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -32,7 +32,8 @@ spec:
     kind: DeviceCommissioning
   auditRules:
     # The Device link carries the UID from the device-uid label. The coordinator
-    # fails an operation without one; the last rule describes that result.
+    # fails an operation without one; the without-device-uid rules describe that
+    # result.
     - name: request-by-staff
       match: >-
         audit.verb == 'create'
@@ -43,7 +44,7 @@ spec:
         && has(audit.responseObject.spec.authority.serviceRequest)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} asked to
+        ? 'Datum' : link(actor, actorRef) }} asked to
         {{ link('qualify', audit.responseObject) }} server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
@@ -61,7 +62,7 @@ spec:
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} asked to
+        ? 'Datum' : link(actor, actorRef) }} asked to
         {{ link('qualify', audit.responseObject) }} server {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
@@ -78,7 +79,7 @@ spec:
         && !audit.requestURI.contains('dryRun=')
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} requested a qualification
+        ? 'Datum' : link(actor, actorRef) }} requested a qualification
         run{{ has(audit.objectRef.name)
         ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}
 
@@ -90,11 +91,12 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted qualification run
+        ? 'Datum' : link(actor, actorRef) }} deleted qualification run
         {{ audit.objectRef.name }}
 
-    # The custody coordinator writes status once per phase; only the final phase
-    # is described.
+    # The custody coordinator decides an outcome once, in the write that ends the
+    # operation. Only an outcome of Succeeded, or the Succeeded phase of an
+    # operation that ended before outcomes were recorded, reads as success.
     - name: succeeded
       match: >-
         has(audit.objectRef.subresource)
@@ -102,95 +104,93 @@ spec:
         && audit.verb in ['update', 'patch']
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
+        && has(audit.responseObject.status)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Succeeded'
+        && (has(audit.responseObject.status.outcome)
+        ? has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Succeeded'
+        : has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Succeeded')
         && has(audit.objectRef.name)
       summary: >-
-        {{ link('Qualification', audit.responseObject) }} of server {{
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} qualified {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
-        succeeded
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} ·
+        Passed
 
     # Fleet records when it lets an operation in. One that failed without that
     # record was refused, and nothing ran.
-    - name: refused
+    - name: ended
       match: >-
         has(audit.objectRef.subresource)
         && audit.objectRef.subresource == 'status'
         && audit.verb in ['update', 'patch']
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
+        && has(audit.responseObject.status)
         && has(audit.responseObject.metadata.labels)
         && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Failed'
-        && !has(audit.responseObject.status.admittedAt)
-        && !has(audit.responseObject.status.admission)
+        && (has(audit.responseObject.status.outcome)
+        ? !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Succeeded')
+        : has(audit.responseObject.status.phase) && audit.responseObject.status.phase
+        in ['Failed', 'Cancelled'])
         && has(audit.objectRef.name)
       summary: >-
-        {{ link('Qualification', audit.responseObject) }} of server {{
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} started a
+        {{ link('qualification', audit.responseObject) }} of {{
         link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
         'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
         'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
-        refused{{ has(audit.responseObject.status.message)
+        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} ·
+        {{ has(audit.responseObject.status.outcome) ? {'Failed': 'Qualification failed',
+        'Refused': 'Qualification refused', 'Interrupted': 'Qualification interrupted',
+        'Unknown': 'Qualification result unknown', 'Stopped': 'Qualification stopped',
+        'Cancelled':
+        'Qualification cancelled'}[has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result
+        in ['Failed', 'Refused', 'Interrupted', 'Unknown', 'Stopped', 'Cancelled']
+        ? audit.responseObject.status.outcome.result : 'Unknown']
+        : audit.responseObject.status.phase == 'Cancelled' ? 'Qualification cancelled' :
+        has(audit.responseObject.status.admittedAt) ||
+        has(audit.responseObject.status.admission) ? 'Qualification failed'
+        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome)
+        ? (has(audit.responseObject.status.outcome.cause)
+        && has(audit.responseObject.status.outcome.cause.message)
+        && audit.responseObject.status.outcome.cause.message != ''
+        && !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Cancelled')
+        ? ': ' + audit.responseObject.status.outcome.cause.message : '')
+        : has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}
 
-    - name: failed
+    # The coordinator fails an operation without the device-uid label, so these
+    # name the server without a link.
+    - name: succeeded-without-device-uid
       match: >-
         has(audit.objectRef.subresource)
         && audit.objectRef.subresource == 'status'
         && audit.verb in ['update', 'patch']
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
         && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Failed'
+        && (has(audit.responseObject.status.outcome)
+        ? has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Succeeded'
+        : has(audit.responseObject.status.phase)
+        && audit.responseObject.status.phase == 'Succeeded')
         && has(audit.objectRef.name)
       summary: >-
-        {{ link('Qualification', audit.responseObject) }} of server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }}
-        failed{{ has(audit.responseObject.status.message)
-        ? ': ' + audit.responseObject.status.message
-        : has(audit.responseObject.status.reason)
-        ? ': ' + audit.responseObject.status.reason : '' }}
-
-    - name: cancelled
-      match: >-
-        has(audit.objectRef.subresource)
-        && audit.objectRef.subresource == 'status'
-        && audit.verb in ['update', 'patch']
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.metadata.labels)
-        && 'fleet.datumapis.com/device-uid' in audit.responseObject.metadata.labels
-        && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase == 'Cancelled'
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ link('Qualification', audit.responseObject) }} of server {{
-        link(audit.responseObject.spec.deviceRef.name, {'apiGroup':
-        'fleet.datumapis.com', 'kind': 'Device', 'namespace': audit.objectRef.namespace,
-        'name': audit.responseObject.spec.deviceRef.name, 'uid':
-        audit.responseObject.metadata.labels['fleet.datumapis.com/device-uid']}) }} was
-        cancelled{{ has(audit.responseObject.status.message)
-        ? ': ' + audit.responseObject.status.message
-        : has(audit.responseObject.status.reason)
-        ? ': ' + audit.responseObject.status.reason : '' }}
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} qualified
+        {{ audit.responseObject.spec.deviceRef.name }} · Passed
 
     - name: ended-without-device-uid
       match: >-
@@ -200,16 +200,36 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.responseObject.spec)
         && has(audit.responseObject.status)
-        && has(audit.responseObject.status.phase)
-        && audit.responseObject.status.phase in ['Succeeded', 'Failed', 'Cancelled']
+        && (has(audit.responseObject.status.outcome)
+        ? !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Succeeded')
+        : has(audit.responseObject.status.phase) && audit.responseObject.status.phase
+        in ['Failed', 'Cancelled'])
         && has(audit.objectRef.name)
       summary: >-
-        {{ link('Qualification', audit.responseObject) }} of server
-        {{ audit.responseObject.spec.deviceRef.name }} {{ {'Succeeded': 'succeeded',
-        'Failed': has(audit.responseObject.status.admittedAt) ||
-        has(audit.responseObject.status.admission) ? 'failed' : 'was refused',
-        'Cancelled': 'was cancelled'}[audit.responseObject.status.phase] }}{{
-        has(audit.responseObject.status.message)
+        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
+        ? 'Datum' : link(actor, actorRef) }} started a
+        {{ link('qualification', audit.responseObject) }} of
+        {{ audit.responseObject.spec.deviceRef.name }} ·
+        {{ has(audit.responseObject.status.outcome) ? {'Failed': 'Qualification failed',
+        'Refused': 'Qualification refused', 'Interrupted': 'Qualification interrupted',
+        'Unknown': 'Qualification result unknown', 'Stopped': 'Qualification stopped',
+        'Cancelled':
+        'Qualification cancelled'}[has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result
+        in ['Failed', 'Refused', 'Interrupted', 'Unknown', 'Stopped', 'Cancelled']
+        ? audit.responseObject.status.outcome.result : 'Unknown']
+        : audit.responseObject.status.phase == 'Cancelled' ? 'Qualification cancelled' :
+        has(audit.responseObject.status.admittedAt) ||
+        has(audit.responseObject.status.admission) ? 'Qualification failed'
+        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome)
+        ? (has(audit.responseObject.status.outcome.cause)
+        && has(audit.responseObject.status.outcome.cause.message)
+        && audit.responseObject.status.outcome.cause.message != ''
+        && !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Cancelled')
+        ? ': ' + audit.responseObject.status.outcome.cause.message : '')
+        : has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
         ? ': ' + audit.responseObject.status.reason : '' }}

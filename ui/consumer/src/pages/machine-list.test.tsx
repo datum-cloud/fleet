@@ -1,12 +1,16 @@
 import MachineList from './machine-list';
 import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
-import { FIXTURE_MACHINES } from '../lib/fixtures';
+import { FIXTURE_MACHINES, fixtureMachines } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
-import { FILTER_FNS, matchesSearch, statusOptions } from '../components/machine-table';
-import { toCatalog, toMachine } from '../types';
-import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { fixtureInstallList } from '../lib/install-fixtures';
+import { toInstall } from '../installs';
+import { FILTER_FNS, imageTip, machineRows, matchesSearch, statusOptions } from '../components/machine-table';
+import { toCatalog, toMachineDetail as toMachine } from '../types';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
+import { FLEET_SHARED_CSS } from '../../../shared/ui';
+import { FLEET_CSS } from '../components/fleet-styles';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -21,7 +25,7 @@ vi.mock('../lib/api', async () => {
     useCatalog: vi.fn(),
     useCreateMachine: vi.fn(),
     useReleaseMachine: vi.fn(),
-    useInstalls: vi.fn(),
+    useProjectInstalls: vi.fn(),
   };
 });
 
@@ -61,7 +65,7 @@ beforeEach(() => {
   vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES) } as never);
   vi.mocked(api.useCreateMachine).mockReturnValue({ mutate: createMock, isPending: false } as never);
   createMock.mockReset();
-  vi.mocked(api.useInstalls).mockReturnValue({ data: undefined } as never);
+  vi.mocked(api.useProjectInstalls).mockReturnValue({ data: [], error: null } as never);
 });
 
 describe('MachineList', () => {
@@ -116,11 +120,11 @@ describe('MachineList', () => {
 
     const table = screen.getByTestId('fleet-plugin-machine-table');
     for (const [name, phase] of [
-      ['example', 'Ready'],
+      ['example', 'Assigned'],
       ['build-runner', 'Waiting for capacity'],
       ['old-worker', 'Releasing'],
       ['web-1', 'Preparing'],
-      ['train-03', 'Ready'],
+      ['train-03', 'Assigned'],
     ]) {
       const row = within(table).getByText(name).closest('tr');
       expect(row).not.toBeNull();
@@ -131,7 +135,9 @@ describe('MachineList', () => {
   });
 
   // The shared wording test (ui/provider/src/wording.test.ts) holds staff
-  // pages to the same table; this holds the customer's list to it.
+  // pages to the same table; this holds the customer's list to it. A machine
+  // that holds its server reads as on its own page instead: here, with no OS
+  // reported, Assigned.
   it('shows every shared machine word as the agreed customer word', () => {
     const keys = Object.keys(MACHINE_WORDS) as MachineWordKey[];
     mockResult({ data: keys.map((key) => toMachine(fixtureMachine(key))) });
@@ -139,8 +145,33 @@ describe('MachineList', () => {
     const table = screen.getByTestId('fleet-plugin-machine-table');
     for (const key of keys) {
       const row = within(table).getByText(`m-${key}`).closest('tr') as HTMLElement;
-      expect(within(row).getByTestId('fleet-plugin-machine-status'), key).toHaveTextContent(new RegExp(`^${MACHINE_WORDS[key].customer}$`));
+      const word = key === 'ready' || key === 'allocated' ? PAGE.assigned.Unknown : MACHINE_WORDS[key].customer;
+      expect(within(row).getByTestId('fleet-plugin-machine-status'), key).toHaveTextContent(new RegExp(`^${word}$`));
     }
+  });
+
+  // The page's chip, with the power left to the Power column.
+  it.each([
+    ['os-installed', PAGE.running],
+    ['os-none', PAGE.readyForSystem],
+    ['os-failed', PAGE.assigned.Unknown],
+    ['os-allocation-only', PAGE.assigned.Unknown],
+    ['os-releasing', 'Releasing'],
+    ['rejected', 'Rejected'],
+  ])('shows %s as its page does: %s', (name, word) => {
+    vi.mocked(api.useProjectInstalls).mockReturnValue({ data: fixtureInstallList().map(toInstall), error: null } as never);
+    const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === name);
+    mockResult({ data: [toMachine(raw as never)] });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(new RegExp(`^${word}$`));
+  });
+
+  it('offers no first install while the installs are not known', () => {
+    vi.mocked(api.useProjectInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
+    const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === 'os-none');
+    mockResult({ data: [toMachine(raw as never)] });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-status')).toHaveTextContent(new RegExp(`^${PAGE.assigned.Unknown}$`));
   });
 
   const headers = () => screen.getAllByRole('columnheader').map((h) => h.textContent);
@@ -148,7 +179,7 @@ describe('MachineList', () => {
   it('shows Address only when some machine has one, with the rest behind +N', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     const { unmount } = renderPage();
-    expect(headers()).toEqual(['Name', 'Status', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
+    expect(headers()).toEqual(['Name', 'Status', 'Operating system', 'Hardware profile', 'Location', 'Address', 'Power', 'Created', '']);
     const row = within(screen.getByTestId('fleet-plugin-machine-table')).getByText('web-1').closest('tr') as HTMLElement;
     expect(within(row).getByText('192.0.2.10')).toBeInTheDocument();
     expect(within(row).getByLabelText('and 2001:db8::10')).toHaveTextContent('+1');
@@ -237,7 +268,7 @@ describe('MachineList', () => {
   it('offers Status, Location and Class filters with the words the rows show', () => {
     const machines = FIXTURE_MACHINES.map(toMachine);
     const shown = [...machines.slice(0, 3), { ...machines[3], location: 'us-east-1', machineClass: 'gpu-metal' }];
-    expect(statusOptions(shown).map((o) => o.label)).toEqual(['Waiting for capacity', 'Preparing', 'Ready', 'Releasing']);
+    expect(statusOptions(machineRows(shown, [], true)).map((o) => o.label)).toEqual(['Waiting for capacity', 'Preparing', 'Assigned', 'Releasing']);
     mockResult({ data: shown });
     renderPage();
     const filters = screen.getByTestId('fleet-plugin-machine-filters');
@@ -258,26 +289,89 @@ describe('MachineList', () => {
     expect(within(table).getByText('web-1')).toBeInTheDocument();
   });
 
-  it('filters by the customer word, so both kinds of Ready match Ready', () => {
-    expect(FILTER_FNS.word('ready', 'Ready')).toBe(true);
-    expect(FILTER_FNS.word('allocated', 'Ready')).toBe(true);
-    expect(FILTER_FNS.word('release-unproven', 'Releasing')).toBe(true);
-    expect(FILTER_FNS.word('waiting', 'Ready')).toBe(false);
-    expect(FILTER_FNS.word('waiting', '')).toBe(true);
+  it('keeps the Status choices in one order, whatever the row order', () => {
+    const rows = machineRows(fixtureMachines.list().map(toMachine), fixtureInstallList().map(toInstall), true);
+    const labels = statusOptions(rows).map((o) => o.label);
+    expect(statusOptions([...rows].reverse()).map((o) => o.label)).toEqual(labels);
+    expect(labels).toContain(PAGE.running);
   });
 
-  it('shows requested power in amber only when it differs', () => {
+  it('filters by the status the row shows', () => {
+    expect(FILTER_FNS.status('Running', 'Running')).toBe(true);
+    expect(FILTER_FNS.status('Assigned', 'Running')).toBe(false);
+    expect(FILTER_FNS.status('Assigned', '')).toBe(true);
+  });
+
+  it('shows a setting not reached yet as Powering on, and the rest as readings', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
     const table = screen.getByTestId('fleet-plugin-machine-table');
-    const powers = within(table).getAllByTestId('fleet-plugin-power');
-    expect(powers.filter((p) => p.querySelector('.fleet-warn')).map((p) => p.getAttribute('aria-label'))).toEqual([
-      'Off, requested On',
-    ]);
+    const power = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement).queryByTestId('fleet-power');
+    expect(power('web-1')).toHaveAttribute('data-state', 'pending');
+    expect(power('web-1')).toHaveTextContent(POWER_READING_WORDS.pending.On);
+    expect(power('example')).toHaveAttribute('data-state', 'Off');
+    expect(power('example')).toHaveTextContent(/^Off$/);
+    expect(power('build-runner')).toBeNull();
+  });
+
+  it('shows the OS status, muted when settled, with the last failed install beside it', () => {
+    const os = (operatingSystem: object) => toMachine({ ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, operatingSystem } as never });
+    const image = { name: 'debian-12', displayName: 'Debian 12', buildDate: '2026-12-15' };
+    mockResult({
+      data: [
+        { ...os({ state: 'Installed', current: { installationRef: { name: 'a' }, image } }), name: 'settled' },
+        { ...os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), name: 'working' },
+        { ...os({ state: 'Unknown', lastFailure: { installationRef: { name: 'c' }, image, outcome: 'Failed' } }), name: 'failed' },
+      ],
+    });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const row = (name: string) => within(table).getByText(name).closest('tr') as HTMLElement;
+    expect(within(row('settled')).getByTestId('fleet-os-status')).toHaveAttribute('data-tone', 'settled');
+    expect(within(row('settled')).getByTestId('fleet-os-status')).toHaveTextContent(/^Debian 12$/);
+    expect(within(row('working')).getByTestId('fleet-os-status')).toHaveTextContent('Debian 12 · Installing');
+    expect(within(row('failed')).getByTestId('fleet-os-status')).toHaveAttribute('data-tone', 'attention');
+    expect(within(row('failed')).getByTestId('fleet-last-install')).toHaveClass('fleet-bad');
+    expect(within(row('settled')).queryByTestId('fleet-last-install')).toBeNull();
+    expect(matchesSearch(machineRows([os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } })], [], true)[0], 'installing')).toBe(true);
+  });
+
+  it('cuts a long settled image name short at the column width, and keeps the badge of one at work whole', () => {
+    const os = (operatingSystem: object) => toMachine({ ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, operatingSystem } as never });
+    const image = { name: 'image-with-a-name-far-longer-than-the-column' };
+    mockResult({
+      data: [
+        { ...os({ state: 'Installed', current: { installationRef: { name: 'a' }, image } }), name: 'settled' },
+        { ...os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), name: 'working' },
+      ],
+    });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const cell = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement).getByTestId('fleet-plugin-os-cell');
+    // The ellipsis needs it on the element holding the text, inside the tooltip trigger.
+    const settled = within(cell('settled')).getByTestId('fleet-os-status');
+    expect(settled).toHaveClass('truncate', 'block');
+    expect(settled).toHaveTextContent(image.name);
+    expect(settled.parentElement).toHaveAttribute('tabindex', '0');
+    // The tooltip's own wrapper sits between, so the cut covers every box below it.
+    expect(settled.closest('.fleet-os-cut')).not.toBeNull();
+    // The host ships no max-w-44 utility, so the cap is the plugin's own.
+    expect(cell('settled')).toHaveClass('fleet-os-cell');
+    expect(FLEET_CSS).toContain('.fleet-os-cell { min-width: 0; max-width: 11rem; }');
+    expect(FLEET_SHARED_CSS).toContain('.fleet-os-cut :not([role="tooltip"], [role="tooltip"] *) { min-width: 0; max-width: 100%; }');
+    expect(within(cell('working')).getByTestId('fleet-os-status')).not.toHaveClass('truncate');
+  });
+
+  it.each([
+    [{ label: 'raw-name', name: 'raw-name' }, { title: 'raw-name' }],
+    [{ label: 'Debian 12', name: 'debian-12', build: 'Debian 12 (15 Dec build)' }, { title: 'Debian 12 (15 Dec build)', name: 'debian-12' }],
+    [{ label: 'Debian 12', name: 'debian-12' }, { title: 'Debian 12', name: 'debian-12' }],
+  ])('names an installed image in its tooltip without repeating itself: %o', (image, tip) => {
+    expect(imageTip(image)).toEqual(tip);
   });
 
   it('searches the status labels shown, not the phases behind them', () => {
-    const machines = FIXTURE_MACHINES.map(toMachine);
+    const machines = machineRows(FIXTURE_MACHINES.map(toMachine), [], true);
     const found = (q: string) => machines.filter((m) => matchesSearch(m, q)).map((m) => m.name);
     expect(found('waiting')).toEqual(['build-runner']);
     expect(found('Preparing')).toEqual(['web-1']);
@@ -419,6 +513,20 @@ describe('MachineList', () => {
     expect(api.useReleaseMachine).toHaveBeenCalledWith('demo-project');
     await waitFor(() => expect(releaseMock).toHaveBeenCalledWith('example'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each([
+    ['read', { data: fixtureInstallList().map(toInstall), error: null }, true],
+    ['refused', { data: fixtureInstallList().map(toInstall), error: new ApiError(403, 'x') }, false],
+  ])('warns on Release that an install is running when the installs are %s: %s', async (_, read, warns) => {
+    vi.mocked(api.useProjectInstalls).mockReturnValue(read as never);
+    const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === 'os-starting');
+    mockResult({ data: [toMachine(raw as never)] });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Release os-starting' }));
+    const dialog = await screen.findByRole('dialog');
+    if (warns) expect(dialog).toHaveTextContent(INSTALL_WORDS.releaseNote);
+    else expect(dialog).not.toHaveTextContent(INSTALL_WORDS.releaseNote);
   });
 
   it('offers no release for a machine that is already releasing', () => {

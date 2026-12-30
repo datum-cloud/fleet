@@ -523,7 +523,7 @@ func TestAReleaseWipeReportsHowLongItWaitsForItsBMC(t *testing.T) {
 	var mu sync.Mutex
 	var waits []time.Duration
 	r.runner.Progressed = func(assignment site.Assignment) {
-		if activity, ok := r.runner.Results.Activity(assignment.Device, assignment.Operation, assignment.Fence); ok && activity.Step == ops.WipeStepPoweringOff && activity.StepDeadline != nil {
+		if activity, ok := r.runner.Results.Activity(assignment.Device, assignment.Operation, assignment.Fence); ok && activity.Step == ops.StepPoweringOff && activity.StepDeadline != nil {
 			mu.Lock()
 			defer mu.Unlock()
 			waits = append(waits, activity.StepDeadline.Sub(activity.StepStartedAt).Round(time.Minute))

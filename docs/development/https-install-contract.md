@@ -330,6 +330,11 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   treats it as unknown, and leaves the server's power and boot order alone.
   `false` is proof only in a status that is also `closed`: both are written to
   one object, and a closed window hands out nothing.
+- **`bootEntries` is answered only to a worker that asks.** A read names each
+  field on a `Fleet-Window-Fields` line of its own: `config-taken` first, then
+  `boot-entries`. An endpoint from before the second field looks at the first
+  line only, so it still answers `configTaken`. The answer to an open never
+  carries `bootEntries`.
 - **The report outcome `rejected-source` is removed.** The endpoint no
   longer tells a caller that a window exists and they are the wrong source.
 - **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
@@ -578,8 +583,8 @@ allocation's HTTPS install writes to the installed OS's seed.
   handoff. **Put no secret in it**, such as a password, a token or a private key.
 - **What sets it.** Only the manager, from an Installation's
   [SSH public keys](machine-images.md#ssh-public-keys). It writes a cloud-config
-  with `ssh_authorized_keys` and nothing else. The customer portal does not offer
-  keys yet.
+  with `ssh_authorized_keys` and nothing else. The cloud portal asks for
+  keys when it installs.
 
 The coordinator and the site each derive the same three values from the
 admitted operation, with `sealed.PublicUserData`, so no Secret and no
@@ -897,6 +902,32 @@ of the installer, and the first post fixes it for the window:
 | `erased` | Every byte of every disk was erased, and each disk's check read back all it reads. Final | 204 only when authorized |
 | `failed` | With a `code` of `[a-z-]{1,32}`. Final | 204 |
 
+An `erased` post also says what the installer did with the
+[boot entries Fleet's installs left](../operations/https-install.md#the-boot-entries-a-release-wipe-deletes):
+
+```json
+"bootEntries": {
+  "outcome": "Clean",
+  "deleted": [{"number": "0004", "label": "Fleet Debian 12"}],
+  "bootNext": "Cleared"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `outcome` | `Clean`, `Incomplete` or `Unknown`. `Clean` leaves nothing, `Incomplete` names what is left, and `Unknown` names no entry |
+| `deleted`, `left` | At most 16 entries each, no number twice. `number` is four uppercase hex digits, and `label` is `[A-Za-z0-9 ._-]{1,64}` |
+| `deletedMore`, `leftMore` | How many entries a full list leaves out |
+| `bootNext` | `Cleared` or `Left`, only when a one-time boot setting named a deleted entry |
+
+The installer deletes the entries after it checked the planned disks a last
+time and the endpoint accepted one more `erasing` post. It works on them for at
+most a minute and then posts `erased`, whatever became of them. An endpoint
+from before the field answers the post with 400 and records nothing, so the
+installer posts the same erase again without it. A repeated `erased` post is
+answered 204 with or without `bootEntries`, and 409 only when both posts carry
+them and they differ. The first post's are kept.
+
 Anything else changes nothing and is answered 409: a post from another run,
 other disks, sizes, methods, checks or samples than before, less progress than before, and a
 post after a final one. Once the window closed, every post is answered 404. The installer
@@ -921,6 +952,13 @@ installer is `ready`.
 An erase window holds its Device and its MAC for as long as it is open. Once
 its installer has posted it no longer counts toward the endpoint's limit of open windows,
 so wipes that take days do not keep other servers from installing.
+
+The `BootWindow` CRD keeps the boot entries in `status.bootEntries`, beside
+the erase and not in it. A final `status.erase` never changes, and an endpoint
+replica from before the field drops it when it writes the window. Inside
+`status.erase`, that would keep the replica from closing the window. A write may
+drop the field and may not change it. A CRD from before the field drops it, and
+the erase is stored without it.
 
 The `BootWindow` CRD keeps the erase in `status.erase`, and `spec.purpose` is
 `Erase`. Roll the CRD out before the endpoint, and the endpoint before the

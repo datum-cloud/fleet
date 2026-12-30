@@ -198,6 +198,26 @@ func image(name, availability string, login bool) *fleetv1.MachineImage {
 	return i
 }
 
+// What an ended Installation did to the disk, as status.outcome.diskEffect says.
+const (
+	diskUnchanged      = "Unchanged"
+	diskMayHaveChanged = "MayHaveChanged"
+	diskWritten        = "Written"
+)
+
+// outcomeFor is an ended Installation's outcome with the disk effect given,
+// or nil for none.
+func outcomeFor(phase, disk string) *fleetv1.InstallationOutcome {
+	if disk == "" {
+		return nil
+	}
+	result := fleetv1.InstallResultFailed
+	if phase == phaseReady {
+		result = fleetv1.InstallResultInstalled
+	}
+	return &fleetv1.InstallationOutcome{Result: result, DiskEffect: disk, Retry: fleetv1.InstallationRetry{Safety: "Safe"}, Next: fleetv1.InstallNextNone}
+}
+
 func installation(name, machineName, predecessor, imageName, phase, disk string, created time.Time) *fleetv1.Installation {
 	i := &fleetv1.Installation{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: name, CreationTimestamp: metav1.NewTime(created)}}
 	i.Spec.MachineRef.Name = machineName
@@ -206,7 +226,7 @@ func installation(name, machineName, predecessor, imageName, phase, disk string,
 	if predecessor != noPredecessor {
 		i.Spec.ExpectedPredecessor = fleetv1.InstallationPredecessor{Type: "Installation", Name: predecessor}
 	}
-	i.Status.Phase, i.Status.Disk = phase, disk
+	i.Status.Phase, i.Status.Outcome = phase, outcomeFor(phase, disk)
 	if phase != "" {
 		i.Status.MachineUID = machineUID
 	}
@@ -314,7 +334,7 @@ func TestInstallOverAWorkload(t *testing.T) {
 // plan speak of the workload in the past.
 func TestInstallOverAWorkloadAfterAFailure(t *testing.T) {
 	w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true),
-		failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic."))
+		failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, diskMayHaveChanged, t0), "StepFailed", "Synthetic."))
 	code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
 	if code != exitError || !strings.Contains(stderr, "already ran a workload that Fleet did not install, and an install erases what is left of it") || w.creates != 0 {
 		t.Fatalf("install = %d %q, creates %d", code, stderr, w.creates)
@@ -355,7 +375,7 @@ func TestInstallWhileCustodyIsLost(t *testing.T) {
 
 	// With an Installation on record, the server runs what Fleet installed.
 	w = newAPIWorld(t, unbound(machine("worker-01", "worker-01-a"), staging.ReasonCustodyLost), image("debian-12", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0))
 	code, _, stderr = execute("reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes")
 	if code != 0 || strings.Contains(stderr, "workload") || w.creates != 1 {
 		t.Fatalf("reinstall = %d %q", code, stderr)
@@ -419,7 +439,7 @@ func TestInstallAfterTheServiceRefusedForAWorkload(t *testing.T) {
 	} {
 		t.Run(state, func(t *testing.T) {
 			w := newAPIWorld(t, m, image("debian-12", imageAvailable, true),
-				failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), staging.ReasonWorkloadNotAcknowledged, "Synthetic."))
+				failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), staging.ReasonWorkloadNotAcknowledged, "Synthetic."))
 			code, _, stderr := execute(append(slices.Clone(bare), "--yes")...)
 			if code != exitError || w.creates != 0 || !strings.Contains(stderr, "already runs a workload that Fleet did not install") {
 				t.Fatalf("rerun = %d %q, creates %d", code, stderr, w.creates)
@@ -437,7 +457,7 @@ func TestInstallAfterTheServiceRefusedForAWorkload(t *testing.T) {
 			if made == nil || made.Name != derivedName(m, overWorkload, "debian-12") || !replacesWorkload(made) {
 				t.Fatalf("installations = %+v", w.installations())
 			}
-			made.Status = installation("", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+			made.Status = installation("", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0).Status
 			if err := w.client.Update(context.Background(), made); err != nil {
 				t.Fatal(err)
 			}
@@ -488,7 +508,7 @@ func TestReplaceWorkloadFindsAnEarlierVersionsRequest(t *testing.T) {
 	}
 
 	// Another request under that name is not this one.
-	other := installation(derived, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0)
+	other := installation(derived, "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0)
 	other.Spec.BootstrapConfigRef, other.Spec.SSHAuthorizedKeys = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}, []string{"ssh-ed25519 AAAA"}
 	w := newAPIWorld(t, adopted(machine("worker-01", ""), staging.ReasonAdopted), image("debian-12", imageAvailable, true), other)
 	if code, _, stderr := execute(args...); code != 0 || w.creates != 1 {
@@ -502,9 +522,9 @@ func TestReplaceWorkloadFindsAnEarlierVersionsRequest(t *testing.T) {
 func TestRetryOnceTheMachineShowsNoWorkload(t *testing.T) {
 	m := machine("worker-01", "")
 	over, bare := derivedName(m, overWorkload, "debian-12"), derivedName(m, noPredecessor, "debian-12")
-	first := failed(installation(over, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic.")
+	first := failed(installation(over, "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Synthetic.")
 	first.Spec.ExpectedPredecessor.Type = fleetv1.PredecessorExistingWorkload
-	taken := failed(installation(bare, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic.")
+	taken := failed(installation(bare, "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Synthetic.")
 	for want, objects := range map[string][]client.Object{bare: {first}, bare + "-2": {first, taken}} {
 		w := newAPIWorld(t, append(objects, m, image("debian-12", imageAvailable, true))...)
 		for _, args := range [][]string{
@@ -545,7 +565,7 @@ func TestTheMachineIsReadAgainAfterThePrompt(t *testing.T) {
 	install := []string{"install", "worker-01", "--image", "debian-13", "--no-ssh-key"}
 	reinstall := []string{"reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key"}
 	first := func() *fleetv1.Installation {
-		return installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+		return installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	}
 	second := func(phase, disk string) *fleetv1.Installation {
 		return installation("worker-01-b", "worker-01", "worker-01-a", "debian-12", phase, disk, t0.Add(time.Hour))
@@ -576,8 +596,8 @@ func TestTheMachineIsReadAgainAfterThePrompt(t *testing.T) {
 		"reinstall, unchanged":                    {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-a"), nil, ""},
 		"reinstall, recreated":                    {reinstall, machine("worker-01", "worker-01-a"), recreated(machine("worker-01", "worker-01-a")), nil, "another Machine of the same name"},
 		"reinstall, deleting":                     {reinstall, machine("worker-01", "worker-01-a"), deleting(machine("worker-01", "worker-01-a")), nil, "is being deleted"},
-		"reinstall, installed since":              {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-b"), second(phaseReady, fleetv1.DiskInstalled), "current installation changed"},
-		"reinstall, one that may have written it": {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-a"), second(phaseFailed, fleetv1.DiskMayHaveChanged), "current installation changed"},
+		"reinstall, installed since":              {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-b"), second(phaseReady, diskWritten), "current installation changed"},
+		"reinstall, one that may have written it": {reinstall, machine("worker-01", "worker-01-a"), machine("worker-01", "worker-01-a"), second(phaseFailed, diskMayHaveChanged), "current installation changed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			objects := []client.Object{test.before, image("debian-13", imageAvailable, true)}
@@ -648,8 +668,8 @@ func TestReplaceWorkloadInPrintedCommands(t *testing.T) {
 	proceeds(w, strings.Replace(stderr, "Or run again, which finds it: ", "", 1))
 
 	for disk, want := range map[string]string{
-		fleetv1.DiskUnchanged:      "already runs a workload that Fleet did not install",
-		fleetv1.DiskMayHaveChanged: "already ran a workload that Fleet did not install",
+		diskUnchanged:      "already runs a workload that Fleet did not install",
+		diskMayHaveChanged: "already ran a workload that Fleet did not install",
 	} {
 		w = newWorld(failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-12", phaseFailed, disk, t0), "StepFailed", "Synthetic."))
 		code, stdout, _ := execute("installations", "describe", "worker-01-x")
@@ -675,7 +695,7 @@ func TestReplaceWorkloadInPrintedCommands(t *testing.T) {
 // The Machine keeps the reason Adopted after an install, which then points to
 // reinstall and speaks of no workload.
 func TestAdoptedMachineOnceInstalled(t *testing.T) {
-	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	for _, current := range []string{"worker-01-a", ""} {
 		w := newAPIWorld(t, adopted(machine("worker-01", current), staging.ReasonAdopted), image("debian-13", imageAvailable, true), first)
 		code, _, stderr := execute("install", "worker-01", "--image", "debian-13", "--no-ssh-key", "--replace-workload", "--yes")
@@ -757,9 +777,9 @@ func TestInstallRefusesBeforeWriting(t *testing.T) {
 	}{
 		{"machine missing", []client.Object{image("debian-12", imageAvailable, true)},
 			[]string{"install", "worker-01"}, `Machine "worker-01" does not exist`},
-		{"already installed", []client.Object{machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)},
+		{"already installed", []client.Object{machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)},
 			[]string{"install", "worker-01"}, "datumctl metal reinstall worker-01 --image debian-12 --no-ssh-key --replaces worker-01-a"},
-		{"ready but not yet current", []client.Object{machine("worker-01", ""), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)},
+		{"ready but not yet current", []client.Object{machine("worker-01", ""), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)},
 			[]string{"install", "worker-01"}, "already has an OS installed by worker-01-a"},
 		{"unfinished", []client.Object{machine("worker-01", ""), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-11", "Installing", "", t0)},
 			[]string{"install", "worker-01"}, "installations wait worker-01-a"},
@@ -775,9 +795,9 @@ func TestInstallRefusesBeforeWriting(t *testing.T) {
 			[]string{"install", "worker-01", "--image", "talos-1-9", "--ssh-key", "KEY"}, "takes no SSH keys"},
 		{"no current to replace", []client.Object{machine("worker-01", ""), image("debian-12", imageAvailable, true)},
 			[]string{"reinstall", "worker-01", "--replaces", "worker-01-a"}, "datumctl metal install worker-01 --image debian-12 --no-ssh-key"},
-		{"replaces another", []client.Object{machine("worker-01", "worker-01-b"), image("debian-12", imageAvailable, true), installation("worker-01-b", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)},
+		{"replaces another", []client.Object{machine("worker-01", "worker-01-b"), image("debian-12", imageAvailable, true), installation("worker-01-b", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)},
 			[]string{"reinstall", "worker-01", "--replaces", "worker-01-a"}, "runs worker-01-b, not worker-01-a"},
-		{"reinstall while unfinished", []client.Object{machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0), installation("worker-01-b", "worker-01", "worker-01-a", "debian-11", "Pending", "", t0.Add(time.Hour))},
+		{"reinstall while unfinished", []client.Object{machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0), installation("worker-01-b", "worker-01", "worker-01-a", "debian-11", "Pending", "", t0.Add(time.Hour))},
 			[]string{"reinstall", "worker-01", "--replaces", "worker-01-a"}, "installations wait worker-01-b"},
 	}
 	for _, tc := range cases {
@@ -806,7 +826,7 @@ func TestInstallRefusesBeforeWriting(t *testing.T) {
 // An Installation recorded for an earlier Machine of the same name does not
 // count, so the new Machine can be installed.
 func TestInstallIgnoresAnEarlierMachine(t *testing.T) {
-	earlier := installation("worker-01-old", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	earlier := installation("worker-01-old", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	earlier.Status.MachineUID = "00000000-0000-4000-8000-0000000000aa"
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), earlier)
 	if code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes"); code != 0 {
@@ -835,7 +855,7 @@ func TestInstallTwiceFindsTheRequest(t *testing.T) {
 	// After it succeeded, the rerun exits 0 rather than pointing to
 	// reinstall.
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
-	done := installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	done := installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	var stored fleetv1.Installation
 	if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: name}, &stored); err != nil {
 		t.Fatal(err)
@@ -860,7 +880,7 @@ func TestInstallTwiceFindsTheRequest(t *testing.T) {
 }
 
 func TestInstallNameConflict(t *testing.T) {
-	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), installation("taken", "worker-02", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
+	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), installation("taken", "worker-02", noPredecessor, "debian-12", phaseReady, diskWritten, t0))
 	code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes", "--name", "taken")
 	if code != exitError || !strings.Contains(stderr, "already exists with another request") || w.creates != 0 {
 		t.Fatalf("install = %d %q", code, stderr)
@@ -1021,7 +1041,7 @@ func TestInstallJSONOutput(t *testing.T) {
 }
 
 func TestReinstall(t *testing.T) {
-	current := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	current := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), image("debian-13", imageAvailable, true), current)
 	code, stdout, stderr := executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key")
 	if code != 0 {
@@ -1049,8 +1069,8 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 	name := derivedName(m, "worker-01-a", "debian-13")
 	m.Status.CurrentInstallationRef = &fleetv1.LocalReference{Name: name}
 	w := newAPIWorld(t, m, image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)))
 	code, stdout, stderr := executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key")
 	if code != 0 || !strings.Contains(stderr, "Nothing was reinstalled") || !strings.Contains(stderr, "--replaces "+name) || strings.Contains(stderr, "Type the Machine name") || w.creates != 0 {
 		t.Fatalf("reinstall = %d %q %q", code, stdout, stderr)
@@ -1060,7 +1080,7 @@ func TestReinstallRerunAfterItFinished(t *testing.T) {
 	// plans a real reinstall.
 	first := derivedName(m, noPredecessor, "debian-12")
 	m = machine("worker-01", first)
-	w = newAPIWorld(t, m, image("debian-12", imageAvailable, true), installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
+	w = newAPIWorld(t, m, image("debian-12", imageAvailable, true), installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0))
 	code, _, stderr = executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key")
 	if code != 0 || strings.Contains(stderr, "Nothing was reinstalled") || w.creates != 1 {
 		t.Fatalf("reinstall after install = %d %q", code, stderr)
@@ -1089,8 +1109,8 @@ func TestReinstallWithOtherSSHKeys(t *testing.T) {
 	} {
 		t.Run(rotation, func(t *testing.T) {
 			ran := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
-			first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
-			second := installation(ran, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+			first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
+			second := installation(ran, "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour))
 			if second.Spec.SSHAuthorizedKeys = test.had; test.had != nil {
 				second.Spec.BootstrapConfigRef = &fleetv1.LocalReference{Name: fleetv1.SSHKeysBootstrapName}
 			}
@@ -1136,7 +1156,7 @@ func TestReinstallWithOtherSSHKeys(t *testing.T) {
 				t.Fatalf("rerun = %d %q %q, creates %d", code, stdout, stderr, w.creates)
 			}
 			// And once it finished.
-			made.Status = installation("", "worker-01", ran, "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(2*time.Hour)).Status
+			made.Status = installation("", "worker-01", ran, "debian-13", phaseReady, diskWritten, t0.Add(2*time.Hour)).Status
 			if err := w.client.Update(context.Background(), made); err != nil {
 				t.Fatal(err)
 			}
@@ -1159,9 +1179,9 @@ func TestReinstallWithOtherSSHKeys(t *testing.T) {
 // it names, and says which flag to add. With that flag it proceeds. When the
 // Machine already runs this request's result, it does not offer the flag.
 func TestReinstallYesWithoutReplaces(t *testing.T) {
-	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
-	second := installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+	second := installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour))
 	for _, tc := range []struct {
 		name, current, image string
 		installations        []client.Object
@@ -1202,8 +1222,8 @@ func TestReinstallYesWithoutReplaces(t *testing.T) {
 func TestReinstallYesRerunNamesItsResult(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), "worker-01-a", "debian-13")
 	w := newAPIWorld(t, machine("worker-01", name), image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)))
 	stub(t, &isTerminal, func(any) bool { return false })
 	code, stdout, stderr := execute("reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--yes")
 	if code != exitUsage || stdout != "" || !strings.Contains(stderr, "runs "+name+", which is already the result of this request. Nothing was sent.") ||
@@ -1215,7 +1235,7 @@ func TestReinstallYesRerunNamesItsResult(t *testing.T) {
 // A fixed --name is enough with --yes: it replaces the current installation,
 // and a rerun after that finished creates nothing, whatever image it names.
 func TestReinstallYesWithName(t *testing.T) {
-	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	first := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	args := []string{"reinstall", "worker-01", "--no-ssh-key", "--yes", "--name", "worker-01-os-2", "--image"}
 	w := newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true), first)
 	stub(t, &isTerminal, func(any) bool { return false })
@@ -1224,7 +1244,7 @@ func TestReinstallYesWithName(t *testing.T) {
 	}
 
 	w = newAPIWorld(t, machine("worker-01", "worker-01-os-2"), image("debian-13", imageAvailable, true), image("debian-14", imageAvailable, true), first,
-		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)))
 	stub(t, &isTerminal, func(any) bool { return false })
 	if code, _, stderr := execute(append(args, "debian-13")...); code != 0 || w.creates != 0 {
 		t.Fatalf("rerun = %d %q, creates %d", code, stderr, w.creates)
@@ -1239,12 +1259,12 @@ func TestReinstallYesWithName(t *testing.T) {
 // installation; the CLI does not retry.
 func TestReinstallPredecessorConflict(t *testing.T) {
 	m := machine("worker-01", "worker-01-b")
-	loser := failed(installation("worker-01-c", "worker-01", "worker-01-a", "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0.Add(time.Hour)),
+	loser := failed(installation("worker-01-c", "worker-01", "worker-01-a", "debian-12", phaseFailed, diskUnchanged, t0.Add(time.Hour)),
 		"PredecessorMismatch", "Another installation finished on this Machine after this one was asked for, or at about the same time, so this one did not run.")
 	loser.Status.CompletedAt = nil
 	w := newAPIWorld(t, m, image("debian-12", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)),
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)),
 		loser)
 	code, stdout, stderr := execute("installations", "wait", "worker-01-c")
 	if code != exitError || !strings.Contains(stderr, "PredecessorMismatch") || !strings.Contains(stderr, "The disk was not written.") ||
@@ -1267,24 +1287,24 @@ func TestReinstallPredecessorConflict(t *testing.T) {
 func TestWaitExitCodes(t *testing.T) {
 	pending := func(name string) *fleetv1.Installation {
 		i := installation(name, "worker-01", noPredecessor, "debian-12", "Pending", "", t0)
-		i.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "AwaitingAdmission", Message: "The installation is waiting for the server."}}
+		i.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Delayed", Message: "Datum couldn't start the install yet. It keeps trying."}}
 		return i
 	}
 	t.Run("ready", func(t *testing.T) {
 		w := newAPIWorld(t, machine("worker-01", ""), pending("i"))
 		w.onGet["i"] = func(read int, i *fleetv1.Installation) {
 			if read >= 3 {
-				done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+				done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 				i.Status = done.Status
 			}
 		}
 		code, stdout, stderr := execute("installations", "wait", "i")
-		if code != 0 || !strings.Contains(stderr, "Pending: The installation is waiting for the server.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") || strings.Contains(stdout, "ssh-keygen") {
+		if code != 0 || !strings.Contains(stderr, "Waiting: Datum couldn't start the install yet.") || !strings.Contains(stdout, "Ready: installed debian-12-amd64, "+testDigest) || !strings.Contains(stdout, "No login") || strings.Contains(stdout, "ssh-keygen") {
 			t.Fatalf("wait = %d %q %q", code, stdout, stderr)
 		}
 	})
 	t.Run("ready with login", func(t *testing.T) {
-		done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+		done := installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 		done.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.10"}
 		newAPIWorld(t, machine("worker-01", "i"), done)
 		code, stdout, stderr := execute("installations", "wait", "i")
@@ -1297,7 +1317,7 @@ func TestWaitExitCodes(t *testing.T) {
 		}
 	})
 	t.Run("failed", func(t *testing.T) {
-		newAPIWorld(t, machine("worker-01", ""), failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Fleet could not finish the installation."))
+		newAPIWorld(t, machine("worker-01", ""), failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Fleet could not finish the installation."))
 		if code, _, stderr := execute("installations", "wait", "i"); code != exitError || !strings.Contains(stderr, "StepFailed") {
 			t.Fatalf("wait = %d %q", code, stderr)
 		}
@@ -1340,7 +1360,7 @@ func TestWaitExitCodes(t *testing.T) {
 		name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
 		w.onGet[name] = func(read int, i *fleetv1.Installation) {
 			if read >= 2 {
-				i.Status = failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "DeadlineExceeded", "The installation did not finish in the time allowed.").Status
+				i.Status = failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, diskMayHaveChanged, t0), "DeadlineExceeded", "The installation did not finish in the time allowed.").Status
 			}
 		}
 		code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes", "--wait", "-o", "json")
@@ -1359,12 +1379,12 @@ func TestFailureGuidance(t *testing.T) {
 		current            string
 		want, notWant      []string
 	}{
-		{"unchanged", fleetv1.DiskUnchanged, "StepFailed", "", []string{"The disk was not written.", "To try again", "install worker-01 --image debian-12 --no-ssh-key --name " + name + "-2"}, []string{"Reinstall before"}},
-		{"may have changed", fleetv1.DiskMayHaveChanged, "StepFailed", "", []string{"The disk may have been written", "Reinstall before using the Machine.", "has no current installation", "--name " + name + "-2"}, []string{"The disk was not written."}},
+		{"unchanged", diskUnchanged, "StepFailed", "", []string{"The disk was not written.", "To try again", "install worker-01 --image debian-12 --no-ssh-key --name " + name + "-2"}, []string{"Reinstall before"}},
+		{"may have changed", diskMayHaveChanged, "StepFailed", "", []string{"The disk may have been written", "Reinstall before using the Machine.", "has no current installation", "--name " + name + "-2"}, []string{"The disk was not written."}},
 		{"not reported", "", "StepFailed", "", []string{"The disk may have been written"}, nil},
-		{"no retry", fleetv1.DiskUnchanged, "ImageWithdrawn", "", []string{"The disk was not written."}, []string{"datumctl metal install"}},
-		{"no machine", fleetv1.DiskUnchanged, "MachineNotFound", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
-		{"machine being deleted", fleetv1.DiskUnchanged, "MachineDeleting", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
+		{"no retry", diskUnchanged, "ImageWithdrawn", "", []string{"The disk was not written."}, []string{"datumctl metal install"}},
+		{"no machine", diskUnchanged, "MachineNotFound", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
+		{"machine being deleted", diskUnchanged, "MachineDeleting", "", []string{"Synthetic sentence."}, []string{"datumctl metal install"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1392,8 +1412,8 @@ func TestFailureGuidance(t *testing.T) {
 // that finished after the current install still does.
 func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
-	earlier := failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic sentence.")
-	later := installation(name+"-2", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour))
+	earlier := failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, diskMayHaveChanged, t0), "StepFailed", "Synthetic sentence.")
+	later := installation(name+"-2", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0.Add(time.Hour))
 	t.Run("replaced since", func(t *testing.T) {
 		newAPIWorld(t, machine("worker-01", later.Name), earlier.DeepCopyObject().(*fleetv1.Installation), later.DeepCopyObject().(*fleetv1.Installation), image("debian-12", imageAvailable, true))
 		code, stdout, _ := execute("installations", "describe", name)
@@ -1406,7 +1426,7 @@ func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 		}
 	})
 	t.Run("failed after the current install", func(t *testing.T) {
-		after := failed(installation(name+"-3", "worker-01", later.Name, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic sentence.")
+		after := failed(installation(name+"-3", "worker-01", later.Name, "debian-12", phaseFailed, diskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic sentence.")
 		newAPIWorld(t, machine("worker-01", later.Name), earlier.DeepCopyObject().(*fleetv1.Installation), later.DeepCopyObject().(*fleetv1.Installation), after)
 		code, stdout, _ := execute("installations", "describe", after.Name)
 		if code != 0 || !strings.Contains(stdout, "Reinstall before using the Machine.") || strings.Contains(stdout, "installed over it since") {
@@ -1424,7 +1444,7 @@ func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 	})
 	t.Run("disk not written", func(t *testing.T) {
 		unchanged := earlier.DeepCopyObject().(*fleetv1.Installation)
-		unchanged.Status.Disk = fleetv1.DiskUnchanged
+		unchanged.Status.Outcome = outcomeFor(phaseFailed, diskUnchanged)
 		newAPIWorld(t, machine("worker-01", later.Name), unchanged, later.DeepCopyObject().(*fleetv1.Installation))
 		code, stdout, _ := execute("installations", "describe", name)
 		if code != 0 || !strings.Contains(stdout, "The disk was not written.") || strings.Contains(stdout, "installed over it since") {
@@ -1466,10 +1486,10 @@ func TestImages(t *testing.T) {
 
 func TestInstallationsListAndDescribe(t *testing.T) {
 	m := machine("worker-01", "worker-01-a")
-	stale := failed(installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseFailed, fleetv1.DiskMayHaveChanged, t0.Add(time.Hour)), "StepFailed", "Fleet could not finish the installation.")
-	ready := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	stale := failed(installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseFailed, diskMayHaveChanged, t0.Add(time.Hour)), "StepFailed", "Fleet could not finish the installation.")
+	ready := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	ready.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "203.0.113.10"}
-	other := installation("worker-02-a", "worker-02", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	other := installation("worker-02-a", "worker-02", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	newAPIWorld(t, m, machine("worker-02", "worker-02-a"), ready, stale, other)
 
 	code, stdout, stderr := execute("installations", "list", "--machine", "worker-01")
@@ -1540,7 +1560,7 @@ func TestWaitNoticesARecreatedInstallation(t *testing.T) {
 	w := newAPIWorld(t, machine("worker-01", ""), first)
 	w.onGet["i"] = func(read int, i *fleetv1.Installation) {
 		if read >= 2 {
-			other := installation("i", "worker-02", noPredecessor, "other-image", phaseReady, fleetv1.DiskInstalled, t0)
+			other := installation("i", "worker-02", noPredecessor, "other-image", phaseReady, diskWritten, t0)
 			other.UID = "00000000-0000-4000-8000-0000000000c2"
 			*i = *other
 		}
@@ -1572,7 +1592,7 @@ func TestWaitReportsAChangeOfReason(t *testing.T) {
 			i.Status.Conditions[0].Reason = "B"
 		}
 		if read >= 3 {
-			i.Status = installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+			i.Status = installation("i", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0).Status
 		}
 	}
 	code, _, stderr := execute("installations", "wait", "i")
@@ -1584,10 +1604,10 @@ func TestWaitReportsAChangeOfReason(t *testing.T) {
 // The guidance of a failed wait is printed even when the history cannot be
 // read; the reason is said.
 func TestWaitFailedWithoutHistory(t *testing.T) {
-	newAPIWorld(t, machine("worker-01", ""), failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic."))
+	newAPIWorld(t, machine("worker-01", ""), failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Synthetic."))
 	scheme := runtime.NewScheme()
 	_ = fleetv1.AddToScheme(scheme)
-	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Synthetic.")).WithInterceptorFuncs(interceptor.Funcs{
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(failed(installation("i", "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Synthetic.")).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return errors.New("synthetic list failure")
 		},
@@ -1639,7 +1659,7 @@ func TestInstallCreateRace(t *testing.T) {
 func TestInstallRerunFindsAFailure(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
 	newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true),
-		failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, fleetv1.DiskUnchanged, t0), "StepFailed", "Fleet could not finish the installation."))
+		failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, diskUnchanged, t0), "StepFailed", "Fleet could not finish the installation."))
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
 	if code != exitError || !strings.Contains(stdout, "already exists and failed") || !strings.Contains(stderr, "--name "+name+"-2") {
 		t.Fatalf("install = %d %q %q", code, stdout, stderr)
@@ -1650,7 +1670,7 @@ func TestInstallRerunFindsAFailure(t *testing.T) {
 // has since gone from the project.
 func TestInstallRerunBeforeChecks(t *testing.T) {
 	name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
-	newAPIWorld(t, machine("worker-01", name), installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0))
+	newAPIWorld(t, machine("worker-01", name), installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0))
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes", "-o", "json")
 	var found fleetv1.Installation
 	if code != 0 || json.Unmarshal([]byte(stdout), &found) != nil || found.Name != name {
@@ -1683,7 +1703,7 @@ func TestInstallRerunReadyShowsLogin(t *testing.T) {
 		if err := w.client.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: name}, created); err != nil {
 			t.Fatal(err)
 		}
-		created.Status = installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+		created.Status = installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0).Status
 		created.Status.Login = &fleetv1.InstallationLogin{User: "debian", Address: "192.0.2.11"}
 		if err := w.client.Update(context.Background(), created); err != nil {
 			t.Fatal(err)
@@ -1714,7 +1734,7 @@ func TestInstallWaitFindsTheRequest(t *testing.T) {
 	w := newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true), installation(name, "worker-01", noPredecessor, "debian-12", "Installing", "", t0))
 	w.onGet[name] = func(read int, i *fleetv1.Installation) {
 		if read >= 2 {
-			i.Status = installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0).Status
+			i.Status = installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0).Status
 		}
 	}
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes", "--wait")
@@ -1727,21 +1747,21 @@ func TestInstallWaitFindsTheRequest(t *testing.T) {
 // when a reinstall's current installation is stale.
 func TestPlanWarnings(t *testing.T) {
 	newAPIWorld(t, machine("worker-01", ""), image("debian-12", imageAvailable, true),
-		failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic."))
+		failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, diskMayHaveChanged, t0), "StepFailed", "Synthetic."))
 	if code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes"); code != 0 || !strings.Contains(stderr, "may hold an OS from the failed Installation worker-01-x") {
 		t.Fatalf("install = %d %q", code, stderr)
 	}
 
 	// An older failure does not make a later current installation stale.
-	older := failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, fleetv1.DiskMayHaveChanged, t0), "StepFailed", "Synthetic.")
-	current := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0.Add(2*time.Hour))
+	older := failed(installation("worker-01-x", "worker-01", noPredecessor, "debian-11", phaseFailed, diskMayHaveChanged, t0), "StepFailed", "Synthetic.")
+	current := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0.Add(2*time.Hour))
 	newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), older, current)
 	if code, _, stderr := execute("reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes"); code != 0 || strings.Contains(stderr, "may not be running") {
 		t.Fatalf("reinstall = %d %q", code, stderr)
 	}
 
 	// A later one does.
-	later := failed(installation("worker-01-y", "worker-01", "worker-01-a", "debian-11", phaseFailed, fleetv1.DiskMayHaveChanged, t0.Add(3*time.Hour)), "StepFailed", "Synthetic.")
+	later := failed(installation("worker-01-y", "worker-01", "worker-01-a", "debian-11", phaseFailed, diskMayHaveChanged, t0.Add(3*time.Hour)), "StepFailed", "Synthetic.")
 	newAPIWorld(t, machine("worker-01", "worker-01-a"), image("debian-12", imageAvailable, true), current, later)
 	if code, _, stderr := execute("reinstall", "worker-01", "--image", "debian-12", "--no-ssh-key", "--replaces", "worker-01-a", "--yes"); code != 0 || !strings.Contains(stderr, "may not be running worker-01-a any more") {
 		t.Fatalf("reinstall = %d %q", code, stderr)
@@ -1755,9 +1775,9 @@ func TestReinstallRerunSkipsAStaleCurrent(t *testing.T) {
 	name := derivedName(m, "worker-01-a", "debian-13")
 	m.Status.CurrentInstallationRef = &fleetv1.LocalReference{Name: name}
 	w := newAPIWorld(t, m, image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)),
-		failed(installation("worker-01-z", "worker-01", name, "debian-12", phaseFailed, fleetv1.DiskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic."))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation(name, "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)),
+		failed(installation("worker-01-z", "worker-01", name, "debian-12", phaseFailed, diskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic."))
 	code, _, stderr := executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key")
 	if code != 0 || strings.Contains(stderr, "Nothing was reinstalled") || !strings.Contains(stderr, "may not be running") || w.creates != 1 {
 		t.Fatalf("reinstall = %d %q", code, stderr)
@@ -1766,7 +1786,7 @@ func TestReinstallRerunSkipsAStaleCurrent(t *testing.T) {
 
 // A script's reinstall succeeds, and a lost answer pins --replaces.
 func TestReinstallScripted(t *testing.T) {
-	objects := []client.Object{machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)}
+	objects := []client.Object{machine("worker-01", "worker-01-a"), image("debian-13", imageAvailable, true), installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)}
 	w := newAPIWorld(t, objects...)
 	stub(t, &isTerminal, func(any) bool { return false })
 	args := []string{"reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--replaces", "worker-01-a", "--yes"}
@@ -1785,8 +1805,8 @@ func TestReinstallScripted(t *testing.T) {
 // says so.
 func TestGuidancePredecessorUnknown(t *testing.T) {
 	newAPIWorld(t, machine("worker-01", "worker-01-a"),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		failed(installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseFailed, fleetv1.DiskUnchanged, t0.Add(time.Hour)), "PredecessorUnknown", "Synthetic."))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		failed(installation("worker-01-b", "worker-01", "worker-01-a", "debian-13", phaseFailed, diskUnchanged, t0.Add(time.Hour)), "PredecessorUnknown", "Synthetic."))
 	code, stdout, _ := execute("installations", "describe", "worker-01-b")
 	if code != 0 || !strings.Contains(stdout, "its OS is unknown") || !strings.Contains(stdout, "--replaces worker-01-a") {
 		t.Fatalf("describe = %d %q", code, stdout)
@@ -1805,8 +1825,8 @@ func TestScope(t *testing.T) {
 func TestReinstallRerunWithNameAfterItFinished(t *testing.T) {
 	m := machine("worker-01", "worker-01-os-2")
 	w := newAPIWorld(t, m, image("debian-13", imageAvailable, true),
-		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+		installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation("worker-01-os-2", "worker-01", "worker-01-a", "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)))
 	code, stdout, stderr := executeWith(context.Background(), "worker-01\n", "reinstall", "worker-01", "--image", "debian-13", "--no-ssh-key", "--name", "worker-01-os-2")
 	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || strings.Contains(stderr, "another request") || strings.Contains(stderr, "Type the Machine name") || w.creates != 0 {
 		t.Fatalf("reinstall = %d %q %q", code, stdout, stderr)
@@ -1818,8 +1838,8 @@ func TestReinstallRerunWithNameAfterItFinished(t *testing.T) {
 func TestInstallRerunAfterAReinstall(t *testing.T) {
 	first := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
 	newAPIWorld(t, machine("worker-01", "worker-01-b"), image("debian-12", imageAvailable, true),
-		installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0),
-		installation("worker-01-b", "worker-01", first, "debian-13", phaseReady, fleetv1.DiskInstalled, t0.Add(time.Hour)))
+		installation(first, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0),
+		installation("worker-01-b", "worker-01", first, "debian-13", phaseReady, diskWritten, t0.Add(time.Hour)))
 	code, stdout, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
 	if code != 0 || !strings.Contains(stdout, "already exists and is ready") || !strings.Contains(stderr, "Machine worker-01 now runs worker-01-b, not "+first) || strings.Contains(stdout, "Log in") || strings.Contains(stdout, "ssh-keygen") || strings.Contains(stdout, "No login") {
 		t.Fatalf("install = %d %q %q", code, stdout, stderr)
@@ -1830,7 +1850,7 @@ func TestInstallRerunAfterAReinstall(t *testing.T) {
 // does not change the caller's object.
 func TestPrintObjectDropsManagedFields(t *testing.T) {
 	fields := []metav1.ManagedFieldsEntry{{Manager: "synthetic-manager", Operation: metav1.ManagedFieldsOperationUpdate}}
-	one := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, fleetv1.DiskInstalled, t0)
+	one := installation("worker-01-a", "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
 	one.ManagedFields = fields
 	list := &fleetv1.InstallationList{Items: []fleetv1.Installation{*one.DeepCopyObject().(*fleetv1.Installation)}}
 	for _, output := range []string{"json", "yaml"} {
@@ -1887,7 +1907,7 @@ func TestReadKeysLimitsAndPrivateKeyBlocks(t *testing.T) {
 // The phase Installing begins at admission, which does not show that the
 // server is installing.
 func TestProgressLineSaysOnlyWhatTheServiceSays(t *testing.T) {
-	for reason, want := range map[string]string{"InstallationAdmitted": "Under way: Synthetic sentence.", "Installing": "Installing: Synthetic sentence."} {
+	for reason, want := range map[string]string{"WaitingForSite": "Under way: Synthetic sentence.", "ServerBusy": "Waiting: Synthetic sentence.", "Installing": "Installing: Synthetic sentence."} {
 		i := installation("i", "worker-01", noPredecessor, "debian-12", "Installing", "", t0)
 		i.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: reason, Message: "Synthetic sentence."}}
 		if got := progressLine(i); got != want {

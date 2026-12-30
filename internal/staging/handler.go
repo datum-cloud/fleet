@@ -65,7 +65,8 @@ type Handler struct {
 	Images *catalog.Catalog
 	// ServePower accepts a Machine that asks for power On and has the power
 	// projector request spec.powerState. Unset is the simulator, whose
-	// servers are handed over off.
+	// servers are handed over off. A new allocation's authority says which
+	// of the two made it.
 	ServePower bool
 	// ServeSessions admits MachineManagementSessions. The site must run the
 	// session gateway. Gateways reads the connection details it reports.
@@ -82,6 +83,31 @@ type Handler struct {
 	// finished operation whose result waits for the answer. Without it only
 	// the operation's own time counts.
 	siteWaits *sync.Map
+	// resultHolds is, by Event name, when a result Event first failed, so
+	// the status that records the result waits for it no longer than
+	// resultHold.
+	resultHolds *sync.Map
+}
+
+// The authority a new allocation records names the manager that made it, not
+// the user who created the Machine: nothing here shows that spec.creator went
+// through the admission webhook that verifies it. An allocation keeps the
+// authority it was made with, so one on a physical server from before
+// physicalAuthority existed says syntheticAuthority, and nothing may treat it
+// differently. Neither prefix may grow: the decision also holds the Machine's
+// namespace and name, and the CRD limits it to 253 characters.
+const (
+	syntheticAuthority = "synthetic-staging:"
+	physicalAuthority  = "physical-manager:"
+)
+
+// authority is what a new allocation for the Machine records.
+func (h Handler) authority(claim *fleetv1.Machine) fleetv1.AllocationAuthority {
+	prefix := syntheticAuthority
+	if h.ServePower {
+		prefix = physicalAuthority
+	}
+	return fleetv1.AllocationAuthority{Principal: prefix + h.Project.RouteName, Decision: prefix + claim.Namespace + "/" + claim.Name}
 }
 
 func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequest) manager.Outcome {
@@ -119,7 +145,7 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if err := h.Public.Get(ctx, client.ObjectKey{Name: claim.Namespace}, &namespace); err != nil {
 		return manager.Outcome{RetryError: err}
 	}
-	authority := fleetv1.AllocationAuthority{Principal: "synthetic-staging:" + h.Project.RouteName, Decision: "synthetic-staging:" + claim.Namespace + "/" + claim.Name}
+	authority := h.authority(&claim)
 	existing, err := h.Allocator.Get(ctx, h.machine(&claim))
 	if err != nil {
 		return manager.Outcome{RetryError: err}
@@ -263,7 +289,8 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
-		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
+		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
+		Storage:            allocation.Storage(record.Spec),
 		Network:            networkStatus,
 		Conditions: []metav1.Condition{
 			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
@@ -573,7 +600,8 @@ func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
-		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: record.Spec.Hardware},
+		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
+		Storage:            allocation.Storage(record.Spec),
 		Conditions:         append(conditions, ready),
 	}
 	status = preserveRequest(claim.Status, status)
@@ -702,11 +730,11 @@ func (h Handler) rejected(ctx context.Context, claim *fleetv1.Machine, reason, m
 }
 
 // releaseRecheck is how often a stopped release is tried again without an
-// event. Changes of custody, the allocation, its capacity and the Device wake
-// a Machine's release at once, and a recovery changes custody. This covers what
-// is not watched: which boot methods a site offers, a boot address claim that
-// its owner releases, a DeviceWipe that is deleted, and, for a reclaim, the
-// Device.
+// event. Changes of custody, the allocation, its capacity, the Device and the
+// release controller's DeviceWipes wake a Machine's release at once, and a
+// recovery changes custody. This covers what is not watched: which boot
+// methods a site offers, a boot address claim that its owner releases, and,
+// for a reclaim, the Device and a DeviceWipe that is deleted.
 const releaseRecheck = 10 * time.Minute
 
 // errReleasing means the release has not finished; the event is retried.
@@ -774,9 +802,42 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	if !released {
 		return manager.Outcome{RetryError: errReleasing}
 	}
+	if err := h.releaseResults(ctx, claim, machine); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
 	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
+}
+
+// releaseResults records, before the finalizer goes, that the Machine's disks
+// were erased, when custody accepted the release wipe's evidence, and that
+// the release ended. A Machine whose allocation is gone never held a server,
+// and records neither. The release can end in the pass that proved the
+// erase, so the erase is read here too; its Event name is the same.
+func (h Handler) releaseResults(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine) error {
+	record, err := h.Allocator.Get(ctx, machine)
+	if err != nil || record == nil {
+		return err
+	}
+	erase, err := h.Allocator.ReleaseErase(ctx, record)
+	if err != nil {
+		return err
+	}
+	if erase.Erased {
+		if err := h.recordResult(ctx, manager.DisksErasedResult(claim, eraseTime(erase))); err != nil {
+			return err
+		}
+	}
+	return h.recordResult(ctx, manager.ReleasedResult(claim, h.Now()))
+}
+
+// eraseTime is when the release wipe finished, or now when it says nothing.
+func eraseTime(erase allocation.ReleaseErase) time.Time {
+	if erase.FinishedAt != nil {
+		return erase.FinishedAt.Time
+	}
+	return time.Now()
 }
 
 // ReasonReleasing is the Ready reason of a deleted Machine whose release runs.
@@ -791,16 +852,18 @@ const ReasonReleaseBlocked = "ReleaseBlocked"
 const ReasonReleaseUnproven = "ReleaseUnproven"
 
 // reportRelease says on a deleted Machine that its release runs, or that it
-// cannot go on. Bound stays, because the server is still held. The customer
-// reads fixed sentences: why the release stopped names servers and wipes, and
-// stays on the allocation. A Machine without an allocation has no server to
-// release, so nothing is said. When what holds the release cannot be read, the
-// Machine keeps what it says and the read is retried. It writes only a change.
-// cause is what the release returned.
+// cannot go on, and how the erase of its disks stands. Bound stays, because
+// the server is still held. The customer reads fixed sentences: why the
+// release stopped names servers and wipes, and stays on the allocation. A
+// Machine without an allocation has no server to release, so nothing is said.
+// When what holds the release cannot be read, the Machine keeps what it says
+// and the read is retried. It writes only a change, in one write. cause is
+// what the release returned.
 func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine, cause error) error {
 	reason, message := ReasonReleasing, "Fleet is releasing this Machine's server."
 	// The server, its quota and the finalizer stay; the Machine says why.
 	const unproven = "Fleet cannot show that nothing ran on this server while it was bound, so it stays allocated until staff resolve it."
+	keep, erased := false, false
 	if errors.Is(cause, allocation.ErrEffectsUnproven) {
 		reason, message = ReasonReleaseUnproven, unproven
 	} else {
@@ -813,6 +876,18 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 		if err != nil {
 			return err
 		}
+		erase, err := h.Allocator.ReleaseErase(ctx, record)
+		if err != nil {
+			return err
+		}
+		erased = erase.Apply(&claim.Status)
+		// The status that shows the drives erased follows the History
+		// entry that says so.
+		if erased && erase.Erased {
+			if err := h.recordResult(ctx, manager.DisksErasedResult(claim, eraseTime(erase))); err != nil {
+				return err
+			}
+		}
 		ready := apiMeta.FindStatusCondition(claim.Status.Conditions, "Ready")
 		cleaning := apiMeta.FindStatusCondition(record.Status.Conditions, allocation.ConditionCleaning)
 		switch {
@@ -823,10 +898,11 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 			reason, message = ReasonReleaseBlocked, "The release of this Machine's server is blocked. Contact the provider."
 		case cause != nil && ready != nil && ready.Reason == ReasonReleaseUnproven:
 			// Another error does not show that the refusal is resolved.
-			return nil
+			keep = true
 		}
 	}
-	if !apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message)) {
+	changed := !keep && apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message))
+	if !changed && !erased {
 		return nil
 	}
 	return h.Public.Status().Update(ctx, claim)
@@ -879,20 +955,46 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 
 // preserveRequest carries forward the fields other writers own: the
 // projectors' requested-hardware snapshot with its RequestResolved
-// condition, power and the power request's condition, and the installation handler's current installation.
+// condition, power and the power request's condition, the OS projector's OS
+// status, and the installation handler's current installation.
 // This handler replaces Machine status wholesale and must never drop or
-// rewrite them.
+// rewrite them. It also keeps the transition time of every condition whose
+// status is unchanged, so a write caused by any other change does not move
+// when the Machine was bound or became ready.
 func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus {
 	next.RequestedHardware = current.RequestedHardware
 	next.Power = current.Power
 	next.CurrentInstallationRef = current.CurrentInstallationRef
+	next.OperatingSystem = current.OperatingSystem
 	if resolved := apiMeta.FindStatusCondition(current.Conditions, controller.ConditionRequestResolved); resolved != nil {
 		next.Conditions = append(next.Conditions, *resolved)
 	}
 	if requested := apiMeta.FindStatusCondition(current.Conditions, fleetv1.ConditionPowerRequestFulfilled); requested != nil {
 		next.Conditions = append(next.Conditions, *requested)
 	}
+	keepTransitions(current.Conditions, next.Conditions)
+	if current.Network != nil && next.Network != nil {
+		for i := range next.Network.Interfaces {
+			for _, prior := range current.Network.Interfaces {
+				if prior.Name == next.Network.Interfaces[i].Name {
+					keepTransitions(prior.Conditions, next.Network.Interfaces[i].Conditions)
+				}
+			}
+		}
+	}
 	return next
+}
+
+// keepTransitions gives each condition in next the lastTransitionTime of the
+// condition of its type in current when the status is the same. The writers
+// build conditions with the current time, and only a status change is a
+// transition.
+func keepTransitions(current, next []metav1.Condition) {
+	for i := range next {
+		if prior := apiMeta.FindStatusCondition(current, next[i].Type); prior != nil && prior.Status == next[i].Status {
+			next[i].LastTransitionTime = prior.LastTransitionTime
+		}
+	}
 }
 
 // Ignore transition timestamps when deciding whether another status write is
@@ -943,7 +1045,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits, handler.siteAsks, handler.siteWaits = &sync.Map{}, &sync.Map{}, &sync.Map{}
+		handler.waits, handler.siteAsks, handler.siteWaits, handler.resultHolds = &sync.Map{}, &sync.Map{}, &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
@@ -951,11 +1053,15 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		// The power projector reads the custody of the Machine's allocation
 		// in the provider project, and asks for the Machine's power intent
 		// where the site serves it.
-		power := manager.PowerProjector{Client: binding.Client, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		power := manager.PowerProjector{Client: binding.Client, Live: binding.Live, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
 		if template.ServePower {
 			power.Requests = template.Allocator
 		}
-		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power)
+		// The OS projector reads the Machine's Installations and the
+		// allocation's installation operations, and is the only writer of
+		// the Machine's OS status.
+		system := manager.OSProjector{Client: binding.Client, Live: binding.Live, Project: binding.Project, Provider: template.Allocator.Provider, Namespace: template.Allocator.Namespace}
+		handlers.MachineProjector = manager.Chain(handlers.MachineProjector, power, system)
 		if template.ServeSessions {
 			handlers.Session = SessionHandler{Handler: handler, Gateways: template.Gateways}
 		}

@@ -1,6 +1,7 @@
 // Long-running operations (proposal slice P4): power operations,
 // qualifications (DeviceCommissioning), wipes (DeviceWipe, from a release or
-// a staff DeviceWipeRequest), wipe requests and installs (DeviceInstallation).
+// a staff DeviceWipeRequest), wipe requests, installs (DeviceInstallation)
+// and BMC resets (DeviceBMCReset).
 // A wipe request is no operation custody admits: it has its own phases
 // (Wiping while its wipes run) and no admission or deadline. Every kind carries the coordinator's
 // OperationStatus: its phase, when it was admitted, the deadline the
@@ -16,17 +17,18 @@
 // its burn-in plus the method's overhead, not an estimate), so nothing here
 // says "taking longer than expected": that state waits for a recorded one.
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
+import type { DeviceOperationStatus } from '../../../shared/machine-status';
 import { OPERATIONS_WORDS as W } from '../../../shared/wording';
 import { useCustody } from './device-power';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { wasAdmitted } from './operation-admission';
 
-export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation';
-export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation'];
+export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation' | 'DeviceBMCReset';
+export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation', 'DeviceBMCReset'];
 /** A phase of any kind: the operation phases, and a wipe request's Wiping. */
 export type RecordPhase = OperationPhase | 'Wiping';
 const PLURAL: Record<OperationKind, string> = {
@@ -35,7 +37,62 @@ const PLURAL: Record<OperationKind, string> = {
   DeviceWipe: 'devicewipes',
   DeviceWipeRequest: 'devicewiperequests',
   DeviceInstallation: 'deviceinstallations',
+  DeviceBMCReset: 'devicebmcresets',
 };
+
+// The status fields an ended or running operation carries for the shared
+// readers (internal/api/operations/v1alpha1 types.go and outcome.go). Each
+// closed set is as the API declares it; a value it adds later still reads,
+// as its name.
+
+/** status.outcome.result. */
+export type OutcomeResult = 'Succeeded' | 'Failed' | 'Refused' | 'Interrupted' | 'Unknown' | 'Stopped' | 'Cancelled';
+/** status.outcome.cause.side. */
+export type CauseSide = 'Customer' | 'Datum' | 'Site' | 'Server';
+/** status.outcome.diskEffect. */
+export type DiskEffect = 'NothingSent' | 'Unchanged' | 'MayHaveChanged' | 'Written';
+/** status.outcome.diskProof. */
+export type DiskProof = 'NotAdmitted' | 'NotDelivered' | 'BootWindowNeverOpened' | 'InstallerConfigNeverTaken' | 'InstallerBeforeWrite' | 'InstallerWritten' | 'Erased' | 'None';
+/** status.outcome.retry.safety. */
+export type RetrySafety = 'Safe' | 'AfterFix' | 'Unsafe';
+/** status.outcome.next. */
+export type NextRequest = 'Retry' | 'ResetBMC' | 'Reinstall' | 'Wipe' | 'FixServer' | 'ChooseImage' | 'None';
+
+/** How an operation ended, written once in the write that ends it. */
+export interface OperationOutcomeStatus {
+  result: OutcomeResult;
+  /** The step it stopped in. */
+  stoppedAt?: string;
+  cause?: { reason: string; side?: CauseSide; message: string };
+  diskEffect?: DiskEffect;
+  diskProof?: DiskProof;
+  retry?: { safety: RetrySafety; reason?: string };
+  next: NextRequest;
+  /** The staff sentence for what to do next. */
+  nextMessage?: string;
+}
+
+/** status.steps[].state: how a kept step ended, or Running for the open one. */
+export type StepState = 'Running' | 'Done' | 'Failed' | 'Skipped' | 'Cancelled' | 'Unknown';
+/** One step the operation took, kept after it ends. */
+export interface OperationStep { step: string; startedAt: string; endedAt?: string; state: StepState }
+
+/** status.waiting.reason: why an accepted operation has not started. */
+export type WaitingReason = 'PredecessorInstalling' | 'ServerBusy' | 'ServerCheck' | 'SiteUnavailable' | 'AddressUnavailable' | 'WaitingForSite' | 'Delayed';
+export interface OperationWaiting { reason: WaitingReason; since: string }
+
+/** status.progress.drives[].state. */
+export type DriveEraseState = 'Waiting' | 'Erasing' | 'Verifying' | 'Complete';
+/** A wipe's planned drive, by the plan's name: progress, never proof. */
+export interface DriveProgress {
+  name: string;
+  state: DriveEraseState;
+  method?: string;
+  erasedPercent: number;
+  verifiedPercent: number;
+  startedAt?: string;
+  completedAt?: string;
+}
 
 /** What the page reads of any operation kind: the envelope and the coordinator's status. */
 export interface RawOperation {
@@ -49,12 +106,32 @@ export interface RawOperation {
     wipeRequest?: { name: string };
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
+    /** A DeviceInstallation's image, by its MachineImage name. */
+    image?: { name?: string };
   };
-  status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } } };
+  status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } };
+    outcome?: OperationOutcomeStatus;
+    steps?: OperationStep[];
+    /** Entries dropped from steps to keep its bound. */
+    omittedSteps?: number;
+    waiting?: OperationWaiting;
+  };
 }
 
 /** The site's latest report of a running operation's step: status, never evidence. */
-export interface OperationProgress { step: string; stepStartedAt: string; stepDeadline?: string; lastReportAt?: string }
+export interface OperationProgress {
+  step: string;
+  stepStartedAt: string;
+  stepDeadline?: string;
+  lastReportAt?: string;
+  /** The step expects the server to report: only then can it stall. */
+  reportExpected?: boolean;
+  /** The step's fixed staff sentences for a stalled step, and for one past a deadline. */
+  stalledMessage?: string;
+  overdueMessage?: string;
+  /** A wipe's drives. */
+  drives?: DriveProgress[];
+}
 
 /** The steps in which the installer posts: a wipe in one is stalled once its last report is older than STALL_MS. */
 const REPORTING_STEPS = new Set(['InstallerRunning', 'Erasing', 'Verifying']);
@@ -95,6 +172,15 @@ export interface OperationRecord {
   fence?: number;
   /** What a qualification found, from its evidence: the phase says only that it finished. */
   qualification?: { result: string; failedPhase?: string; mismatches?: string[]; /** A diagnostic's boot result; only a diagnostic that booted has it. */ diagnosticBoot?: string };
+  /** How it ended, once it has. */
+  outcome?: OperationOutcomeStatus;
+  /** Every step it took, kept after it ends, and how many were dropped to keep the bound. */
+  steps?: OperationStep[];
+  omittedSteps?: number;
+  /** Why it has not started yet. */
+  waiting?: OperationWaiting;
+  /** An install's image, by its MachineImage name. */
+  image?: string;
 }
 
 const ENDED = new Set<RecordPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
@@ -131,7 +217,12 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.fence !== undefined && { fence: raw.status.fence }),
     ...(raw.status?.progress?.step && !ENDED.has(raw.status.phase) && { progress: progressOf(raw.status.progress) }),
     ...(raw.status?.finishedAt && { finishedAt: raw.status.finishedAt }),
+    ...(raw.status?.outcome && { outcome: raw.status.outcome }),
+    ...(raw.status?.steps?.length && { steps: raw.status.steps }),
+    ...(raw.status?.omittedSteps && { omittedSteps: raw.status.omittedSteps }),
+    ...(raw.status?.waiting && { waiting: raw.status.waiting }),
     ...(raw.spec.action && { action: raw.spec.action }),
+    ...(kind === 'DeviceInstallation' && raw.spec.image?.name && { image: raw.spec.image.name }),
     ...(requestId && { requestId }),
     ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
     ...((reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name }),
@@ -154,7 +245,41 @@ const progressOf = (progress: OperationProgress): OperationProgress => ({
   stepStartedAt: progress.stepStartedAt,
   ...(progress.stepDeadline && { stepDeadline: progress.stepDeadline }),
   ...(progress.lastReportAt && { lastReportAt: progress.lastReportAt }),
+  ...(progress.reportExpected && { reportExpected: true }),
+  ...(progress.stalledMessage && { stalledMessage: progress.stalledMessage }),
+  ...(progress.overdueMessage && { overdueMessage: progress.overdueMessage }),
+  ...(progress.drives?.length && { drives: progress.drives }),
 });
+
+/**
+ * The record as the shared readers take it (ui/shared/machine-status.ts
+ * readDeviceOperationOutcome and readDeviceOperationSteps): the phase, the
+ * deadline and end, the outcome, the kept steps and the open one. A record
+ * read from custody alone has no outcome or steps, so the readers find none.
+ */
+export function deviceOperationStatus(record: OperationRecord): DeviceOperationStatus {
+  const progress = record.progress;
+  return {
+    ...(record.phase && { phase: record.phase }),
+    ...(record.deadline && { deadline: record.deadline }),
+    ...(record.finishedAt && { finishedAt: record.finishedAt }),
+    ...(record.outcome && { outcome: record.outcome }),
+    ...(progress && {
+      progress: {
+        step: progress.step,
+        stepStartedAt: progress.stepStartedAt,
+        ...(progress.stepDeadline && { stepDeadline: progress.stepDeadline }),
+        ...(progress.lastReportAt && { lastReportAt: progress.lastReportAt }),
+        ...(progress.reportExpected && { reportExpected: true }),
+        ...(progress.stalledMessage && { stalledMessage: progress.stalledMessage }),
+        ...(progress.overdueMessage && { overdueMessage: progress.overdueMessage }),
+      },
+    }),
+    ...(record.steps && { steps: record.steps }),
+    ...(record.omittedSteps && { omittedSteps: record.omittedSteps }),
+    ...(record.waiting && { waiting: record.waiting }),
+  };
+}
 
 export type OperationTiming = 'normal' | 'slow' | 'stalled' | 'overdue';
 
@@ -273,12 +398,12 @@ export interface OperationsRead {
   unreadable: OperationKind[];
 }
 
-async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
+async function listKind(kind: OperationKind, selector = ''): Promise<OperationRecord[]> {
   const items: RawOperation[] = [];
   const seen = new Set<string>();
   let continuation = '';
   do {
-    const page = await proxyFetch<{ items?: RawOperation[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL[kind]}?limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
+    const page = await proxyFetch<{ items?: RawOperation[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL[kind]}?limit=500${selector}${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
     items.push(...(page.items ?? []));
     continuation = page.metadata?.continue ?? '';
     if (continuation && seen.has(continuation)) throw new ApiError(502, 'Operation pagination repeated');
@@ -287,10 +412,10 @@ async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
   return items.map((raw) => operationRecord(kind, raw));
 }
 
-/** Every operation of the five kinds; a kind that cannot be read is named, never shown as empty. */
+/** Every operation of the six kinds; a kind that cannot be read is named, never shown as empty. */
 export async function fetchOperations(): Promise<OperationsRead> {
   if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations(), unreadable: [] };
-  const results = await Promise.allSettled(OPERATION_KINDS.map(listKind));
+  const results = await Promise.allSettled(OPERATION_KINDS.map((kind) => listKind(kind)));
   return {
     records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
     unreadable: OPERATION_KINDS.filter((_, index) => results[index].status === 'rejected'),
@@ -299,9 +424,47 @@ export async function fetchOperations(): Promise<OperationsRead> {
 
 export const OPERATIONS_QUERY_KEY = [PLUGIN_ID, 'operations', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
 
+/** The kinds a Server page reads for its operation banner: the ones custody admits on a server. */
+export const DEVICE_OPERATION_KINDS: OperationKind[] = ['DeviceInstallation', 'DeviceWipe', 'DeviceBMCReset', 'DeviceCommissioning'];
+
 /**
- * Every operation of the five kinds, for Servers › Operations only: it is
- * the whole history of five collections, so it is read while that tab is
+ * One Device incarnation's operations of DEVICE_OPERATION_KINDS, by the
+ * device-uid label custody requires before it admits any operation
+ * (internal/custody coordinator.go), so the read is the size of this
+ * server's history. An operation created without the label is refused as
+ * another Device's, and is not this incarnation's.
+ */
+export async function fetchDeviceOperations(device: { name: string; uid: string }): Promise<OperationsRead> {
+  if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations().filter((record) => record.device === device.name && DEVICE_OPERATION_KINDS.includes(record.kind)), unreadable: [] };
+  const selector = `&labelSelector=${encodeURIComponent(`${LABEL_DEVICE_UID}=${device.uid}`)}`;
+  const results = await Promise.allSettled(DEVICE_OPERATION_KINDS.map((kind) => listKind(kind, selector)));
+  return {
+    records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value.filter((record) => record.device === device.name) : [])),
+    unreadable: DEVICE_OPERATION_KINDS.filter((_, index) => results[index].status === 'rejected'),
+  };
+}
+
+export const deviceOperationsKey = (device: { metadata: { name: string; uid?: string } } | undefined) => [...OPERATIONS_QUERY_KEY, 'device', device?.metadata.name ?? '', device?.metadata.uid ?? ''] as const;
+
+/**
+ * This Device's operations, every 10 s; a failed read names every kind
+ * unreadable. A stored Device always has a UID, so the skipped read without
+ * one covers only an unsaved Device, which has no operations.
+ */
+export function useDeviceOperations(device: Device | undefined) {
+  const uid = device?.metadata.uid;
+  const read = useQuery({
+    queryKey: deviceOperationsKey(device),
+    queryFn: device && uid ? () => fetchDeviceOperations({ name: device.metadata.name, uid }) : skipToken,
+    refetchInterval: 10_000,
+    retry: false,
+  });
+  return read;
+}
+
+/**
+ * Every operation of the six kinds, for Servers › Operations only: it is
+ * the whole history of six collections, so it is read while that tab is
  * open, not for the rows.
  */
 export function useOperations(enabled = true) {

@@ -58,8 +58,8 @@ func TestAReleaseWipeRefusesADriveAnotherStorageListsToo(t *testing.T) {
 			if posts, _ := raid.sent(); len(posts) != 0 {
 				t.Fatalf("posts %v, want none", posts)
 			}
-			if r.windowOpened() || len(r.eraser.wrote()) != 0 {
-				t.Fatal("the installer was booted after the refusal")
+			if len(r.authorizations()) != 0 || len(r.eraser.wrote()) != 0 {
+				t.Fatal("the installer was authorized after the refusal")
 			}
 		})
 	}

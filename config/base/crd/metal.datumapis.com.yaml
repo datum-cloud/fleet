@@ -352,6 +352,13 @@ spec:
                 (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
                 (has(self.powerState) ? self.powerState : '') == (has(oldSelf.powerState) ? oldSelf.powerState : '')
               message: ask for a restart and change powerState in separate updates; the restart takes the update's one power operation
+            # A restart of a server set to Off would be undone by the
+            # setting, so a new restart waits until power is set to On.
+            - rule: >-
+                !has(self.restartRequest) ||
+                (has(oldSelf.restartRequest) && self.restartRequest == oldSelf.restartRequest) ||
+                !has(self.powerState) || self.powerState != 'Off'
+              message: Power is set to Off. Power on first.
             properties:
               creator:
                 type: object
@@ -455,10 +462,82 @@ spec:
                 properties:
                   observedAt: {type: string, format: date-time}
                   hardware: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              # The drive summary: one row per drive of the allocation's drive
+              # manifest. No field holds a serial number, model or location label.
+              storage:
+                type: object
+                required: [drives]
+                properties:
+                  drives:
+                    type: array
+                    maxItems: 16
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys: [name]
+                    x-kubernetes-validations:
+                    - rule: self.filter(d, has(d.boot) && d.boot).size() <= 1
+                      message: at most one drive is the boot drive
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string, pattern: '^disk-[0-9]+$', maxLength: 12}
+                        sizeBytes: {type: integer, minimum: 0}
+                        type: {type: string, enum: [NVMe, SSD, HDD]}
+                        boot: {type: boolean}
+                        # The drive's erase during a release, copied from the
+                        # release wipe's progress by manifest name. Progress,
+                        # never proof.
+                        erase:
+                          type: object
+                          required: [state]
+                          properties:
+                            state: {type: string, enum: [Pending, Erasing, Erased, Failed]}
+                            percent: {type: integer, format: int32, minimum: 0, maximum: 100}
+                            startedAt: {type: string, format: date-time}
+                            erasedAt: {type: string, format: date-time}
+              # How the release of a deleted Machine's server stands.
+              release:
+                type: object
+                properties:
+                  erase:
+                    type: object
+                    required: [step]
+                    properties:
+                      step: {type: string, enum: [Preparing, StartingEraser, Erasing, Verifying]}
               currentInstallationRef:
                 type: object
                 required: [name]
                 properties: {name: {type: string}}
+              operatingSystem:
+                type: object
+                description: What is on the Machine's disk, and the install that waits or runs. The OS projector is its only writer. Absent while the Machine holds no server.
+                required: [state]
+                properties:
+                  state: {type: string, enum: [NotInstalled, ExistingSystem, Waiting, Installing, Reinstalling, Installed, Unknown, Erasing]}
+                  current:
+                    type: object
+                    description: The last OS an install proved on the disk.
+                    required: [installationRef]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                      installedAt: {type: string, format: date-time}
+                  attempt:
+                    type: object
+                    description: The install that waits or runs.
+                    required: [installationRef]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                  lastFailure:
+                    type: object
+                    description: The newest attempt after the current install that ended without success and was not cancelled.
+                    required: [installationRef, outcome]
+                    properties:
+                      installationRef: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}}}
+                      image: {type: object, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 253}, displayName: {type: string, minLength: 1, maxLength: 63}, buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}}}
+                      outcome: {type: string, enum: [Failed, NotAccepted, NotConfirmed, Interrupted]}
+                      endedAt: {type: string, format: date-time}
               network:
                 type: object
                 properties:
@@ -471,6 +550,17 @@ spec:
                 required: [state]
                 properties:
                   state: {type: string, enum: ["On", "Off", Unknown]}
+                  # When the reading behind state was taken. Absent with Unknown.
+                  observedAt: {type: string, format: date-time}
+                  # When a current reading first differed from spec.powerState.
+                  pendingSince: {type: string, format: date-time}
+                  # The server's boot override, from the same discovery read.
+                  bootOverride:
+                    type: object
+                    required: [enabled]
+                    properties:
+                      enabled: {type: string, enum: [Disabled, Once, Continuous]}
+                      target: {type: string, maxLength: 63}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -957,6 +1047,8 @@ spec:
                 properties:
                   name: {type: string, minLength: 1}
                   digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+                  displayName: {type: string, minLength: 1, maxLength: 63, pattern: '^[^\s\p{C}\p{Z}]([^\p{C}\p{Zl}\p{Zp}]*[^\s\p{C}\p{Z}])?$'}
+                  buildDate: {type: string, format: date, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'}
               login:
                 type: object
                 description: How to log in to the installed OS with SSH. Only an Installation that succeeded and set SSH keys has it, until its Machine gives up the server.
@@ -964,11 +1056,56 @@ spec:
                 properties:
                   user: {type: string, minLength: 1, maxLength: 32, pattern: '^[a-z_][a-z0-9_-]*$', description: The image's login user.}
                   address: {type: string, minLength: 1, maxLength: 45, pattern: '^[0-9a-fA-F:.]+$', description: "The public IP address the OS reported its first boot from. Absent when Fleet cannot confirm one. It is not updated when the server's address changes. Fleet removes the login before it releases the server, because another server may get the address next. When the provider takes the server back, the removal can come shortly after."}
-              disk:
-                type: string
-                description: What this Installation did to the install disk. MayHaveChanged means that Fleet cannot rule out a change.
-                enum: [Unchanged, MayHaveChanged, Installed]
               completedAt: {type: string, format: date-time}
+              outcome:
+                type: object
+                description: How the Installation ended, in customer words. Written once, with the result.
+                required: [result, diskEffect, retry, next]
+                properties:
+                  result: {type: string, enum: [Installed, Failed, NotAccepted, NotConfirmed, Interrupted, Cancelled]}
+                  stoppedAt: {type: string, enum: [WaitingForSite, PreparingServer, StartingInstaller, WritingDisk, FirstBoot]}
+                  cause:
+                    type: object
+                    required: [reason, message]
+                    properties:
+                      reason: {type: string, minLength: 1, maxLength: 64}
+                      side: {type: string, enum: [NeedsYou, ProviderSide]}
+                      message: {type: string, minLength: 1, maxLength: 256}
+                  diskEffect: {type: string, enum: [NothingSent, Unchanged, MayHaveChanged, Written]}
+                  diskProof: {type: string, maxLength: 64}
+                  retry:
+                    type: object
+                    required: [safety]
+                    properties:
+                      safety: {type: string, enum: [Safe, AfterFix, Unsafe]}
+                      reason: {type: string, maxLength: 256}
+                  next: {type: string, enum: [TryAgain, Reinstall, ChooseImage, FixKeys, InstallWithoutKeys, ReplaceWorkload, NewMachine, ContactSupport, None]}
+              progress:
+                type: object
+                description: The install's five customer steps, from admission on.
+                required: [steps]
+                properties:
+                  steps:
+                    type: array
+                    maxItems: 5
+                    items:
+                      type: object
+                      required: [name, state]
+                      properties:
+                        name: {type: string, enum: [WaitingForSite, PreparingServer, StartingInstaller, WritingDisk, FirstBoot]}
+                        state: {type: string, enum: [Pending, Running, Stopping, Done, Skipped, Failed, Cancelled, Unknown]}
+                        startedAt: {type: string, format: date-time}
+                        endedAt: {type: string, format: date-time}
+                  lastReportAt: {type: string, format: date-time}
+                  reportExpected: {type: boolean}
+                  stepDeadline: {type: string, format: date-time}
+                  deadline: {type: string, format: date-time}
+              replacedBy:
+                type: object
+                description: The later Installation that succeeded and replaced this one.
+                required: [name]
+                properties: {name: {type: string, minLength: 1}}
+              replacedAt: {type: string, format: date-time}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}
@@ -1094,11 +1231,27 @@ spec:
                 (!has(self.definition) || self.definition == oldSelf.definition) &&
                 (!has(self.source) || self.source == oldSelf.source)
               message: an image's definition and source are immutable
+            # The fields are optional in the schema, so a definition published
+            # before them still validates when its availability changes.
+            - rule: oldSelf.hasValue() || !has(self.definition) || (has(self.definition.displayName) && has(self.definition.buildDate))
+              optionalOldSelf: true
+              message: a new image definition needs a displayName and a buildDate
             properties:
               definition:
                 type: object
                 required: [family, version, architecture, firmwareModes, digest]
                 properties:
+                  displayName:
+                    type: string
+                    description: The plain-text label customers see. Required on a new definition.
+                    minLength: 1
+                    maxLength: 63
+                    pattern: '^[^\s\p{C}\p{Z}]([^\p{C}\p{Zl}\p{Zp}]*[^\s\p{C}\p{Z}])?$'
+                  buildDate:
+                    type: string
+                    description: The day the provider built this release, as YYYY-MM-DD with no zone. Required on a new definition.
+                    format: date
+                    pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                   httpsInstall:
                     type: object
                     required: [osReference]

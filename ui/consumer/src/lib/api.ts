@@ -1,5 +1,5 @@
 import { ApiError } from './api-error';
-import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
+import { installsChanging, samePredecessor, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
 import {
   SSH_KEYS_BOOTSTRAP,
@@ -14,7 +14,6 @@ import {
   isSettling,
   toCatalog,
   toMachineDetail,
-  toMachine,
   type MachineDetail,
   type CatalogOffering,
   type Machine,
@@ -125,14 +124,15 @@ async function listAll<T>(projectId: string, path: string, signal?: AbortSignal)
   );
 }
 
-export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<Machine[]> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachine);
-  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachine);
+// The list shows the same status as each Machine's page, which reads its conditions.
+export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<MachineDetail[]> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachineDetail);
+  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachineDetail);
 }
 
 export function useMachines(
   projectId: string | undefined
-): UseQueryResult<Machine[], ApiError> {
+): UseQueryResult<MachineDetail[], ApiError> {
   return useQuery({
     queryKey: [PLUGIN_ID, 'machines', projectId],
     enabled: !!projectId,
@@ -351,6 +351,25 @@ export function useInstalls(
   });
 }
 
+/** The list's installs keep the base interval, by page; a 403 stops them. */
+export const projectInstallsInterval = (data: Install[] | undefined, error: unknown): number | false =>
+  error instanceof ApiError && error.status === 403 ? false : pollInterval(REFETCH_INTERVAL_MS, pagesOf(data));
+
+/**
+ * Every Installation in the project, for the Machines list. Its own key, so it
+ * keeps its own interval beside a Machine page's read; an install's change
+ * invalidates both. A 403 is an answer, so the list stops asking.
+ */
+export function useProjectInstalls(projectId: string | undefined): UseQueryResult<Install[], ApiError> {
+  return useQuery({
+    queryKey: [...installsKey(projectId), 'list'],
+    enabled: !!projectId,
+    queryFn: ({ signal }) => fetchInstalls(projectId as string, signal),
+    refetchInterval: ({ state: { data, error } }) => projectInstallsInterval(data, error),
+    ...MACHINE_QUERY,
+  });
+}
+
 export async function fetchImages(projectId: string, signal?: AbortSignal): Promise<OsImage[]> {
   if (USE_FIXTURES) return (await import('./install-fixtures')).fixtureImages(projectId).map(toImage);
   return (await listAll<MachineImage>(projectId, IMAGES_PATH, signal)).map(toImage);
@@ -367,6 +386,8 @@ export function useImages(projectId: string | undefined): UseQueryResult<OsImage
 }
 
 export interface CreateInstallInput {
+  /** Chosen when the dialog opens, so a second click or a retry after a lost answer finds the first request. */
+  name: string;
   machineName: string;
   image: string;
   keys: string[];
@@ -374,11 +395,20 @@ export interface CreateInstallInput {
   predecessor: ExpectedPredecessor;
 }
 
+// The letters Kubernetes uses for generateName, which spell no words.
+const NAME_LETTERS = 'bcdfghjklmnpqrstvwxz2456789';
+
+/** A new Installation name: the Machine's, cut to fit, and five random letters. */
+export function newInstallName(machineName: string): string {
+  const random = [...crypto.getRandomValues(new Uint8Array(5))].map((n) => NAME_LETTERS[n % NAME_LETTERS.length]).join('');
+  return `${machineName.slice(0, 63 - 6).replace(/[-.]+$/, '')}-${random}`;
+}
+
 export function toRawInstallation(input: CreateInstallInput): NewInstallation {
   return {
     apiVersion: 'metal.datumapis.com/v1alpha1',
     kind: 'Installation',
-    metadata: { generateName: `${input.machineName}-`, namespace: MACHINE_NAMESPACE },
+    metadata: { name: input.name, namespace: MACHINE_NAMESPACE },
     spec: {
       machineRef: { name: input.machineName },
       imageRef: { name: input.image },
@@ -389,11 +419,22 @@ export function toRawInstallation(input: CreateInstallInput): NewInstallation {
   };
 }
 
-// What the API's refusals of an Installation mean. The one for a bad key also
-// speaks of a private key, so the private key comes first.
+/** Whether an Installation found under the request's name is that request. */
+export function sameRequest(found: Installation, input: CreateInstallInput): boolean {
+  const { spec } = found;
+  const keys = spec.sshAuthorizedKeys ?? [];
+  return (
+    spec.machineRef.name === input.machineName &&
+    spec.imageRef.name === input.image &&
+    samePredecessor(spec.expectedPredecessor, input.predecessor) &&
+    keys.length === input.keys.length &&
+    keys.every((key, index) => key === input.keys[index])
+  );
+}
+
+// What the API's refusals of an Installation's keys mean. The one for a bad
+// key also speaks of a private key, so the private key comes first.
 const INSTALL_REFUSALS: [RegExp, string][] = [
-  // The second is an admission webhook from before #881.
-  [/unknown field|did not read the Secret in spec\.bootstrapConfigRef/i, INSTALL_WORDS.errors.keysUnsupported],
   [/holds a private key/i, INSTALL_WORDS.errors.privateKey],
   [/sshAuthorizedKeys(: Too many| has \d+ entries)/i, INSTALL_WORDS.errors.tooManyKeys],
   [/sshAuthorizedKeys(\[\d+\]: Too long| has \d+ characters)/i, INSTALL_WORDS.errors.keyTooLong],
@@ -416,15 +457,47 @@ function installError(error: unknown): ApiError {
   return new ApiError(status, known?.[1] ?? (status === 403 ? errors.forbidden : errors.refused));
 }
 
+/** The Installation of this name, or undefined when there is none. */
+async function getInstallation(projectId: string, name: string): Promise<Installation | undefined> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.get(name);
+  try {
+    return await proxyFetch<Installation>(projectId, `${INSTALLATIONS_PATH}/${encodeURIComponent(name)}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The request's name is taken: by this same request, sent before, whose
+ * answer was lost or which a second click sent again, or by another.
+ */
+async function alreadyCreated(projectId: string, input: CreateInstallInput): Promise<void> {
+  const found = await getInstallation(projectId, input.name).catch(() => {
+    throw new ApiError(0, INSTALL_WORDS.errors.unconfirmed);
+  });
+  if (found && sameRequest(found, input)) return;
+  throw new ApiError(409, found ? INSTALL_WORDS.errors.nameTaken : INSTALL_WORDS.errors.unconfirmed);
+}
+
 // Strict, so an API that does not know a key field refuses the request. By
 // default it would drop the keys, and Fleet would erase the disk and install a
-// system no one can sign in to.
+// system no one can sign in to. With keys the request is tried first as a dry
+// run, as the command line does, so the admission webhook checks them before
+// anything is stored.
 export async function createInstall(projectId: string, input: CreateInstallInput): Promise<void> {
   const installation = toRawInstallation(input);
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.create(installation);
+  if (USE_FIXTURES) {
+    const store = (await import('./fixtures')).fixtureInstalls;
+    if (store.get(input.name)) return alreadyCreated(projectId, input);
+    return store.create(installation);
+  }
+  const post = (query: string) => proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?${query}`, { method: 'POST', body: installation });
   try {
-    await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}?fieldValidation=Strict`, { method: 'POST', body: installation });
+    if (input.keys.length > 0) await post('dryRun=All&fieldValidation=Strict');
+    await post('fieldValidation=Strict');
   } catch (error) {
+    if (error instanceof ApiError && error.status === 409) return alreadyCreated(projectId, input);
     throw installError(error);
   }
 }
@@ -434,35 +507,22 @@ function refreshInstalls(queryClient: QueryClient, projectId: string | undefined
   refreshMachines(queryClient, projectId);
 }
 
-// Both writes read again whatever the answer was: a request that failed on the
+/** Reads the project's installs from the API now, never from the cache, and shows the page what it found. */
+export function useReadInstalls(projectId: string | undefined): () => Promise<Install[]> {
+  const queryClient = useQueryClient();
+  return async () => {
+    const installs = await fetchInstalls(projectId as string);
+    queryClient.setQueryData(installsKey(projectId), installs);
+    return installs;
+  };
+}
+
+// The write reads again whatever the answer was: a request that failed on the
 // way back may have been carried out.
 export function useCreateInstall(projectId: string | undefined): UseMutationResult<void, ApiError, CreateInstallInput> {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input) => createInstall(projectId as string, input),
-    onSettled: () => refreshInstalls(queryClient, projectId),
-  });
-}
-
-/** The Installation as the page last read it: Cancel applies to exactly that version. */
-export type CancelInstallInput = Pick<Install, 'name' | 'uid' | 'resourceVersion'>;
-
-// Cancel deletes the Installation, which stops nothing once Fleet has created
-// the server job. The preconditions refuse the delete (409) when the
-// Installation changed since it was read. Fleet creates the job just before it
-// writes status, so a small gap remains in which a cancel comes too late.
-export async function cancelInstall(projectId: string, { name, uid, resourceVersion }: CancelInstallInput): Promise<void> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureInstalls.cancel(name, resourceVersion);
-  await proxyFetch<unknown>(projectId, `${INSTALLATIONS_PATH}/${encodeURIComponent(name)}`, {
-    method: 'DELETE',
-    body: { apiVersion: 'v1', kind: 'DeleteOptions', preconditions: { uid, resourceVersion } },
-  });
-}
-
-export function useCancelInstall(projectId: string | undefined): UseMutationResult<void, ApiError, CancelInstallInput> {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (input) => cancelInstall(projectId as string, input),
     onSettled: () => refreshInstalls(queryClient, projectId),
   });
 }

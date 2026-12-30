@@ -1,29 +1,12 @@
-// What a Machine's Operating system slot shows, worked out from the project's
-// Installations. Installations outlive their Machine and names get reused, so
-// everything here starts from the ones that belong to this Machine.
+// A Machine's Installations, as the page reads them. The Machine's own
+// status.operatingSystem says what is on the disk and which install waits,
+// runs or last failed (ui/shared/machine-status.ts reads it); this file finds
+// those Installations, and what the page may offer next.
 
 import { findCondition } from '../../shared/conditions';
-import {
-  BOOTSTRAP_NOCLOUD,
-  INSTALLATION_DISK,
-  type ExpectedPredecessor,
-  type Installation,
-  type MachineImage,
-} from '../../shared/installation-api';
-import {
-  ALLOCATION_ONLY_REASON,
-  INSTALL_FAILURE_ADVICE,
-  INSTALL_FAILURE_DEFAULT,
-  INSTALL_FAILURE_WORDS,
-  INSTALL_WAIT_DEFAULT,
-  INSTALL_WAIT_WORDS,
-  INSTALL_WORDS,
-  RELEASE_BLOCKED_REASON,
-  RELEASE_REASONS,
-  SERVER_TAKEN_BACK_REASON,
-  reclaimedCondition,
-} from '../../shared/wording';
-import { INSTALLS_OFFERED } from './install-switch';
+import { BOOTSTRAP_NOCLOUD, type ExpectedPredecessor, type Installation, type MachineImage } from '../../shared/installation-api';
+import { buildWords, readInstallationOutcome, type DriveView, type OsImageView, type OsStatusView } from '../../shared/machine-status';
+import { ALLOCATION_ONLY_REASON, RELEASE_BLOCKED_REASON, RELEASE_REASONS } from '../../shared/wording';
 import { isExistingSystem, serverGone, type Machine, type MachineDetail } from './types';
 
 export interface Login {
@@ -32,7 +15,7 @@ export interface Login {
   address?: string;
 }
 
-/** An Installation without its messages, which are never shown. */
+/** An Installation, with the fields the page decides on. `raw` is for the shared readers. */
 export interface Install {
   name: string;
   uid?: string;
@@ -44,26 +27,15 @@ export interface Install {
   keys: string[];
   /** The Installation this one asked to replace. */
   replaces?: string;
-  phase: 'waiting' | 'installing' | 'installed' | 'failed';
+  /** Ended means Ready, Failed or Replaced. */
+  phase: 'waiting' | 'installing' | 'ended';
   /** A server job exists, so deleting the Installation no longer stops it. */
   hasJob: boolean;
-  /** Fleet admitted it, and its site has reported no step. It may be running, so it counts as installing. */
-  startUnknown: boolean;
   deleting: boolean;
-  reason?: string;
   createdAt?: string;
-  /** When Fleet created the server job. */
-  startedAt?: string;
-  endedAt?: string;
-  /** False only when this install is known to have left the disk alone. */
-  touchedDisk: boolean;
-  lastRunUID?: string;
   login?: Login;
+  raw: Installation;
 }
-
-// The reasons that end the second of two installs asked for at about the same
-// time. Fleet refuses it before it runs.
-const SECOND_REASONS = new Set(['PredecessorMismatch', 'PredecessorUnknown']);
 
 const LINUX_USER = /^[a-z_][a-z0-9_-]{0,31}$/;
 const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/;
@@ -83,22 +55,11 @@ function toLogin(login: { user?: unknown; address?: unknown } | undefined): Logi
   return typeof address === 'string' && isAddress(address) ? { user, address } : undefined;
 }
 
+const ENDED = new Set(['Ready', 'Failed', 'Replaced']);
+
 export function toInstall(raw: Installation): Install {
   const status = raw.status ?? {};
-  const conditions = status.conditions ?? [];
-  const accepted = findCondition(conditions, 'Accepted');
-  const ready = findCondition(conditions, 'Ready');
-  const reason = ready?.reason ?? accepted?.reason;
-  const phase: Install['phase'] =
-    status.phase === 'Ready'
-      ? 'installed'
-      : status.phase === 'Failed'
-        ? 'failed'
-        : status.phase === 'Installing' && reason !== 'AwaitingAdmission'
-          ? 'installing'
-          : 'waiting';
-  const refused = accepted?.status === 'False' || SECOND_REASONS.has(reason ?? '');
-  const ended = phase === 'installed' || phase === 'failed';
+  const ended = ENDED.has(status.phase ?? '');
   return {
     name: raw.metadata.name,
     uid: raw.metadata.uid,
@@ -108,32 +69,18 @@ export function toInstall(raw: Installation): Install {
     image: raw.spec.imageRef.name,
     keys: raw.spec.sshAuthorizedKeys ?? [],
     replaces: raw.spec.expectedPredecessor?.type === 'Installation' ? raw.spec.expectedPredecessor.name : undefined,
-    phase,
+    phase: ended ? 'ended' : status.phase === 'Installing' ? 'installing' : 'waiting',
     // A phase this page does not know may have a job.
     hasJob: !!status.resolvedImage || (!!status.phase && status.phase !== 'Pending'),
-    startUnknown: phase === 'installing' && ready?.reason === 'InstallationAdmitted',
     deleting: !!raw.metadata.deletionTimestamp,
-    reason,
     createdAt: raw.metadata.creationTimestamp,
-    startedAt: accepted?.status === 'True' ? accepted.lastTransitionTime : undefined,
-    // A refusal has no completedAt.
-    endedAt: ended ? (status.completedAt ?? accepted?.lastTransitionTime ?? raw.metadata.creationTimestamp) : undefined,
-    // Without a value, only a refusal proves the disk was left alone. A resolved
-    // image means a server job existed, and InstallationConflict that one Fleet
-    // did not expect does.
-    touchedDisk:
-      status.disk !== INSTALLATION_DISK.unchanged &&
-      !(refused && !status.disk && !status.resolvedImage && reason !== 'InstallationConflict'),
-    lastRunUID: status.lastRunUID,
-    login: phase === 'installed' ? toLogin(status.login) : undefined,
+    login: status.phase === 'Ready' ? toLogin(status.login) : undefined,
+    raw,
   };
 }
 
 export const at = (time: string | undefined) => (time ? Date.parse(time) || 0 : 0);
-const isActive = (install: Install) => install.phase === 'waiting' || install.phase === 'installing';
-export const isSecond = (install: Install) => install.phase === 'failed' && SECOND_REASONS.has(install.reason ?? '');
-/** The server was taken back before the install ran. Its Machine never gets another. */
-export const isTakenBack = (install: Install) => install.phase === 'failed' && install.reason === SERVER_TAKEN_BACK_REASON;
+const isActive = (install: Install) => install.phase !== 'ended';
 
 /** Whether an install is for this Machine, not another or an earlier one of its name. */
 export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, install: Install): boolean {
@@ -146,54 +93,17 @@ export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, 
   );
 }
 
-export type OsState =
-  /** Nothing was ever installed, as far as the records say. */
-  | { kind: 'none' }
-  | { kind: 'no-server' }
-  /** An install was asked for, and the server was taken back before it ran. */
-  | { kind: 'taken-back'; install: Install }
-  /** Only refused seconds are left, and what ran before them may have changed the disk. */
-  | { kind: 'disk-changed' }
-  | { kind: 'waiting' | 'installing'; install: Install }
-  /** `install` is absent when its record is gone or is another Machine's. */
-  | {
-      kind: 'installed';
-      install?: Install;
-      /** Something since may have changed the disk, so this system may be gone. */
-      touched?: boolean;
-    }
-  | {
-      kind: 'failed';
-      install: Install;
-      /** An earlier install had succeeded. */
-      reinstall: boolean;
-      /** Any install since the last success may have changed the disk. */
-      touched: boolean;
-      /** The last success, when nothing since may have touched the disk. */
-      previous?: Install;
-    };
-
-export interface OsView {
-  state: OsState;
-  /** Another install asked for at about the same time, which waits or was refused. */
-  second?: 'waiting' | 'refused';
-  /** The Machine does not name the finished install yet, so its predecessor is not known. */
-  settling: boolean;
+/** The Installation the OS status names, when it is this Machine's and was read. */
+export function namedInstall(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, installs: Install[] | undefined, name: string | undefined): Install | undefined {
+  return name ? installs?.find((install) => install.name === name && belongsTo(machine, install)) : undefined;
 }
-
-type OsMachine = Pick<MachineDetail, 'name' | 'uid' | 'createdAt' | 'conditions' | 'currentInstallation' | 'deletingSince'>;
-
-/** A Machine that never gets a server, or lost the one it had. */
-const hasNoFuture = (machine: Pick<MachineDetail, 'conditions'>) =>
-  !!reclaimedCondition(machine.conditions) || findCondition(machine.conditions, 'Accepted')?.status === 'False';
 
 export const isAllocationOnly = (machine: Pick<MachineDetail, 'conditions'>) =>
   findCondition(machine.conditions, 'Ready')?.reason === ALLOCATION_ONLY_REASON;
 
 /**
  * Fleet says that it releases the server, or that the release is blocked or
- * not confirmed. The reason replaces AllocationOnly and the ones that mark an
- * existing system, so nothing may then be said of a disk without an install.
+ * not confirmed.
  */
 export const isReleaseReported = (machine: Pick<MachineDetail, 'conditions'>) =>
   RELEASE_REASONS.has(findCondition(machine.conditions, 'Ready')?.reason ?? '');
@@ -217,179 +127,105 @@ export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deleting
   !isReleaseReported(machine) &&
   !isExistingSystem(machine);
 
-export function osView(machine: OsMachine, installs: Install[]): OsView {
-  const mine = installs.filter((install) => belongsTo(machine, install));
+/** An install of this Machine that has not ended, which a new one would queue behind. */
+export const unfinishedInstall = (machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, installs: Install[] | undefined) =>
+  installs?.find((install) => isActive(install) && belongsTo(machine, install));
 
-  // Fleet can refuse the second while the first still runs, so it may end before the first does.
-  const refusedSince = (install: Install) => mine.some((other) => isSecond(other) && at(other.createdAt) >= at(install.createdAt));
-
-  // The one that runs comes first, then one with a job, then the oldest.
-  const rank = (install: Install) => (install.phase === 'installing' ? 0 : install.hasJob ? 1 : 2);
-  const active = mine.filter(isActive).sort((a, b) => rank(a) - rank(b) || at(a.createdAt) - at(b.createdAt));
-  if (active.length > 0) {
-    const [install] = active;
-    return {
-      state: { kind: install.phase === 'installing' ? 'installing' : 'waiting', install },
-      second: active.length > 1 ? 'waiting' : refusedSince(install) ? 'refused' : undefined,
-      settling: false,
-    };
-  }
-
-  // The install can say so before the Machine does. It is final for both, so
-  // nothing is offered and no earlier install or login shows.
-  const [takenBack] = mine.filter(isTakenBack).sort((a, b) => at(b.createdAt) - at(a.createdAt));
-  if (takenBack) return { state: { kind: 'taken-back', install: takenBack }, settling: false };
-
-  // The server is gone, and may be someone else's now: its login must not show.
-  // A Machine being released keeps its last state, unless its server was lost or taken back.
-  if (serverGone(machine) || (!isBound(machine) && !machine.deletingSince)) return { state: { kind: 'no-server' }, settling: false };
-
-  // Oldest first. The refused second ends after the one that ran, so it comes last on a tie.
-  const ended = mine
-    .filter((install) => !isActive(install))
-    .sort((a, b) => at(a.endedAt) - at(b.endedAt) || Number(isSecond(a)) - Number(isSecond(b)) || at(a.createdAt) - at(b.createdAt));
-  const second = ended.length > 0 && refusedSince(ended[ended.length - 1]) ? 'refused' : undefined;
-
-  const named = machine.currentInstallation;
-  const succeeded = ended.filter((install) => install.phase === 'installed');
-  const newest = succeeded[succeeded.length - 1];
-  const recorded = succeeded.find((install) => install.name === named);
-  // Fleet names the install on the Machine first, but the page reads the two
-  // apart, so a newer success may not be named yet.
-  const current = !named || (recorded && at(newest.endedAt) > at(recorded.endedAt)) ? newest : recorded;
-  const settling = !!current && current.name !== named;
-
-  const since = ended.filter((install) => {
-    if (install.phase !== 'failed') return false;
-    if (current) return at(install.createdAt) >= at(current.createdAt) || at(install.endedAt) > at(current.endedAt);
-    // Without the last success's record there is no time to compare with.
-    return !named || install.replaces === named;
-  });
-  // lastRunUID can name an install that ran and whose record was deleted since.
-  const known = new Set(mine.map((install) => install.uid));
-  const failures = since.filter((install) => !isSecond(install));
-  const touched =
-    since.some(({ touchedDisk, lastRunUID }) => touchedDisk || (!!lastRunUID && lastRunUID !== 'None' && !known.has(lastRunUID))) ||
-    // Fleet gives this reason only after a run that may have changed the server.
-    // Without a failure to show for it, that run's record was deleted.
-    (failures.length === 0 && since.some(({ reason }) => reason === 'PredecessorUnknown'));
-  if (failures.length > 0) {
-    return {
-      state: {
-        kind: 'failed',
-        install: failures[failures.length - 1],
-        reinstall: !!current || !!named,
-        touched,
-        previous: touched ? undefined : current,
-      },
-      second,
-      settling,
-    };
-  }
-  if (current || named) {
-    return {
-      state: { kind: 'installed', install: current && { ...current, login: touched ? undefined : current.login }, touched: touched || undefined },
-      second,
-      settling,
-    };
-  }
-  return { state: { kind: touched ? 'disk-changed' : isBound(machine) ? 'none' : 'no-server' }, second, settling };
+/**
+ * The one install the page offers now, if any, with the checks the command
+ * line makes before it sends one. Nothing while another install of the
+ * Machine has not ended, and no first install while an earlier one reads
+ * Ready without being the current one. Try again only when the failed
+ * install's outcome says a retry is safe and the OS is not unknown; otherwise
+ * a failure is replaced by a reinstall, or a first install.
+ */
+export function installAction(machine: MachineDetail, installs: Install[] | undefined): 'install' | 'reinstall' | 'retry' | undefined {
+  const os = machine.os;
+  if (!os || !canInstall(machine) || unfinishedInstall(machine, installs)) return undefined;
+  if (os.state === 'Waiting' || os.state === 'Installing' || os.state === 'Reinstalling' || os.state === 'Erasing') return undefined;
+  if (!machine.currentInstallation && installs?.some((install) => install.raw.status?.phase === 'Ready' && belongsTo(machine, install))) return undefined;
+  // OS unknown: some attempt since the last success may have changed the disk,
+  // not only the newest one, so only a reinstall replaces what is there.
+  if (os.state === 'Unknown') return 'reinstall';
+  const failed = namedInstall(machine, installs, os.lastFailure?.installation);
+  if (failed && readInstallationOutcome(failed.raw)?.retry?.safe) return 'retry';
+  return os.state === 'NotInstalled' ? 'install' : 'reinstall';
 }
 
-/** The one install the page offers now, if any. */
-export function installAction(machine: MachineDetail, { state, settling }: OsView): 'install' | 'reinstall' | 'retry' | undefined {
-  if (!INSTALLS_OFFERED || settling || !canInstall(machine)) return undefined;
-  switch (state.kind) {
-    case 'none':
-    case 'disk-changed':
-      return 'install';
-    case 'installed':
-      return 'reinstall';
-    case 'failed':
-      return 'retry';
-    default:
-      return undefined;
-  }
+/**
+ * What an install would do to the disk, as the dialog says it: a first
+ * install writes the boot disk; a reinstall replaces what the OS status says
+ * is there; with the OS unknown, whatever is there.
+ */
+export interface InstallPlan {
+  mode: 'first' | 'replace' | 'unknown';
+  /** The image a reinstall replaces. */
+  replaces?: OsImageView;
+  /** The drive an install writes, when the Machine reports it. */
+  boot?: DriveView;
+  /** The server has drives besides the boot disk. */
+  otherDrives: boolean;
+  /** Power is set to Off, so the install powers the server on and off again. */
+  powersOn: boolean;
 }
 
-/** An operating system Fleet installed is on the disk, as far as the records say. */
-export const hasSystem = ({ state }: OsView) =>
-  (state.kind === 'installed' && !state.touched) || (state.kind === 'failed' && state.reinstall && !state.touched);
+export function installPlan(machine: MachineDetail): InstallPlan {
+  const os = machine.os;
+  const mode = os?.state === 'Unknown' ? 'unknown' : machine.currentInstallation ? 'replace' : 'first';
+  return {
+    mode,
+    replaces: mode === 'replace' ? os?.current?.image : undefined,
+    boot: machine.drives.find((drive) => drive.boot),
+    otherDrives: machine.drives.length > 1,
+    powersOn: machine.powerIntent === 'Off',
+  };
+}
 
-/** The login the page may show. */
-export const loginOf = ({ state }: OsView): Login | undefined =>
-  state.kind === 'installed' ? state.install?.login : state.kind === 'failed' ? state.previous?.login : undefined;
+const OS_MOVING = new Set<OsStatusView['state']>(['Waiting', 'Installing', 'Reinstalling', 'Erasing']);
 
-/** Whether the page should read again soon: an install waits, runs or just finished. */
-export function installsChanging(machine: OsMachine, installs: Install[]): boolean {
-  if (hasNoFuture(machine)) return false;
-  const { state, settling } = osView(machine, installs);
-  return settling || state.kind === 'waiting' || state.kind === 'installing';
+/** Whether the page should read again soon: an install waits or runs, or the disks are being erased. */
+export function installsChanging(machine: MachineDetail, installs: Install[]): boolean {
+  if (machine.os && OS_MOVING.has(machine.os.state)) return true;
+  return installs.some((install) => isActive(install) && belongsTo(machine, install));
 }
 
 /** Whether a server job of this Machine has not ended, so a release has to wait for it. */
 export const hasRunningJob = (machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, installs: Install[]) =>
   installs.some((install) => isActive(install) && install.hasJob && belongsTo(machine, install));
 
-/**
- * Whether Cancel is offered: only while no server job shows. Fleet creates the
- * job just before it writes status, so a cancel can still come too late.
- */
-export const canCancel = (install: Install) =>
-  install.phase === 'waiting' && !install.hasJob && !install.deleting && !!install.uid && !!install.resourceVersion;
-
-export const waitReason = (install: Install) => INSTALL_WAIT_WORDS[install.reason ?? ''] ?? INSTALL_WAIT_DEFAULT;
-
-// These reasons' words say that nothing was installed, which can't be said of an
-// install that may have changed the disk.
-const NOTHING_INSTALLED_REASONS = new Set(['SSHLoginUnavailable', SERVER_TAKEN_BACK_REASON]);
-export const saysNothingInstalled = ({ reason = '', touchedDisk }: Install) => NOTHING_INSTALLED_REASONS.has(reason) && !touchedDisk;
-function failureCause({ reason = '', touchedDisk }: Install): string {
-  if (touchedDisk && reason === SERVER_TAKEN_BACK_REASON) return INSTALL_WORDS.takenBackUnrecorded;
-  if (touchedDisk && NOTHING_INSTALLED_REASONS.has(reason)) return INSTALL_FAILURE_DEFAULT;
-  return INSTALL_FAILURE_WORDS[reason] ?? INSTALL_FAILURE_DEFAULT;
-}
-
-/** Why an install failed, and what to do about it while the page offers installs, or where else to do it. */
-export function failureReason(install: Install): string {
-  const elsewhere = install.reason === 'WorkloadNotAcknowledged';
-  const advice = INSTALLS_OFFERED || elsewhere ? INSTALL_FAILURE_ADVICE[install.reason ?? ''] : undefined;
-  return [failureCause(install), advice].filter(Boolean).join(' ');
-}
-
 /** What a new install replaces, as the page shows it now. Fleet refuses it if that changed. */
 export const predecessorOf = (machine: Pick<MachineDetail, 'currentInstallation'>): ExpectedPredecessor =>
   machine.currentInstallation ? { type: 'Installation', name: machine.currentInstallation } : { type: 'None' };
+
+const predecessorName = (p: ExpectedPredecessor | undefined) => (p?.type === 'Installation' ? p.name : '');
+
+/** Whether two predecessors name the same thing. */
+export const samePredecessor = (a: ExpectedPredecessor | undefined, b: ExpectedPredecessor | undefined) =>
+  a?.type === b?.type && predecessorName(a) === predecessorName(b);
 
 // ---- Images ----
 
 export interface OsImage {
   name: string;
-  /** Such as "Debian 12"; the image's own name until its definition is known. */
+  /** Such as "Debian 12": the catalog's display name, or the image's own name without one. */
   label: string;
-  /** Published now, and able to take SSH keys. Fleet refuses any other. */
+  /** Such as "15 Dec build"; absent for an image published without a build date. */
+  build?: string;
+  /** Published and resolved now. The command line refuses any other. */
   offered: boolean;
+  /** Takes SSH keys for a login user. An image that takes none gets no keys. */
+  takesKeys: boolean;
 }
 
-const familyName = (family: string) =>
-  family
-    .split('-')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-
+// The command line's availability check: resolved, and Available True.
 export function toImage(raw: MachineImage): OsImage {
   const definition = raw.status?.resolved;
   return {
     name: raw.metadata.name,
-    label: definition ? `${familyName(definition.family)} ${definition.version}` : raw.metadata.name,
-    offered:
-      !raw.metadata.deletionTimestamp &&
-      findCondition(raw.status?.conditions ?? [], 'Available')?.status === 'True' &&
-      !!definition?.bootstrapFormats?.includes(BOOTSTRAP_NOCLOUD) &&
-      // Fleet's own rule for the user, which refuses any other.
-      LINUX_USER.test(definition.loginUser ?? ''),
+    label: definition?.displayName || raw.metadata.name,
+    build: buildWords(definition?.buildDate),
+    offered: !raw.metadata.deletionTimestamp && !!definition && findCondition(raw.status?.conditions ?? [], 'Available')?.status === 'True',
+    // Fleet's own rule for SSH keys, which refuses keys for any other.
+    takesKeys: !!definition?.bootstrapFormats?.includes(BOOTSTRAP_NOCLOUD) && LINUX_USER.test(definition.loginUser ?? ''),
   };
 }
-
-export const imageLabel = (name: string, images: OsImage[] | undefined) =>
-  images?.find((image) => image.name === name)?.label ?? name;

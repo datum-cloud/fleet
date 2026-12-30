@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@module-federation/dts-plugin>adm-zip': 0.6.1
+  '@module-federation/dts-plugin>adm-zip': 0.6.3
   '@module-federation/dts-plugin>undici': 7.30.5
   semver@6: ^6.3.2
   dompurify: '>=3.5.0'
@@ -199,8 +199,8 @@ importers:
         specifier: ^1.21.3
         version: 1.21.5(zod@4.6.7)
       '@datum-cloud/datum-ui':
-        specifier: ^3.5.0
-        version: 3.7.1(384b7e5d73e88600c9d97485257fbae5)
+        specifier: 3.17.0
+        version: 3.17.0(384b7e5d73e88600c9d97485257fbae5)
       '@tanstack/react-query':
         specifier: 5.101.4
         version: 5.101.4(react@19.2.9)
@@ -500,13 +500,13 @@ packages:
   '@date-fns/tz@1.5.0':
     resolution: {integrity: sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg==}
 
-  '@datum-cloud/datum-ui-assistant-core@0.1.0':
-    resolution: {integrity: sha512-k/d17fVwYDt/DswVuWOCWo6hsAUJ/Y1hLeambRb3PckUqXnU+RdXJpYi62gNqHLpUZdU7rmmsVOohxyhFoxX0w==}
+  '@datum-cloud/datum-ui-assistant-core@0.3.0':
+    resolution: {integrity: sha512-f2hJoq0yucntxWWmGDy7YXmu/6/NzBJtXf+ajqJhK/bJR30xaQZLYB+S11DM0IugEJ3TPJE4DFvb6DohOzkpEg==}
     peerDependencies:
       ai: '>=7 <8'
 
-  '@datum-cloud/datum-ui@3.7.1':
-    resolution: {integrity: sha512-ZwuQ6d7rYEn9Psw/xUruyE/Rj3OVqxpbkgspM5YeATaPRnhqm0cVwGcRlIBWaJ+165BIUh5lFY9nnmSLXaqu1A==}
+  '@datum-cloud/datum-ui@3.17.0':
+    resolution: {integrity: sha512-jHMM8W+DauDCmLwbdOsKpohIG/p9+nq0iHN3cenlGzLE6F9+SkbWxotlFkv4LDy5iBliIx+Qjygeu8/mF2HzVg==}
     peerDependencies:
       '@conform-to/react': '>=1.19.4 <2'
       '@conform-to/zod': '>=1.19.4 <2'
@@ -599,8 +599,6 @@ packages:
       leaflet.markercluster:
         optional: true
       monaco-editor:
-        optional: true
-      motion:
         optional: true
       nprogress:
         optional: true
@@ -1750,8 +1748,8 @@ packages:
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
 
-  adm-zip@0.6.1:
-    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+  adm-zip@0.6.3:
+    resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
     engines: {node: '>=14.0'}
 
   agent-base@7.1.4:
@@ -3029,13 +3027,13 @@ snapshots:
 
   '@date-fns/tz@1.5.0': {}
 
-  '@datum-cloud/datum-ui-assistant-core@0.1.0(ai@7.0.158(zod@4.6.7))':
+  '@datum-cloud/datum-ui-assistant-core@0.3.0(ai@7.0.158(zod@4.6.7))':
     dependencies:
       ai: 7.0.158(zod@4.6.7)
 
-  '@datum-cloud/datum-ui@3.7.1(384b7e5d73e88600c9d97485257fbae5)':
+  '@datum-cloud/datum-ui@3.17.0(384b7e5d73e88600c9d97485257fbae5)':
     dependencies:
-      '@datum-cloud/datum-ui-assistant-core': 0.1.0(ai@7.0.158(zod@4.6.7))
+      '@datum-cloud/datum-ui-assistant-core': 0.3.0(ai@7.0.158(zod@4.6.7))
       '@radix-ui/react-avatar': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@radix-ui/react-checkbox': 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@radix-ui/react-collapsible': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
@@ -3057,6 +3055,7 @@ snapshots:
       cmdk: 1.1.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       isomorphic-dompurify: 3.23.0
       lucide-react: 1.65.0(@types/react@19.3.4)(react@19.2.9)
+      motion: 13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       react: 19.2.9
       react-dom: 19.2.9(react@19.2.9)
       tailwind-merge: 3.7.0
@@ -3069,7 +3068,6 @@ snapshots:
       ai: 7.0.158(zod@4.6.7)
       date-fns: 4.4.0
       date-fns-tz: 3.2.0(date-fns@4.4.0)
-      motion: 13.5.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       nuqs: 2.10.3(react-router@8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.2.9(react@19.2.9))(react@19.2.9))(react@19.2.9)
       react-day-picker: 10.0.3(@types/react@19.3.4)(react@19.2.9)
       react-number-format: 5.4.5(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
@@ -3204,7 +3202,7 @@ snapshots:
       '@module-federation/managers': 2.9.3
       '@module-federation/sdk': 2.9.3
       '@module-federation/third-party-dts-extractor': 2.9.3
-      adm-zip: 0.6.1
+      adm-zip: 0.6.3
       isomorphic-ws: 5.0.0(ws@8.21.3)
       typescript: 6.0.3
       undici: 7.30.5
@@ -4095,7 +4093,7 @@ snapshots:
 
   '@workflow/serde@4.1.0': {}
 
-  adm-zip@0.6.1: {}
+  adm-zip@0.6.3: {}
 
   agent-base@7.1.4: {}
 

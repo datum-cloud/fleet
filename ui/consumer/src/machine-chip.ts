@@ -1,8 +1,10 @@
-// The one status beside a machine's name.
+// The one status beside a machine's name. It is about the server; the OS
+// status has its own place on the page.
 
-import { hasSystem, installAction, isBound, type OsView } from './installs';
+import { installAction, isBound, type Install } from './installs';
+import { osInstalling } from '../../shared/machine-status';
 import { isExistingSystem, isSettling, machineHold, machineStatus, serverGone, type MachineDetail, type StatusTone } from './types';
-import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE, REASON_WORDS } from '../../shared/wording';
+import { MACHINE_PAGE_WORDS as PAGE, OS_STATE_WORDS } from '../../shared/wording';
 
 export interface MachineChip {
   label: string;
@@ -14,14 +16,15 @@ export interface MachineChip {
 }
 
 /**
- * `view` is absent while the installs are unknown, and `current` is false when
- * their latest read failed. Then nothing is offered, so the chip does not say
- * that the machine is ready for an install.
+ * `installs` is absent while they are unknown, and `current` is false when
+ * their latest read failed. Then no install is offered, so the chip does not
+ * say that the machine is ready for one.
  *
  * The shared word for a bound machine is Ready, also when nothing can run on
  * it. Here such a machine is only Assigned: to the customer, with its power.
+ * The list has a Power column, so with `inList` the chip leaves the power out.
  */
-export function machineChip(machine: MachineDetail, view: OsView | undefined, current: boolean): MachineChip {
+export function machineChip(machine: MachineDetail, installs: Install[] | undefined, current: boolean, inList = false): MachineChip {
   const { label, tone } = machineStatus(machine);
   const reason = machineHold(machine);
   const why = reason && reason.word !== label ? reason.word : reason?.tooltip;
@@ -31,13 +34,10 @@ export function machineChip(machine: MachineDetail, view: OsView | undefined, cu
     if (lost) return { label: PAGE.server.none, tone: 'warning', moving: false, reason: why };
     return { label, tone, moving: isSettling(machine.word), reason: why };
   }
-  if (view?.state.kind === 'installing') {
-    const label = view.state.install.startUnknown ? INSTALL_WORDS.admittedShort : (REASON_WORDS.Installing.customer ?? '');
-    return { label, tone: 'muted', moving: true };
-  }
-  if (view && machine.powerObserved === 'On' && hasSystem(view)) return { label: PAGE.running, tone: 'running', moving: false };
+  if (osInstalling(machine.os)) return { label: OS_STATE_WORDS.Installing.customer, tone: 'muted', moving: true };
+  if (machine.powerObserved === 'On' && machine.os?.state === 'Installed') return { label: PAGE.running, tone: 'running', moving: false };
   // Fleet prepares nothing on a server it took over as it was.
   if (machine.word === 'preparing' && !isExistingSystem(machine)) return { label, tone, moving: true, reason: why };
-  if (view && current && installAction(machine, view) === 'install') return { label: PAGE.readyForSystem, tone: 'next', moving: false };
-  return { label: PAGE.assigned[machine.powerObserved ?? 'Unknown'], tone: 'ok', moving: false, reason: why };
+  if (installs && current && installAction(machine, installs) === 'install') return { label: PAGE.readyForSystem, tone: 'next', moving: false };
+  return { label: PAGE.assigned[inList ? 'Unknown' : (machine.powerObserved ?? 'Unknown')], tone: 'ok', moving: false, reason: why };
 }

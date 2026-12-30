@@ -45,3 +45,9 @@ spec:
     # Only the offering status reconciler writes offering status: the
     # projects a reserved-only offering reaches through reservations.
     - provider.metal.datumapis.com/machineofferings.updateStatus
+    # The manager records a Machine's results and power changes as Events in
+    # the customer's project, for its History. It names each Event itself and
+    # reads it by name first, because Milo's Events API does not refuse a
+    # second Event of one name. It gets no list or watch on Events.
+    - core.miloapis.com/events.create
+    - core.miloapis.com/events.get

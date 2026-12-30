@@ -55,6 +55,12 @@ type DevicePowerOperationSpec struct {
 	// carries out. Fleet creates at most one operation for each value, so a
 	// restart is never repeated. Staff operations omit it.
 	RestartRequest string `json:"restartRequest,omitempty"`
+	// ReadingAt is the time of the power reading that showed the server
+	// differing from the Machine's powerState, for a provider operation
+	// that applies that setting. Its name ends in the time in Unix
+	// seconds, so one reading never sends two commands. A restart and a
+	// staff operation omit it.
+	ReadingAt *metav1.Time `json:"readingAt,omitempty"`
 }
 
 // ObservedPowerState is a Redfish ComputerSystem PowerState.

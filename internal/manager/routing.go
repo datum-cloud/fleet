@@ -35,6 +35,9 @@ const (
 	RouteAvailability   RouteKind = "ServiceAvailability"
 	RouteImage          RouteKind = "MachineImage"
 	RoutePredecessor    RouteKind = "Predecessor"
+	// RouteInstallationMachine wakes the Machine an Installation is for when
+	// its result changes, so the Machine's OS status follows it.
+	RouteInstallationMachine RouteKind = "InstallationMachine"
 )
 
 // RouteRequest keeps the dependency event itself in the workqueue. Index/List
@@ -80,6 +83,12 @@ func (m Mappers) Route(kind RouteKind) func(context.Context, client.Object) []Ro
 		switch kind {
 		case RouteNetwork, RouteImage, RoutePredecessor:
 			request.Key = object.GetNamespace() + "/" + object.GetName()
+		case RouteInstallationMachine:
+			installation, ok := object.(*fleetv1.Installation)
+			if !ok || installation.Spec.MachineRef.Name == "" {
+				return nil
+			}
+			request.Key = installation.Spec.MachineRef.Name
 		case RouteQuota, RouteInterfaceClaim:
 			// A quota claim or an interface claim names its Machine only by
 			// this label; a claim without it wakes nothing.
@@ -136,6 +145,8 @@ func (m Mappers) ResolveRoute(ctx context.Context, route RouteRequest) ([]Projec
 		return m.installationsByFieldE(ctx, IndexInstallationImage, route.Key)
 	case RoutePredecessor:
 		return m.installationsByFieldE(ctx, IndexInstallationPredecessor, route.Key)
+	case RouteInstallationMachine:
+		return m.machineNamedE(ctx, route.Namespace, route.Key)
 	default:
 		return nil, ErrEventWiringUnavailable
 	}
@@ -168,7 +179,7 @@ func routeObject(route RouteRequest) (client.Object, error) {
 		return &fleetv1.MachineClass{}, nil
 	case RouteProfile:
 		return &fleetv1.MachineProfile{}, nil
-	case RouteInstallation, RoutePredecessor:
+	case RouteInstallation, RoutePredecessor, RouteInstallationMachine:
 		return &fleetv1.Installation{}, nil
 	case RouteImage:
 		return &fleetv1.MachineImage{}, nil

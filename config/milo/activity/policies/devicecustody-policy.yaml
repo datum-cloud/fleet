@@ -16,7 +16,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -39,7 +39,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} created the custody record of server
+        ? 'Datum' : link(actor, actorRef) }} created the custody record of server
         {{ link(audit.objectRef.name, audit.objectRef) }}
 
     # A create with generateName is named only in the response.
@@ -52,7 +52,7 @@ spec:
         && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added custody record {{
+        ? 'Datum' : link(actor, actorRef) }} added custody record {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -72,7 +72,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted the custody record of server
+        ? 'Datum' : link(actor, actorRef) }} deleted the custody record of server
         {{ audit.objectRef.name }}
 
     # Fleet's own writes, such as finalizers, are not described.

@@ -116,10 +116,10 @@ def t(name, kind, a, rule=None, summary=None, no_match=False):
                        responseObject={"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422})
         tests.append({"name": f"{name}, refused", "policy": policy_name(kind), "audit": refused, "exp_no_match": True})
         # A person whose address is in Fleet's domain is still a person, not
-        # Fleet: only system identities read as Fleet.
+        # Datum: only Fleet's system identities read as Datum.
         user = a["user"]["username"]
-        shown_as = "Fleet" if user.startswith("system:") and user.endswith("@fleet.datumapis.com") else user
-        if not (user.startswith("system:") and shown_as != "Fleet") and summary.startswith(shown_as + " "):
+        shown_as = "Datum" if user.startswith("system:") and user.endswith("@fleet.datumapis.com") else user
+        if not (user.startswith("system:") and shown_as != "Datum") and summary.startswith(shown_as + " "):
             tests.append({"name": f"{name}, by a person in Fleet's domain", "policy": policy_name(kind),
                           "audit": dict(a, user={"username": FLEET_DOMAIN_PERSON}), "exp_policy": policy_name(kind), "exp_rule": rule,
                           "exp_summary": FLEET_DOMAIN_PERSON + summary[len(shown_as):]})
@@ -316,7 +316,7 @@ t("Cable added with two lanes", "Cable", audit("Cable", "create", "trunk-a01-b01
   "create-lanes", "alice@example.com added cable Trunk A01 to B01 with 2 lanes")
 t("Cable added, metadata level", "Cable", audit("Cable", "create", cable), "create", f"alice@example.com added cable {cable}")
 t("Cable added by Fleet", "Cable", audit("Cable", "create", cable, user="system:control@fleet.datumapis.com"), "create",
-  f"Fleet added cable {cable}")
+  f"Datum added cable {cable}")
 t("Cable added by another system identity", "Cable", audit("Cable", "create", cable, user="system:serviceaccount:milo-system:importer"),
   "create", f"system:serviceaccount:milo-system:importer added cable {cable}")
 t("Cable reconnected", "Cable", audit("Cable", "patch", cable, req=with_reason({"spec": one_lane}), resp=obj("Cable", cable, one_lane)),
@@ -342,7 +342,7 @@ t("MachineCapacity created off sale", "MachineCapacity", audit("MachineCapacity"
   "create-with-body", f"alice@example.com created the sale settings of server {dev}, off sale")
 t("MachineCapacity created for sale by Fleet", "MachineCapacity", audit("MachineCapacity", "create", cap,
   user="system:control@fleet.datumapis.com", resp=obj("MachineCapacity", cap, on_sale)),
-  "create-with-body", f"Fleet created the sale settings of server {dev}, for sale")
+  "create-with-body", f"Datum created the sale settings of server {dev}, for sale")
 t("MachineCapacity created, metadata level", "MachineCapacity", audit("MachineCapacity", "create", cap), "create",
   f"alice@example.com created sale settings {cap}")
 t("MachineCapacity deleted", "MachineCapacity", audit("MachineCapacity", "delete", cap), "delete",
@@ -389,11 +389,11 @@ allocspec = {"consumerRef": {"apiGroup": "resourcemanager.miloapis.com", "kind":
              "machineCapacityRef": {"namespace": NS, "name": cap}}
 t("MachineAllocation created by Fleet", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com",
   resp=obj("MachineAllocation", alloc, allocspec, labels=dev_uid)),
-  "allocate", f"Fleet allocated server {dev} to machine web-1 in project acme-prod")
+  "allocate", f"Datum allocated server {dev} to machine web-1 in project acme-prod")
 t("MachineAllocation metadata-level create", "MachineAllocation", audit("MachineAllocation", "create", alloc, user="system:control@fleet.datumapis.com"),
-  "create", f"Fleet created allocation {alloc}")
+  "create", f"Datum created allocation {alloc}")
 t("MachineAllocation deleted by Fleet", "MachineAllocation", audit("MachineAllocation", "delete", alloc, user="system:fleet-release-controller@fleet.datumapis.com"),
-  "delete", f"Fleet deleted allocation {alloc}")
+  "delete", f"Datum deleted allocation {alloc}")
 t("MachineAllocation changed by a person", "MachineAllocation", audit("MachineAllocation", "patch", alloc), "update",
   f"alice@example.com changed allocation {alloc}")
 t("MachineAllocation status is not described", "MachineAllocation", audit("MachineAllocation", "update", alloc, sub="status",
@@ -405,28 +405,103 @@ service = {"serviceRequest": {"reason": REASON}}
 for_alloc = {"allocationRef": {"name": alloc}}
 ops = [
     ("DeviceWipe", "wipe", {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1},
-     f"asked to wipe server {dev} under cleaning policy nist-clear", "Wipe of server {s} {o}"),
+     f"asked to wipe server {dev} under cleaning policy nist-clear", "wiped {s}", "a wipe of {s}", "Wipe", True),
     ("DeviceInstallation", "install run", {"deviceRef": {"name": dev}, "image": {"name": "debian-13"}},
-     f"asked for an install run on server {dev} with image debian-13", "Install run on server {s} {o}"),
+     f"asked for an install run on server {dev} with image debian-13", "installed debian-13 on {s}", "a debian-13 install on {s}",
+     "Install", True),
     ("DeviceCommissioning", "qualification run", {"deviceRef": {"name": dev}, "plan": {"name": "burnin-v3"}},
-     f"asked to qualify server {dev} under plan burnin-v3", "Qualification of server {s} {o}"),
+     f"asked to qualify server {dev} under plan burnin-v3", "qualified {s} · Passed", "a qualification of {s}", "Qualification", True),
     ("DevicePowerOperation", "power operation", {"deviceRef": {"name": dev}, "action": "ForceOff"},
-     f"asked to force off server {dev}", "Force off of server {s} {o}"),
+     f"asked to force off server {dev}", "forced off {s}", "a force-off of {s}", "Force-off", False),
     ("DeviceDiskWipe", "disk wipe", {"deviceRef": {"name": dev}, "disks": ["SERIAL-EXAMPLE-2"]},
-     f"asked to wipe disks on server {dev}", "Disk wipe of server {s} {o}"),
+     f"asked to wipe disks on server {dev}", "wiped disks on {s}", "a disk wipe of {s}", "Disk wipe", True),
     ("DeviceBMCReset", "BMC reset", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
-     f"asked to reset the BMC of server {dev}", "BMC reset of server {s} {o}"),
+     f"asked to reset the BMC of server {dev}", "reset the BMC of {s}", "a BMC reset of {s}", "BMC reset", True),
     ("DeviceReleaseRecovery", "release recovery", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1",
                                                    "allocationRef": {"name": alloc}, "expectedHolder": "Release", "expectedFence": 7},
-     f"asked to recover server {dev}", "Recovery of server {s} {o}"),
+     f"asked to recover server {dev}", "recovered {s}", "a recovery of {s}", "Recovery", False),
     ("DeviceWipeRequest", "wipe request", {"deviceRef": {"name": dev}, "expectedSystemUUID": "00000000-0000-4000-8000-0000000000a1"},
-     f"asked to wipe free server {dev}", "Wipe request for server {s} {o}"),
+     f"asked to wipe free server {dev}", "completed a wipe request for {s}", "a wipe request for {s}", "Wipe request", False),
 ]
 FLEET_USER = "system:fleet-release-controller@fleet.datumapis.com"
 COORDINATOR = "system:fleet-custody-coordinator@fleet.datumapis.com"
 LET_IN_AT = "2026-01-02T03:04:05Z"
 ADMITTED = {"admission": {"fence": 3}, "admittedAt": LET_IN_AT}
-for kind, word, spec, request, result in ops:
+RESULT_WORDS = [("Failed", "failed"), ("Refused", "refused"), ("Interrupted", "interrupted"), ("Unknown", "result unknown"),
+                ("Stopped", "stopped"), ("Cancelled", "cancelled")]
+
+
+def outcome_of(result):
+    """A synthetic outcome as the coordinator records it."""
+    o = {"result": result, "next": "None" if result == "Succeeded" else "Retry"}
+    if result != "Succeeded":
+        o.update(cause={"reason": "Interrupted", "side": "Site", "message": "synthetic cause"}, retry={"safety": "Safe"},
+                 nextMessage="synthetic next step")
+    return o
+
+
+def results(kind, name, spec, cancel_spec, done, run, noun, outcome, admitted, admits, labels=None, annotations=None, s=dev):
+    """Every way an operation ends, as Fleet's sentence."""
+    labels = dev_uid if labels is None else labels
+    ok, started = f"Datum {done.format(s=s)}", f"Datum started {run.format(s=s)} · {noun}"
+
+    def end(test, status, rule_name, summary, body=spec, with_uid=True):
+        t(f"{kind} {test}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, body, labels=labels if with_uid else None, annotations=annotations, status=status)), rule_name, summary)
+
+    end("ended Succeeded", {"phase": "Succeeded", **admitted}, "succeeded", ok)
+    end("ended Failed", {"phase": "Failed", "reason": "Synthetic", "message": "synthetic failure", **admitted}, "ended",
+        f"{started} failed: synthetic failure")
+    end("ended Cancelled", {"phase": "Cancelled", "reason": "Synthetic", "message": "synthetic failure", **admitted}, "ended",
+        f"{started} cancelled: synthetic failure")
+    end("refused before it was let in", {"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"}, "ended",
+        f"{started} refused: synthetic refusal")
+    if admits:
+        end("failed with an admission and no time is not called refused", {"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}},
+            "ended", f"{started} failed: synthetic failure")
+    end("failure without a message gives its reason", {"phase": "Failed", "reason": "DeadlineExceeded", **admitted}, "ended",
+        f"{started} failed: DeadlineExceeded")
+    end("cancellation without a message or reason", {"phase": "Cancelled"}, "ended", f"{started} cancelled", body=cancel_spec)
+    plain_ok, plain_started = ok, started
+    end("succeeded without the device-uid label", {"phase": "Succeeded", **admitted}, "succeeded-without-device-uid", plain_ok, with_uid=False)
+    end("failed after it was let in, without the device-uid label", {"phase": "Failed", "message": "synthetic failure", **admitted},
+        "ended-without-device-uid", f"{plain_started} failed: synthetic failure", with_uid=False)
+    end("failed for a wrong device-uid label", {"phase": "Failed", "reason": "DeviceIdentityMismatch",
+                                                "message": "the device-uid label does not match the Device"},
+        "ended-without-device-uid", f"{plain_started} refused: the device-uid label does not match the Device", with_uid=False)
+    if outcome:
+        end("outcome Succeeded", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted}, "succeeded", ok)
+        for result, words in RESULT_WORDS:
+            phase = "Cancelled" if result == "Cancelled" else "Failed"
+            # A cancellation's cause is not shown; every other result says why.
+            because = "" if result == "Cancelled" else ": synthetic cause"
+            end(f"outcome {result} reads from the outcome, not the phase",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": outcome_of(result), **admitted},
+                "ended", f"{started} {words}{because}")
+            without_cause = {k: v for k, v in outcome_of(result).items() if k != "cause"}
+            end(f"outcome {result} without a cause",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": without_cause, **admitted},
+                "ended", f"{started} {words}")
+            empty_cause = dict(outcome_of(result), cause={"reason": "Interrupted", "side": "Site", "message": ""})
+            end(f"outcome {result} with an empty cause message",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": empty_cause, **admitted},
+                "ended", f"{started} {words}")
+        end("outcome Unknown is never success, whatever the phase", {"phase": "Succeeded", "outcome": outcome_of("Unknown"), **admitted},
+            "ended", f"{started} result unknown: synthetic cause")
+        end("outcome without a result is never success, whatever the phase",
+            {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended", f"{started} result unknown")
+        end("outcome without a result, without the device-uid label",
+            {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended-without-device-uid", f"{plain_started} result unknown",
+            with_uid=False)
+        end("outcome Refused after an admission reads refused", {"phase": "Failed", "outcome": outcome_of("Refused"), "admission": {"fence": 3}},
+            "ended", f"{started} refused: synthetic cause")
+        end("outcome Succeeded without the device-uid label", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted},
+            "succeeded-without-device-uid", plain_ok, with_uid=False)
+        end("outcome Interrupted without the device-uid label", {"phase": "Failed", "outcome": outcome_of("Interrupted"), **admitted},
+            "ended-without-device-uid", f"{plain_started} interrupted: synthetic cause", with_uid=False)
+
+
+for kind, word, spec, request, done, run, noun, outcome in ops:
     name = f"{dev}-{kind.lower()}-abcde"
     staff_spec = dict(spec, authority=service)
     fleet_spec = dict(spec, authority=for_alloc)
@@ -435,7 +510,7 @@ for kind, word, spec, request, result in ops:
     # Only staff request a recovery.
     if kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest"):
         t(f"{kind} requested for an allocation", kind, audit(kind, "create", None, user=FLEET_USER, resp=obj(kind, name, fleet_spec, labels=dev_uid)),
-          "request-for-allocation", f"Fleet {request} for allocation {alloc}")
+          "request-for-allocation", f"Datum {request} for allocation {alloc}")
     # The release controller records an acceptance, not an admission.
     admits = kind not in ("DeviceReleaseRecovery", "DeviceWipeRequest")
     admitted = ADMITTED if admits else {"acceptance": {"at": LET_IN_AT, "fence": 3}}
@@ -447,31 +522,7 @@ for kind, word, spec, request, result in ops:
     t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, resp=obj(kind, name, staff_spec)), "request",
       f"alice@example.com requested {article} {word} {name}")
     t(f"{kind} deleted", kind, audit(kind, "delete", name), "delete", f"alice@example.com deleted {word} {name}")
-    for phase, rule_name, outcome in (("Succeeded", "succeeded", "succeeded"), ("Failed", "failed", "failed: synthetic failure"),
-                                      ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
-        t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure", **admitted})),
-          rule_name, result.format(s=dev, o=outcome))
-    t(f"{kind} refused before it was let in", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"})),
-      "refused", result.format(s=dev, o="was refused: synthetic refusal"))
-    t(f"{kind} failed after it was let in, without the device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, status={"phase": "Failed", "message": "synthetic failure", **admitted})),
-      "ended-without-device-uid", result.format(s=dev, o="failed: synthetic failure"))
-    if admits:
-        t(f"{kind} failed with an admission and no time is not called refused", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-          resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "message": "synthetic failure", "admission": {"fence": 3}})),
-          "failed", result.format(s=dev, o="failed: synthetic failure"))
-    t(f"{kind} failure without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **admitted})),
-      "failed", result.format(s=dev, o="failed: DeadlineExceeded"))
-    t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, fleet_spec, labels=dev_uid, status={"phase": "Cancelled"})),
-      "cancelled", result.format(s=dev, o="was cancelled"))
-    t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, staff_spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
-                                               "message": "the device-uid label does not match the Device"})),
-      "ended-without-device-uid", result.format(s=dev, o="was refused: the device-uid label does not match the Device"))
+    results(kind, name, staff_spec, fleet_spec, done, run, noun, outcome, admitted, admits)
     for phase in ("Admitted", "Dispatched", "Verifying"):
         t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
           resp=obj(kind, name, staff_spec, labels=dev_uid, status={"phase": phase})), no_match=True)
@@ -486,16 +537,49 @@ for kind, word, spec, request, result in ops:
       no_match=True)
     negatives(kind, name)
 
+# An allocation install names the label of the image Fleet admitted, recorded
+# on the operation; a staff install names its image.
+kind = "DeviceInstallation"
+name = f"{dev}-install-labelled"
+install_spec = {"deviceRef": {"name": dev}, "image": {"name": "debian-12-20261201"}, "authority": for_alloc}
+LABEL_KEY = "fleet.datumapis.com/image-display-name"
+for test, annotations, label in (("with the image's label", {LABEL_KEY: "Debian 12"}, "Debian 12"),
+                                 ("with a label that starts with a vowel", {LABEL_KEY: "Ubuntu 24.04"}, "Ubuntu 24.04"),
+                                 ("with an empty label", {LABEL_KEY: ""}, "debian-12-20261201"),
+                                 ("with other annotations", {"fleet.datumapis.com/login-user": "debian"}, "debian-12-20261201")):
+    a = "an" if label[0] in "AEIOUaeiou" else "a"
+    for result, rule_name, summary in (
+            ("Succeeded", "succeeded", f"Datum installed {label} on {dev}"),
+            ("Interrupted", "ended", f"Datum started {a} {label} install on {dev} · Install interrupted: synthetic cause")):
+        t(f"{kind} {test}, outcome {result}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
+          resp=obj(kind, name, install_spec, labels=dev_uid, annotations=annotations,
+                   status={"phase": "Succeeded" if result == "Succeeded" else "Failed", "outcome": outcome_of(result), **ADMITTED})),
+          rule_name, summary)
+
+# A failed wipe ends with its cause's staff sentence, as the docs show it.
+wipe_name = f"{dev}-devicewipe-erase"
+erase = "An erase began and failed, or its read-back did not match."
+t("DeviceWipe failed with the cause's message", "DeviceWipe", audit("DeviceWipe", "update", wipe_name, sub="status", user=COORDINATOR,
+  resp=obj("DeviceWipe", wipe_name, {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1, "authority": for_alloc},
+           labels=dev_uid, status={"phase": "Failed", "outcome": dict(outcome_of("Failed"), cause={"reason": "EraseFailed", "side": "Server",
+                                                                                                 "message": erase}), **ADMITTED})),
+  "ended", f"Datum started a wipe of {dev} · Wipe failed: {erase}")
+
 # A graceful restart is worded like the other power actions.
 graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}
 graceful_name = f"{dev}-devicepoweroperation-graceful"
 t("DevicePowerOperation graceful restart requested for an allocation", "DevicePowerOperation",
   audit("DevicePowerOperation", "create", None, user=FLEET_USER, resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid)),
-  "request-for-allocation", f"Fleet asked to gracefully restart server {dev} for allocation {alloc}")
+  "request-for-allocation", f"Datum asked to gracefully restart server {dev} for allocation {alloc}")
 t("DevicePowerOperation graceful restart ended Succeeded", "DevicePowerOperation",
   audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
         resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid, status={"phase": "Succeeded"})),
-  "succeeded", f"Graceful restart of server {dev} succeeded")
+  "succeeded", f"Datum gracefully restarted {dev}")
+t("DevicePowerOperation graceful restart failed", "DevicePowerOperation",
+  audit("DevicePowerOperation", "update", graceful_name, sub="status", user=COORDINATOR,
+        resp=obj("DevicePowerOperation", graceful_name, dict(graceful, authority=for_alloc), labels=dev_uid,
+                 status={"phase": "Failed", "reason": "Synthetic", **ADMITTED})),
+  "ended", f"Datum started a graceful restart of {dev} · Graceful restart failed: Synthetic")
 
 # ---- management sessions -------------------------------------------------
 kind = "DeviceManagementSession"
@@ -504,7 +588,11 @@ METAL_PROVIDER = "metal-provider@example.com"
 spec = {"deviceRef": {"name": dev}, "authority": for_alloc, "sequence": 1, "profile": "Power", "ttl": "30m"}
 stopped = dict(spec, stopRequested=True)
 t(f"{kind} opened for an allocation", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec, labels=dev_uid)),
-  "open", f"{METAL_PROVIDER} opened a Power management session on server {dev} for allocation {alloc}")
+  "open", f"{METAL_PROVIDER} opened a power-control BMC session on server {dev} for allocation {alloc}")
+for profile, words in (("Observe", "an observe-only"), ("Boot", "a boot-control")):
+    t(f"{kind} opened with the {profile} profile", kind, audit(kind, "create", name, user=METAL_PROVIDER,
+      resp=obj(kind, name, dict(spec, profile=profile), labels=dev_uid)),
+      "open", f"{METAL_PROVIDER} opened {words} BMC session on server {dev} for allocation {alloc}")
 t(f"{kind} metadata-level request", kind, audit(kind, "create", name, user=METAL_PROVIDER), "request",
   f"{METAL_PROVIDER} requested a management session {name}")
 t(f"{kind} request without the device-uid label", kind, audit(kind, "create", name, user=METAL_PROVIDER, resp=obj(kind, name, spec)),
@@ -522,27 +610,11 @@ t(f"{kind} metadata write that keeps the session running is not described", kind
   req=obj(kind, name, spec, labels=dev_uid), resp=obj(kind, name, spec, labels=dev_uid)), no_match=True)
 t(f"{kind} metadata-level write is not described", kind, audit(kind, "patch", name, user=METAL_PROVIDER), no_match=True)
 t(f"{kind} deleted", kind, audit(kind, "delete", name, user=METAL_PROVIDER), "delete", f"{METAL_PROVIDER} deleted management session {name}")
-for phase, rule_name, outcome in (("Succeeded", "succeeded", "ended"), ("Failed", "failed", "failed: synthetic failure"),
-                                  ("Cancelled", "cancelled", "was cancelled: synthetic failure")):
-    t(f"{kind} ended {phase}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-      resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase, "reason": "Synthetic", "message": "synthetic failure", **ADMITTED})),
-      rule_name, f"Management session on server {dev} {outcome}")
-t(f"{kind} refused at admission", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Failed", "reason": "Synthetic", "message": "synthetic refusal"})),
-  "refused", f"Management session on server {dev} was refused: synthetic refusal")
-t(f"{kind} failed after admission without the device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, status={"phase": "Failed", "message": "synthetic failure", **ADMITTED})),
-  "ended-without-device-uid", f"Management session {name} on server {dev} failed: synthetic failure")
+results(kind, name, spec, spec, "ended a power-control BMC session on {s}", "a power-control BMC session on {s}", "BMC session", False,
+        ADMITTED, True)
 t(f"{kind} stopped without a message gives its reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
   resp=obj(kind, name, stopped, labels=dev_uid, status={"phase": "Failed", "reason": "DeadlineExceeded", **ADMITTED})),
-  "failed", f"Management session on server {dev} failed: DeadlineExceeded")
-t(f"{kind} cancellation without a message or reason", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, labels=dev_uid, status={"phase": "Cancelled"})),
-  "cancelled", f"Management session on server {dev} was cancelled")
-t(f"{kind} failed for a wrong device-uid label", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
-  resp=obj(kind, name, spec, status={"phase": "Failed", "reason": "DeviceIdentityMismatch",
-                                     "message": "the device-uid label does not match the Device"})),
-  "ended-without-device-uid", f"Management session {name} on server {dev} was refused: the device-uid label does not match the Device")
+  "ended", f"Datum started a power-control BMC session on {dev} · BMC session failed: DeadlineExceeded")
 for phase in ("Admitted", "Dispatched"):
     t(f"{kind} {phase} is not described", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
       resp=obj(kind, name, spec, labels=dev_uid, status={"phase": phase})), no_match=True)
@@ -562,7 +634,7 @@ t("DeviceCommissioningPlanApproval withdrawn", "DeviceCommissioningPlanApproval"
 t("DeviceCommissioningPlanApproval is immutable", "DeviceCommissioningPlanApproval", audit("DeviceCommissioningPlanApproval", "patch", "burnin-v3-approval"),
   no_match=True)
 t("DeviceCustody created", "DeviceCustody", audit("DeviceCustody", "create", dev, user=COORDINATOR,
-  resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Fleet created the custody record of server {dev}")
+  resp=obj("DeviceCustody", dev, {"deviceRef": {"name": dev}})), "create", f"Datum created the custody record of server {dev}")
 t("DeviceCustody rewritten by the coordinator is not described", "DeviceCustody", audit("DeviceCustody", "update", dev, user=COORDINATOR), no_match=True)
 t("DeviceCustody deleted", "DeviceCustody", audit("DeviceCustody", "delete", dev), "delete", f"alice@example.com deleted the custody record of server {dev}")
 t("DeviceCustody changed by a person", "DeviceCustody", audit("DeviceCustody", "patch", dev), "update",
@@ -622,7 +694,7 @@ for kind, word, name in simple:
     t(f"{kind} written by Fleet is not described", kind, audit(kind, "update", name, user="system:control@fleet.datumapis.com"), no_match=True)
     negatives(kind, name)
 t("MachineClass published by Fleet", "MachineClass", audit("MachineClass", "create", "general-purpose", user="system:control@fleet.datumapis.com"),
-  "create", "Fleet added machine class general-purpose")
+  "create", "Datum added machine class general-purpose")
 
 # ---- access grants ------------------------------------------------------
 grant = "general-purpose-acme-prod"
@@ -651,49 +723,194 @@ negatives("MachineOfferingAssignment", grant)
 # ---- consumer kinds -----------------------------------------------------
 CUST = "carol@example.com"
 mspec = {"machineClassRef": {"name": "general-purpose"}, "machineProfileRef": {"name": "c3-large"}, "locationRef": {"name": "us-central-1"}}
-t("Machine created by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
-  "create-with-body", f"{CUST} created machine web-1 in us-central-1")
-t("Machine created, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} created machine web-1")
+DATUM_CONTROL = "system:control@fleet.datumapis.com"
+customer_cases = len(tests)
+t("Machine requested by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
+  "create", f"{CUST} requested web-1")
+t("Machine requested, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} requested web-1")
+t("Machine requested by Datum", "Machine", audit("Machine", "create", "web-1", user=DATUM_CONTROL), "create", "Datum requested web-1")
+t("Machine requested with generateName", "Machine", audit("Machine", "create", None, user=CUST, resp=obj("Machine", "web-x7k2p", mspec)),
+  "create-generated", f"{CUST} requested web-x7k2p")
+t("Machine requested with generateName, metadata level", "Machine", audit("Machine", "create", None, user=CUST), no_match=True)
 for label, patch in [
     ("clears annotations", {"metadata": {"annotations": None}}),
-    ("clears reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": None}}}),
+    ("sets a change reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": REASON}}}),
     ("tests power", [{"op": "test", "path": "/spec/powerState", "value": "Off"}]),
     ("changes a sibling", [{"op": "add", "path": "/spec/powerStateOther", "value": "Off"}]),
 ]:
     t(f"Machine patch {label}", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=patch,
-      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed machine web-1")
+      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed web-1")
 t("Machine clears optional power state", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "remove", "path": "/spec/powerState"}], resp=obj("Machine", "web-1", mspec)),
-  "update", f"{CUST} changed machine web-1")
+  "update", f"{CUST} changed web-1")
 t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
-  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
-t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"restartRequest": "restart-1"}},
-  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} asked to restart machine web-1")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "power", f"{CUST} set the power of web-1 to Off")
+t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=with_reason({"spec": {"restartRequest": "restart-1"}}),
+  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} started a restart of web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "power", f"{CUST} set the power of web-1 to Off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "turn-on", f"{CUST} turned machine web-1 on")
-t("Machine deleted", "Machine", audit("Machine", "delete", "web-1", user=CUST), "delete", f"{CUST} deleted machine web-1")
-t("Machine changed", "Machine", audit("Machine", "patch", "web-1", user=CUST), "update", f"{CUST} changed machine web-1")
-t("Machine status from Fleet is not described", "Machine", audit("Machine", "update", "web-1", sub="status",
-  user="system:control@fleet.datumapis.com"), no_match=True)
+  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "power", f"{CUST} set the power of web-1 to On")
+t("Machine power set by Datum is not described", "Machine", audit("Machine", "patch", "web-1", user=DATUM_CONTROL,
+  req={"spec": {"powerState": "On"}}, resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), no_match=True)
+t("Machine released", "Machine", audit("Machine", "delete", "web-1", user=CUST), "release", f"{CUST} started a release of web-1")
+t("Machine released by Datum", "Machine", audit("Machine", "delete", "web-1", user=DATUM_CONTROL), "release", "Datum started a release of web-1")
+t("Machine changed", "Machine", audit("Machine", "patch", "web-1", user=CUST), "update", f"{CUST} changed web-1")
+t("Machine status from Datum is not described", "Machine", audit("Machine", "update", "web-1", sub="status",
+  user=DATUM_CONTROL), no_match=True)
+t("Machine finalizer write by Datum is not described", "Machine", audit("Machine", "patch", "web-1", user=DATUM_CONTROL,
+  resp=obj("Machine", "web-1", mspec)), no_match=True)
 negatives("Machine", "web-1")
-ispec = {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
+IMAGE_LABEL = "metal.datumapis.com/image-display-name"
+ispec = {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-12-20261215"}, "expectedPredecessor": {"type": "None"}}
+reinstall = dict(ispec, expectedPredecessor={"type": "Installation", "name": "web-1-install-0"})
+debian, ubuntu = {IMAGE_LABEL: "Debian 12"}, {IMAGE_LABEL: "Ubuntu 24.04"}
 t("Installation requested by a customer", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
-  resp=obj("Installation", "web-1-install-1", ispec)),
-  "create-with-body", f"{CUST} asked to install image debian-13 on machine web-1 (OS install web-1-install-1)")
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "install", f"{CUST} started a Debian 12 install on web-1")
+t("Installation requested before labels were stamped", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec)), "install", f"{CUST} started a debian-12-20261215 install on web-1")
+t("Installation of an image whose label starts with a vowel", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=ubuntu)), "install", f"{CUST} started an Ubuntu 24.04 install on web-1")
+t("Installation reinstall", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", reinstall, annotations=ubuntu)), "reinstall", f"{CUST} started an Ubuntu 24.04 reinstall on web-1")
+t("Installation replacing an existing workload", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", dict(ispec, expectedPredecessor={"type": "ExistingWorkload"}), annotations=debian)),
+  "reinstall", f"{CUST} started a Debian 12 reinstall on web-1")
+t("Installation requested with generateName", "Installation", audit("Installation", "create", None, user=CUST,
+  resp=obj("Installation", "web-1-x7k2p", ispec, annotations=debian)), "install", f"{CUST} started a Debian 12 install on web-1")
+t("Installation requested with generateName, metadata level", "Installation", audit("Installation", "create", None, user=CUST), no_match=True)
+t("Installation requested by Datum", "Installation", audit("Installation", "create", "web-1-install-1", user=DATUM_CONTROL,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "install", "Datum started a Debian 12 install on web-1")
 t("Installation requested, metadata level", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST),
-  "create", f"{CUST} added OS install web-1-install-1")
-t("Installation deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete", f"{CUST} deleted OS install web-1-install-1")
-t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update", f"{CUST} changed OS install web-1-install-1")
+  "create", f"{CUST} started an install")
+t("Installation response without references", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", {})), "create", f"{CUST} started an install")
+t("Installation record deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "delete-with-body",
+  f"{CUST} deleted the record of a Debian 12 install on web-1")
+t("Installation record deleted, metadata level", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete",
+  f"{CUST} deleted the record of an install")
+t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST,
+  req={"metadata": {"labels": {"team": "web"}}}, resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)),
+  "update-with-body", f"{CUST} changed a Debian 12 install on web-1")
+t("Installation changed, metadata level", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update",
+  f"{CUST} changed an install")
+t("Installation status from Datum is not described", "Installation", audit("Installation", "update", "web-1-install-1", sub="status",
+  user=DATUM_CONTROL, resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), no_match=True)
 negatives("Installation", "web-1-install-1")
+
+# ---- result events ----------------------------------------------------------
+# Datum's result Events regard the Machine and, for an install, relate its
+# Installation. They are core/v1 Events, as the manager writes them; one case
+# sends the events.k8s.io/v1 shape.
+PLATFORM = "metal.datumapis.com/platform"
+MACHINE_UID, INSTALL_UID = "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f", "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+MACHINE_REF = {"apiVersion": f"{METAL}/v1alpha1", "kind": "Machine", "namespace": NS, "name": "web-1", "uid": MACHINE_UID}
+INSTALL_REF = {"apiVersion": f"{METAL}/v1alpha1", "kind": "Installation", "namespace": NS, "name": "web-1-x7k2p", "uid": INSTALL_UID}
+ALICE_UID = "user-3f9a"
+PERSON = {"metal.datumapis.com/requester": ALICE, "metal.datumapis.com/requester-uid": ALICE_UID, IMAGE_LABEL: "Debian 12",
+          "metal.datumapis.com/reinstall": "false"}
+
+
+def event(reason, *, annotations=None, related=True, reporter=PLATFORM, kind="Normal"):
+    e = {"apiVersion": "v1", "kind": "Event", "metadata": {"name": "web-1.5d0c2e7a91b4f386", "namespace": NS},
+         "involvedObject": MACHINE_REF, "reason": reason, "type": kind, "message": "A synthetic result.",
+         "source": {"component": reporter}, "reportingComponent": reporter, "reportingInstance": reporter,
+         "firstTimestamp": "2026-12-24T14:43:12Z", "lastTimestamp": "2026-12-24T14:43:12Z", "count": 1}
+    if annotations is not None:
+        e["metadata"]["annotations"] = annotations
+    if related:
+        e["related"] = INSTALL_REF
+    return e
+
+
+def links(*pairs):
+    out = []
+    for marker, ref in pairs:
+        link = {"marker": marker, "kind": ref["kind"], "name": ref["name"]}
+        for key in ("apiGroup", "namespace", "uid"):
+            if key in ref:
+                link[key] = ref[key]
+        out.append(link)
+    return out
+
+
+ALICE_LINK = (ALICE, {"apiGroup": "iam.miloapis.com", "kind": "User", "name": ALICE_UID})
+MACHINE_LINK = ("web-1", {"kind": "Machine", "namespace": NS, "name": "web-1", "uid": MACHINE_UID})
+
+
+def te(name, e, rule=None, summary=None, no_match=False, expect_links=None):
+    case = {"name": name, "policy": policy_name("Machine"), "event": e}
+    if no_match:
+        case["exp_no_match"] = True
+    else:
+        case["exp_policy"] = policy_name("Machine")
+        case["exp_rule"] = rule
+        case["exp_summary"] = summary
+        case["exp_actor"] = {"type": "controller", "name": PLATFORM}
+        if expect_links is not None:
+            case["exp_links"] = links(*expect_links)
+    tests.append(case)
+
+
+te("Install succeeded", event("InstallSucceeded", annotations=PERSON), "install-succeeded",
+   f"{ALICE} installed Debian 12 on web-1",
+   expect_links=[ALICE_LINK, ("Debian 12", {"kind": "Installation", "namespace": NS, "name": "web-1-x7k2p", "uid": INSTALL_UID}), MACHINE_LINK])
+te("Reinstall succeeded", event("InstallSucceeded", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"})),
+   "install-succeeded", f"{ALICE} reinstalled Debian 12 on web-1")
+te("Install succeeded for a service account", event("InstallSucceeded", annotations=dict(PERSON, **{
+    "metal.datumapis.com/requester": "deployer@project-a.identity.miloapis.com"})), "install-succeeded",
+   "deployer@project-a.identity.miloapis.com installed Debian 12 on web-1")
+te("Install succeeded for a requester without a UID", event("InstallSucceeded", annotations={
+    "metal.datumapis.com/requester": ALICE, IMAGE_LABEL: "Debian 12"}), "install-succeeded", f"{ALICE} installed Debian 12 on web-1")
+te("Install succeeded without annotations", event("InstallSucceeded"), "install-succeeded", "Datum installed OS on web-1")
+te("Install succeeded with empty annotations", event("InstallSucceeded", annotations={}), "install-succeeded", "Datum installed OS on web-1")
+te("Install succeeded without its Installation", event("InstallSucceeded", annotations=PERSON, related=False), "install-succeeded",
+   f"{ALICE} installed Debian 12 on web-1", expect_links=[ALICE_LINK, MACHINE_LINK])
+te("Install replaced", event("InstallReplaced", annotations=PERSON), "install-replaced", f"{ALICE} installed Debian 12 on web-1 · Replaced")
+te("Reinstall replaced", event("InstallReplaced", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"})),
+   "install-replaced", f"{ALICE} reinstalled Debian 12 on web-1 · Replaced")
+for reason, suffix, words in (("Failed", "failed", "Install failed"), ("NotAccepted", "not-accepted", "Install not accepted"),
+                              ("NotConfirmed", "not-confirmed", "Install not confirmed"), ("Interrupted", "interrupted", "Install interrupted"),
+                              ("Cancelled", "cancelled", "Install cancelled")):
+    te(f"Install {words.lower()[8:]}", event(f"Install{reason}", annotations=PERSON, kind="Warning"), f"install-{suffix}",
+       f"{ALICE} started a Debian 12 install on web-1 · {words}")
+te("Install of an image whose label starts with a vowel failed", event("InstallFailed", annotations=dict(PERSON, **{IMAGE_LABEL: "Ubuntu 24.04"}),
+   kind="Warning"), "install-failed", f"{ALICE} started an Ubuntu 24.04 install on web-1 · Install failed")
+te("Reinstall failed", event("InstallFailed", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"}), kind="Warning"),
+   "install-failed", f"{ALICE} started a Debian 12 reinstall on web-1 · Install failed")
+te("Install failed without annotations", event("InstallFailed", kind="Warning"), "install-failed",
+   "Datum started an OS install on web-1 · Install failed")
+te("Power set back", event("PowerReapplied", annotations={"metal.datumapis.com/power": "Off"}, related=False), "power-reapplied",
+   "Datum set the power of web-1 back to Off")
+te("Power set back without its setting", event("PowerReapplied", related=False), "power-reapplied",
+   "Datum set the power of web-1 back to its setting")
+te("Disks erased", event("DisksErased", annotations={"metal.datumapis.com/steps": "[]"}, related=False), "disks-erased",
+   "Datum erased the disks of web-1", expect_links=[MACHINE_LINK])
+te("Released", event("Released", related=False), "released", "Datum released web-1")
+modern = {"apiVersion": "events.k8s.io/v1", "kind": "Event", "metadata": {"name": "web-1.5d0c2e7a91b4f386", "namespace": NS, "annotations": PERSON},
+          "regarding": MACHINE_REF, "related": INSTALL_REF, "reason": "InstallSucceeded", "type": "Normal", "note": "A synthetic result.",
+          "reportingController": PLATFORM, "reportingInstance": PLATFORM, "eventTime": "2026-12-24T14:43:12.000000Z", "action": "Install"}
+te("Install succeeded, events.k8s.io shape", modern, "install-succeeded", f"{ALICE} installed Debian 12 on web-1")
+te("Result from another reporter makes no entry", event("InstallSucceeded", annotations=PERSON, reporter="fleet.datumapis.com/coordinator"),
+   no_match=True)
+te("Result without a reporter makes no entry", dict(event("InstallSucceeded", annotations=PERSON), source={}, reportingComponent=""), no_match=True)
+for reason in ("PowerApplied", "PowerPending", "LoginsRemoved", "Erasing", "Succeeded"):
+    te(f"{reason} makes no entry", event(reason, related=False), no_match=True)
+
+# No customer sentence names Fleet, an Installation, a location or a change
+# reason.
+for case in tests[customer_cases:]:
+    said = case.get("exp_summary") or ""
+    for word in ("Fleet", "web-1-install", "web-1-x7k2p", "us-central-1", REASON, "machine "):
+        assert word not in said or said.startswith(FLEET_DOMAIN_PERSON), (case["name"], said)
 SESSION, FLEET_CONTROL = "MachineManagementSession", "system:control@fleet.datumapis.com"
 sspec = {"machineRef": {"name": "web-1"}, "profile": "Boot", "clientPublicKey": "ed25519:" + "A" * 43 + "=", "ttl": "15m"}
 t("MachineManagementSession opened with generateName", SESSION, audit(SESSION, "create", None, user=CUST, resp=obj(SESSION, "web-1-x7k2p", sspec)),
-  "open", f"{CUST} opened a Boot BMC session web-1-x7k2p on machine web-1")
+  "open", f"{CUST} opened a boot-control BMC session web-1-x7k2p on machine web-1")
 t("MachineManagementSession opened by name", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST, resp=obj(SESSION, "web-1-bmc", sspec)),
-  "open", f"{CUST} opened a Boot BMC session web-1-bmc on machine web-1")
+  "open", f"{CUST} opened a boot-control BMC session web-1-bmc on machine web-1")
 t("MachineManagementSession opened, metadata level", SESSION, audit(SESSION, "create", "web-1-bmc", user=CUST),
   "create", f"{CUST} added BMC session web-1-bmc")
 t("MachineManagementSession ready", SESSION, audit(SESSION, "update", "web-1-bmc", sub="status", user=FLEET_CONTROL,
@@ -721,7 +938,7 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
-                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install"),
+                   ("MachineClass", "machine class"),
                    ("MachineManagementSession", "BMC session"), ("AssetNote", "note")]:
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")

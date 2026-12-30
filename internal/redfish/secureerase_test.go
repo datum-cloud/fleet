@@ -461,8 +461,11 @@ func TestEraseTaskStateRules(t *testing.T) {
 		"monitor answering a task":        {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"OK"}`), true, nil, nil},
 		"monitor answering a failed task": {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":"Completed","TaskStatus":"Critical"}`), false, ErrTaskFailed, nil},
 		"monitor answering no state":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusOK, nil, `{"TaskState":""}`), false, ErrTaskUnreadable, nil},
-		"monitor gone":                    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, ErrTaskFailed, nil},
-		"monitor error":                   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusInternalServerError, nil, `{"error":{}}`), false, ErrTaskFailed, nil},
+		"monitor gone":                    {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusNotFound, nil, `{"error":{}}`), false, ErrTaskUnreadable, nil},
+		"monitor gone for good":           {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusGone, nil, `{"error":{}}`), false, ErrTaskUnreadable, nil},
+		"monitor error":                   {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusInternalServerError, nil, `{"error":{}}`), false, ErrTaskUnreadable, nil},
+		"monitor unavailable":             {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusServiceUnavailable, nil, `{"error":{}}`), false, ErrTaskUnreadable, nil},
+		"monitor refusing the login":      {EraseTask{URI: monitor, Monitor: true}, reply(http.StatusUnauthorized, nil, `{"error":{}}`), false, ErrTaskUnreadable, nil},
 		"a task off-root":                 {EraseTask{URI: "/elsewhere/7"}, reply(http.StatusOK, nil, `{"TaskState":"Completed"}`), false, ErrTaskUnreadable, nil},
 	} {
 		t.Run(name, func(t *testing.T) {

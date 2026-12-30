@@ -167,9 +167,9 @@ func NotActive(device *inventory.Device) string {
 // loses returns the conflict, and the caller tries again: the next call
 // refuses the wipe, unless custody names it by then. An admission recorded
 // before the refusal's read may still make custody name the ended wipe: the
-// courier delivers no ended operation, and copyStatus withdraws it. admitOne
-// reads the Device again before custody names the wipe, so an admission
-// recorded for a Device that is already lost goes no further.
+// courier delivers no ended operation, and custody ends it at its deadline.
+// admitOne reads the Device again before custody names the wipe, so an
+// admission recorded for a Device that is already lost goes no further.
 //
 // A wipe that custody names is left to end by its result or its deadline.
 func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
@@ -195,7 +195,8 @@ func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
 	// Not writeStatus: it reports a conflict as done, and nothing else would
 	// refuse the wipe then.
 	finished := metav1.NewTime(c.now())
-	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished}
+	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished,
+		Outcome: unadmittedOutcome(c.Registry.Kind("DeviceWipe"), wipe, ops.PhaseFailed, ReasonDeviceIdentityMismatch, false)}
 	return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))
 }
 

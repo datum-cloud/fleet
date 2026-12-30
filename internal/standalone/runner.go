@@ -242,7 +242,7 @@ func (r Runner) install(ctx context.Context, installationName string) error {
 		return err
 	}
 	now := metav1.NewTime(r.Now().UTC())
-	installation.Status = fleetv1.InstallationStatus{Phase: "Ready", CompletedAt: &now, ResolvedImage: &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest}, Conditions: []metav1.Condition{
+	installation.Status = fleetv1.InstallationStatus{Phase: "Ready", CompletedAt: &now, ResolvedImage: allocation.ResolvedImage(operation), Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionTrue, installation.Generation, "SyntheticFixtureAccepted", "The standalone fixture admitted this request; this is not Milo authorization."),
 		condition("Executing", metav1.ConditionFalse, installation.Generation, "Completed", "The simulator site returned a verified result under the operation's fence."),
 		condition("Ready", metav1.ConditionTrue, installation.Generation, "Installed", "The simulator site verified the installation."),
@@ -444,7 +444,7 @@ func withRequestedHardware(machine *fleetv1.Machine, profile *fleetv1.MachinePro
 
 func (r Runner) projectBound(ctx context.Context, c claim, profile *fleetv1.MachineProfile, bound *fleetv1.MachineAllocation) error {
 	observed := metav1.NewTime(r.Now().UTC())
-	status := fleetv1.MachineStatus{Phase: "Ready", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: r.Options.LocationName}}, AcceptedProfileRef: &fleetv1.LocalReference{Name: r.Options.ProfileName}, AllocatedHardware: &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: bound.Spec.Hardware}, Conditions: []metav1.Condition{
+	status := fleetv1.MachineStatus{Phase: "Ready", Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: r.Options.LocationName}}, AcceptedProfileRef: &fleetv1.LocalReference{Name: r.Options.ProfileName}, AllocatedHardware: &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(bound.Spec)}, Storage: allocation.Storage(bound.Spec), Conditions: []metav1.Condition{
 		condition("Accepted", metav1.ConditionTrue, c.claim.Generation, "SyntheticFixtureAccepted", "This standalone fixture does not represent Milo admission."),
 		condition("Bound", metav1.ConditionTrue, c.claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
 		condition("NetworkReady", metav1.ConditionTrue, c.claim.Generation, "NoAttachmentsRequired", "No network interfaces were requested."),
@@ -465,14 +465,14 @@ func (r Runner) projectPending(ctx context.Context, c claim, profile *fleetv1.Ma
 	return r.writeStatus(ctx, c.claim, profile, status)
 }
 
-// writeStatus keeps status.power, which only the manager's power projector
-// writes.
+// writeStatus keeps status.power and status.operatingSystem, which only the
+// manager's projectors write.
 func (r Runner) writeStatus(ctx context.Context, machine *fleetv1.Machine, profile *fleetv1.MachineProfile, status fleetv1.MachineStatus) error {
 	status, err := withRequestedHardware(machine, profile, status)
 	if err != nil {
 		return err
 	}
-	status.Power = machine.Status.Power
+	status.Power, status.OperatingSystem = machine.Status.Power, machine.Status.OperatingSystem
 	machine.Status = status
 	return r.Client.Status().Update(ctx, machine)
 }

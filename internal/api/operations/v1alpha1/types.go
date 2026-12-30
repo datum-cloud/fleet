@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -153,6 +154,16 @@ const AnnotationTakesOffSale = "fleet.datumapis.com/takes-off-sale"
 // deleted by then. The site does not read it.
 const AnnotationLoginUser = "fleet.datumapis.com/login-user"
 
+// AnnotationImageDisplayName and AnnotationImageBuildDate record, on a new
+// DeviceInstallation, the label and build date of the image definition Fleet
+// admitted, when it has them. The Installation reports them with its resolved
+// image, even if the image is withdrawn or deleted by then. The site does not
+// read them.
+const (
+	AnnotationImageDisplayName = "fleet.datumapis.com/image-display-name"
+	AnnotationImageBuildDate   = "fleet.datumapis.com/image-build-date"
+)
+
 type LocalReference struct {
 	Name string `json:"name"`
 }
@@ -264,6 +275,15 @@ type OperationResult struct {
 	Message            string                `json:"message,omitempty"`
 	FinishedAt         metav1.Time           `json:"finishedAt"`
 	Evidence           *runtime.RawExtension `json:"evidence,omitempty"`
+	// Outcome is decided when the coordinator records the result, from the
+	// site's cause, the kind's cause list and the proof rules. Only a kind
+	// with an outcome records one.
+	Outcome *Outcome `json:"outcome,omitempty"`
+	// FinalPower is the site's read of the server's power after the
+	// operation's last command, copied from the site's result. It is a
+	// reading, never evidence: it proves no success, changes no phase and
+	// closes no gate.
+	FinalPower *PowerObservation `json:"finalPower,omitempty"`
 }
 
 // Phase is an operation phase.
@@ -339,8 +359,17 @@ type OperationStatus struct {
 	ResolvedBootstrap *ResolvedBootstrap `json:"resolvedBootstrap,omitempty"`
 	// Evidence is the kind's typed result evidence, as recorded in custody.
 	Evidence *runtime.RawExtension `json:"evidence,omitempty"`
-	// Conditions holds ConditionWaiting while the operation is Pending, and
-	// nothing once it is admitted or ended.
+	// Outcome is how the operation ended, copied from custody's result in
+	// the write that ends the operation, or decided with that write for an
+	// operation custody never admitted. It never changes after.
+	Outcome *Outcome `json:"outcome,omitempty"`
+	// FinalPower is the site's read of the server's power after the
+	// operation's last command, copied from custody's result. It is absent
+	// when the BMC did not answer, and is never evidence.
+	FinalPower *PowerObservation `json:"finalPower,omitempty"`
+	// Conditions holds ConditionWaiting while the operation is Pending, or
+	// waits to be decided again after its custody was lost, and nothing once
+	// it is admitted or ended.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// Progress is the site's latest report of what the running operation is
 	// doing. It is status, never evidence: custody never records it, and
@@ -348,6 +377,20 @@ type OperationStatus struct {
 	// operation runs, only for a kind that declares steps, and only from the
 	// fence the operation runs at.
 	Progress *OperationProgress `json:"progress,omitempty"`
+	// Steps is every step the operation took, kept after it ends, for a kind
+	// that declares steps. The coordinator merges the site's step list into
+	// it and never removes or reorders an entry, except to keep
+	// MaxOperationSteps: the first entry and the latest ones. Like Progress,
+	// it is status, never evidence, and custody never records it. Done says
+	// only that the site moved on.
+	Steps []OperationStep `json:"steps,omitempty"`
+	// OmittedSteps counts the entries dropped from Steps to keep its bound.
+	OmittedSteps int32 `json:"omittedSteps,omitempty"`
+	// Waiting says why an accepted operation has not started: while it is
+	// Pending, or admitted before the site reported its first step. It is
+	// cleared in the write that copies the first step and in the write that
+	// ends the operation.
+	Waiting *OperationWaiting `json:"waiting,omitempty"`
 }
 
 // OperationProgress is one report of a running operation's step. The
@@ -373,6 +416,147 @@ type OperationProgress struct {
 	// or the same series and a higher sequence, replaces this one.
 	Series   metav1.Time `json:"series"`
 	Sequence int64       `json:"sequence"`
+	// ReportExpected says whether the kind's step list expects the server to
+	// report in this step. Readers mark a step stalled only when it is true
+	// and the later of LastReportAt and StepStartedAt is more than
+	// StallAfter ago. Status stores no stalled flag.
+	ReportExpected bool `json:"reportExpected,omitempty"`
+	// StalledMessage and OverdueMessage are the step's fixed staff sentences
+	// for what to do next when the step is stalled, and when its deadline or
+	// the operation's has passed before the result arrived. The kind
+	// declares them with the step. Readers show them as written.
+	StalledMessage string `json:"stalledMessage,omitempty"`
+	OverdueMessage string `json:"overdueMessage,omitempty"`
+	// Drives is each planned drive's erase, for a wipe. It is progress,
+	// never proof: a drive's Complete proves nothing about that drive.
+	Drives []DriveProgress `json:"drives,omitempty"`
+}
+
+// StallAfter is how long a step that expects reports may go without one
+// before readers mark it stalled.
+const StallAfter = 10 * time.Minute
+
+// MaxProgressDrives bounds Progress.Drives: a wipe plans at most this many
+// installer drives, and the BMC's erases add a few.
+const MaxProgressDrives = 32
+
+// DriveEraseState is how far one planned drive's erase has come.
+type DriveEraseState string
+
+const (
+	// DriveWaiting is planned, with nothing written yet.
+	DriveWaiting DriveEraseState = "Waiting"
+	// DriveErasing has some bytes written, or the BMC's erase task runs.
+	DriveErasing DriveEraseState = "Erasing"
+	// DriveVerifying has every byte written, and is being read back.
+	DriveVerifying DriveEraseState = "Verifying"
+	// DriveComplete has every byte written and read back, or the BMC's
+	// erase task is done.
+	DriveComplete DriveEraseState = "Complete"
+)
+
+// Rank orders the states a drive moves through. An unknown state ranks -1.
+func (s DriveEraseState) Rank() int {
+	return slices.Index([]DriveEraseState{DriveWaiting, DriveErasing, DriveVerifying, DriveComplete}, s)
+}
+
+// DriveProgress is one planned drive's erase, keyed by the plan's name and
+// never by serial.
+type DriveProgress struct {
+	Name   string          `json:"name"`
+	State  DriveEraseState `json:"state"`
+	Method CleaningMethod  `json:"method,omitempty"`
+	// ErasedPercent is of the drive's bytes written, and VerifiedPercent of
+	// the bytes its check reads back.
+	ErasedPercent   int32 `json:"erasedPercent"`
+	VerifiedPercent int32 `json:"verifiedPercent"`
+	// StartedAt is when the drive left Waiting, and CompletedAt when it
+	// reached Complete, each in the site's clock.
+	StartedAt   *metav1.Time `json:"startedAt,omitempty"`
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+}
+
+// MaxOperationSteps bounds Status.Steps: the first entry and the latest
+// MaxOperationSteps-1.
+const MaxOperationSteps = 32
+
+// StepState is how a kept step ended, or Running for the open one.
+type StepState string
+
+const (
+	StepRunning StepState = "Running"
+	// StepDone means the site moved on to a later step. It never means the
+	// step's work happened.
+	StepDone StepState = "Done"
+	// StepFailed is the step a failed run stopped in, and the steps that
+	// undid it.
+	StepFailed StepState = "Failed"
+	// StepSkipped is a declared step the run passed over.
+	StepSkipped   StepState = "Skipped"
+	StepCancelled StepState = "Cancelled"
+	// StepUnknown is a step whose end nobody saw: the operation reached its
+	// deadline, or was admitted again, while the step ran.
+	StepUnknown StepState = "Unknown"
+)
+
+// OperationStep is one step an operation took. It is identified by its step
+// and its start, and carries no fence: the status names the fence the
+// operation runs at.
+type OperationStep struct {
+	Step      string       `json:"step"`
+	StartedAt metav1.Time  `json:"startedAt"`
+	EndedAt   *metav1.Time `json:"endedAt,omitempty"`
+	State     StepState    `json:"state"`
+}
+
+// OperationWaiting is why an accepted operation has not started, and since
+// when it waited for that reason. A new reason resets Since.
+type OperationWaiting struct {
+	Reason WaitingReason `json:"reason"`
+	Since  metav1.Time   `json:"since"`
+}
+
+// WaitingReason is one of a closed set both portals name a wait by. Each
+// has a fixed customer sentence; none quotes an operation message, which can
+// name servers, sites or addresses.
+type WaitingReason string
+
+const (
+	// WaitingPredecessorInstalling: another Installation of the Machine has
+	// not ended. The Installation controller sets it before the operation
+	// exists; the coordinator never does.
+	WaitingPredecessorInstalling WaitingReason = "PredecessorInstalling"
+	// WaitingServerBusy: earlier work on the server has not finished.
+	WaitingServerBusy WaitingReason = "ServerBusy"
+	// WaitingServerCheck: the server is being checked before the operation
+	// starts.
+	WaitingServerCheck WaitingReason = "ServerCheck"
+	// WaitingSiteUnavailable: the server's site is not ready.
+	WaitingSiteUnavailable WaitingReason = "SiteUnavailable"
+	// WaitingAddressUnavailable: the network address the operation needs is
+	// not there yet.
+	WaitingAddressUnavailable WaitingReason = "AddressUnavailable"
+	// WaitingForSite: admitted, and the site has taken no step. The default
+	// after admission.
+	WaitingForSite WaitingReason = "WaitingForSite"
+	// WaitingDelayed: any other wait.
+	WaitingDelayed WaitingReason = "Delayed"
+)
+
+// WaitingReasons is the closed set, in the order the table in the design
+// lists them.
+var WaitingReasons = []WaitingReason{WaitingPredecessorInstalling, WaitingServerBusy, WaitingServerCheck, WaitingSiteUnavailable,
+	WaitingAddressUnavailable, WaitingForSite, WaitingDelayed}
+
+// WaitingMessages are each reason's fixed customer sentence.
+var WaitingMessages = map[WaitingReason]string{
+	WaitingPredecessorInstalling: "Waiting for the install before it to finish.",
+	WaitingServerBusy:            "Waiting for earlier work on this server to finish.",
+	WaitingServerCheck:           "Datum is checking the server before the install starts.",
+	WaitingSiteUnavailable:       "The server's site isn't ready yet. Datum keeps trying.",
+	WaitingAddressUnavailable:    "Waiting for the network address the install needs.",
+	WaitingForSite:               "Waiting for the site to start the install.",
+	WaitingDelayed:               "Datum couldn't start the install yet. It keeps trying.",
 }
 
 // Before reports whether p comes before q in the order reports replace each
@@ -384,25 +568,99 @@ func (p OperationProgress) Before(q OperationProgress) bool {
 	return p.Sequence < q.Sequence
 }
 
-// The steps a DeviceWipe reports, in the order a hardware wipe takes them.
-// A step may be skipped. None of them says the wipe succeeded.
+// The steps operations report. Steps that mean the same in two kinds share
+// a name. A step may be skipped, and some repeat. None of them says the
+// operation succeeded.
 const (
-	WipeStepResuming          = "Resuming"
-	WipeStepBMCErasing        = "BMCErasing"
-	WipeStepPoweringOff       = "PoweringOff"
-	WipeStepArmingBoot        = "ArmingBoot"
-	WipeStepPoweringOn        = "PoweringOn"
-	WipeStepAwaitingInstaller = "AwaitingInstaller"
-	WipeStepInstallerRunning  = "InstallerRunning"
-	WipeStepErasing           = "Erasing"
-	WipeStepVerifying         = "Verifying"
-	WipeStepCheckingEvidence  = "CheckingEvidence"
-	WipeStepUndoing           = "Undoing"
+	// StepResuming: a new site process takes over a run an earlier one
+	// began.
+	StepResuming = "Resuming"
+	// StepInspecting: the site reads the server's hardware and firmware over
+	// its BMC. Commissioning only.
+	StepInspecting        = "Inspecting"
+	StepPoweringOff       = "PoweringOff"
+	StepArmingBoot        = "ArmingBoot"
+	StepPoweringOn        = "PoweringOn"
+	StepAwaitingInstaller = "AwaitingInstaller"
+	// StepInstallerRunning: the installer's configuration was fetched, and
+	// it has not begun erasing or writing.
+	StepInstallerRunning = "InstallerRunning"
+	// StepBMCErasing: the BMC erases a drive behind a RAID controller. Wipe
+	// only.
+	StepBMCErasing = "BMCErasing"
+	StepErasing    = "Erasing"
+	StepVerifying  = "Verifying"
+	// StepWritingImage: the installer is writing the image. Install only.
+	StepWritingImage = "WritingImage"
+	// StepWritingBootData: the installer is writing and checking the
+	// first-boot data. Install only.
+	StepWritingBootData = "WritingBootData"
+	// StepRestartingToDisk: the disk is written; the site restores the boot
+	// order and powers the server on from the disk. Install only.
+	StepRestartingToDisk = "RestartingToDisk"
+	// StepAwaitingFirstBoot: the site waits for the installed OS's
+	// first-boot report. Install only.
+	StepAwaitingFirstBoot = "AwaitingFirstBoot"
+	// StepBurningIn: the burn-in image runs its workload. Commissioning only.
+	StepBurningIn        = "BurningIn"
+	StepCheckingEvidence = "CheckingEvidence"
+	// StepUndoing: the run failed, and the site undoes what it did. Staff
+	// read it as Stopping.
+	StepUndoing = "Undoing"
 )
 
-// WipeSteps is every step a DeviceWipe reports.
-var WipeSteps = []string{WipeStepResuming, WipeStepBMCErasing, WipeStepPoweringOff, WipeStepArmingBoot, WipeStepPoweringOn, WipeStepAwaitingInstaller,
-	WipeStepInstallerRunning, WipeStepErasing, WipeStepVerifying, WipeStepCheckingEvidence, WipeStepUndoing}
+// The staff sentences a declared step shows. Every step that expects
+// reports stalls with StalledCheckConsole, and every step is overdue with
+// OverdueCheckSite.
+const (
+	StalledCheckConsole = "Check the server's console."
+	OverdueCheckSite    = "Check the site."
+)
+
+// DeclaredStep is one step a kind reports, with what readers need to show
+// it.
+type DeclaredStep struct {
+	Name string
+	// ReportExpected says the server reports during the step, so it can
+	// stall.
+	ReportExpected bool
+	StalledMessage string
+	OverdueMessage string
+}
+
+func silentStep(name string) DeclaredStep {
+	return DeclaredStep{Name: name, OverdueMessage: OverdueCheckSite}
+}
+
+func reportingStep(name string) DeclaredStep {
+	return DeclaredStep{Name: name, ReportExpected: true, StalledMessage: StalledCheckConsole, OverdueMessage: OverdueCheckSite}
+}
+
+// WipeSteps are the steps a DeviceWipe reports, in the order a hardware
+// wipe takes them, except that BMCErasing follows InstallerRunning.
+var WipeSteps = []DeclaredStep{silentStep(StepResuming), silentStep(StepBMCErasing), silentStep(StepPoweringOff), silentStep(StepArmingBoot),
+	silentStep(StepPoweringOn), silentStep(StepAwaitingInstaller), reportingStep(StepInstallerRunning), reportingStep(StepErasing),
+	reportingStep(StepVerifying), silentStep(StepCheckingEvidence), silentStep(StepUndoing)}
+
+// InstallSteps are the steps a DeviceInstallation reports, in order. A
+// virtual media install takes neither InstallerRunning nor WritingBootData.
+var InstallSteps = []DeclaredStep{silentStep(StepResuming), silentStep(StepPoweringOff), silentStep(StepArmingBoot), silentStep(StepPoweringOn),
+	silentStep(StepAwaitingInstaller), reportingStep(StepInstallerRunning), reportingStep(StepWritingImage), reportingStep(StepWritingBootData),
+	silentStep(StepRestartingToDisk), silentStep(StepAwaitingFirstBoot), silentStep(StepCheckingEvidence), silentStep(StepUndoing)}
+
+// CommissioningSteps are the steps a DeviceCommissioning burn-in reports,
+// in order.
+var CommissioningSteps = []DeclaredStep{silentStep(StepResuming), silentStep(StepInspecting), silentStep(StepPoweringOff), silentStep(StepArmingBoot),
+	silentStep(StepPoweringOn), silentStep(StepAwaitingInstaller), reportingStep(StepBurningIn), silentStep(StepCheckingEvidence), silentStep(StepUndoing)}
+
+// StepNames are the names of steps, in order.
+func StepNames(steps []DeclaredStep) []string {
+	names := make([]string, 0, len(steps))
+	for _, step := range steps {
+		names = append(names, step.Name)
+	}
+	return names
+}
 
 // ConditionWaiting is True while an operation waits to be admitted. Its
 // reason and message are the status's own, and its transition time is when
@@ -645,6 +903,11 @@ type InstallationEvidence struct {
 	FirstBoot                          *FirstBootEvidence          `json:"firstBoot,omitempty"`
 	OverwrittenMembers                 []OverwrittenMemberEvidence `json:"overwrittenMembers,omitempty"`
 	OverwriteMembersWithAbsentPartners bool                        `json:"overwriteMembersWithAbsentPartners,omitempty"`
+	// Installer and Window are what a failed install's site read last of
+	// the installer's status and of the boot window. The coordinator reads
+	// the disk effect's proofs from them, never from the message.
+	Installer *InstallerStatusEvidence `json:"installer,omitempty"`
+	Window    *BootWindowEvidence      `json:"window,omitempty"`
 }
 
 type OverwrittenMemberEvidence struct {
@@ -730,6 +993,39 @@ type WipeEvidence struct {
 	// SourceAddress the address it reported from.
 	SystemUUID    string `json:"systemUUID,omitempty"`
 	SourceAddress string `json:"sourceAddress,omitempty"`
+	// BootEntries is what the wipe did with the firmware boot entries that
+	// Fleet's installs left. It proves nothing about a drive. Nil means that
+	// nobody recorded it, never that none are left.
+	BootEntries *BootEntriesEvidence `json:"bootEntries,omitempty"`
+	// Installer and Window are what a failed wipe's site read last of the
+	// eraser's status and of the boot window, as on an install.
+	Installer *InstallerStatusEvidence `json:"installer,omitempty"`
+	Window    *BootWindowEvidence      `json:"window,omitempty"`
+}
+
+// BootEntriesEvidence is what a wipe did with the firmware boot entries that
+// Fleet's installs left, after it erased and checked every drive.
+type BootEntriesEvidence struct {
+	// Outcome is Clean when the last read of the firmware found no such entry,
+	// Incomplete when it still found one, or a one-time boot setting that
+	// names a deleted one, and Unknown when the entries could not be read.
+	Outcome string `json:"outcome"`
+	// Deleted are the entries the last read shows gone, and Left the ones it
+	// still shows, 16 of each at most. DeletedMore and LeftMore count the rest.
+	Deleted     []BootEntryEvidence `json:"deleted,omitempty"`
+	DeletedMore int32               `json:"deletedMore,omitempty"`
+	Left        []BootEntryEvidence `json:"left,omitempty"`
+	LeftMore    int32               `json:"leftMore,omitempty"`
+	// BootNext is Cleared or Left when a one-time boot setting named a deleted
+	// entry, and empty otherwise.
+	BootNext string `json:"bootNext,omitempty"`
+}
+
+// BootEntryEvidence is one firmware boot entry: its number, four uppercase
+// hex digits, and its label.
+type BootEntryEvidence struct {
+	Number string `json:"number"`
+	Label  string `json:"label"`
 }
 
 // DriveWipeEvidence is one drive a wipe erased: every byte up to its capacity

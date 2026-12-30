@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -63,6 +64,9 @@ type InventorySystem struct {
 	SerialNumber string
 	SKU          string
 	PowerState   string
+	// BootOverride is the System's boot source override, or nil when it
+	// reports none.
+	BootOverride *BootOverride
 	// NetworkInterfaces are the System's EthernetInterfaces.
 	NetworkInterfaces []NetworkInterface
 	// ResetTypes are the ComputerSystem.Reset types the System advertises.
@@ -268,13 +272,16 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 		}
 		for _, p := range paths {
 			var doc struct {
-				ID                 string `json:"Id"`
-				UUID               string
-				Manufacturer       string
-				Model              string
-				SerialNumber       string
-				SKU                string
-				PowerState         string
+				ID           string `json:"Id"`
+				UUID         string
+				Manufacturer string
+				Model        string
+				SerialNumber string
+				SKU          string
+				PowerState   string
+				// Decoded on its own, so an off-schema Boot object cannot
+				// fail the rest of the System.
+				Boot               json.RawMessage
 				EthernetInterfaces json.RawMessage
 				Storage            json.RawMessage
 				Links              json.RawMessage
@@ -307,7 +314,7 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 			}
 			system := InventorySystem{ID: doc.ID, UUID: canonicalUUID(doc.UUID), Manufacturer: doc.Manufacturer,
 				Model: doc.Model, SerialNumber: doc.SerialNumber, SKU: doc.SKU, PowerState: doc.PowerState, NetworkInterfaces: nics, Drives: drives, StorageReported: reported,
-				Processors: processorSummary(doc.ProcessorSummary), MemoryGiB: memoryGiB(doc.MemorySummary)}
+				Processors: processorSummary(doc.ProcessorSummary), MemoryGiB: memoryGiB(doc.MemorySummary), BootOverride: bootOverride(doc.Boot)}
 			if system.ResetTypes, system.ResetTypesAdvertised, system.ResetTypesUnread, err = systemResetTypes(api, p, doc.Actions); err != nil {
 				return Inventory{}, err
 			}
@@ -315,6 +322,73 @@ func (c *Client) Inventory(ctx context.Context) (Inventory, error) {
 		}
 	}
 	return inv, nil
+}
+
+// BootOverride is a System's BootSourceOverrideEnabled and
+// BootSourceOverrideTarget.
+type BootOverride struct {
+	Enabled string
+	Target  string
+}
+
+// bootOverride decodes a System's Boot object. An absent or off-schema one,
+// or one without BootSourceOverrideEnabled, reports none.
+func bootOverride(raw json.RawMessage) *BootOverride {
+	var boot struct {
+		Enabled string `json:"BootSourceOverrideEnabled"`
+		Target  string `json:"BootSourceOverrideTarget"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &boot) != nil || boot.Enabled == "" {
+		return nil
+	}
+	return &BootOverride{Enabled: boot.Enabled, Target: boot.Target}
+}
+
+// PowerReading is one power-only read of a System.
+type PowerReading struct {
+	SystemID     string
+	PowerState   string
+	BootOverride *BootOverride
+}
+
+// PowerRead reads the power state and boot override of the one System whose
+// UUID is systemUUID, with GETs only. A BMC that reports no such System, or
+// more than one, returns ErrIdentity.
+func (c *Client) PowerRead(ctx context.Context, systemUUID string) (PowerReading, error) {
+	api, err := c.connect(ctx)
+	if err != nil {
+		return PowerReading{}, readAt("authenticated-root", err)
+	}
+	var root struct{ Systems link }
+	if err := getJSONAt(api, schemas.DefaultServiceRoot, &root, "authenticated-root"); err != nil {
+		return PowerReading{}, err
+	}
+	if root.Systems.ID == "" {
+		return PowerReading{}, fmt.Errorf("%w: the BMC lists no Systems", ErrIdentity)
+	}
+	paths, err := members(api, root.Systems.ID, maxInventoryMembers)
+	if err != nil {
+		return PowerReading{}, err
+	}
+	var found []PowerReading
+	for _, p := range paths {
+		var doc struct {
+			ID         string `json:"Id"`
+			UUID       string
+			PowerState string
+			Boot       json.RawMessage
+		}
+		if err := readDoc(api, p, &doc, KindSystem); err != nil {
+			return PowerReading{}, err
+		}
+		if canonicalUUID(doc.UUID) != "" && strings.EqualFold(canonicalUUID(doc.UUID), systemUUID) {
+			found = append(found, PowerReading{SystemID: doc.ID, PowerState: doc.PowerState, BootOverride: bootOverride(doc.Boot)})
+		}
+	}
+	if len(found) != 1 {
+		return PowerReading{}, fmt.Errorf("%w: %d Systems carry the recorded UUID", ErrIdentity, len(found))
+	}
+	return found[0], nil
 }
 
 func section(kind, id, part string) string {

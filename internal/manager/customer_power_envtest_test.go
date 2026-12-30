@@ -28,6 +28,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
 	"go.datum.net/fleet/internal/site/simwork"
@@ -88,7 +89,7 @@ func startEnv(t *testing.T) *env {
 		filepath.Join(root, "config", "components", "inventory", "crds"),
 		filepath.Join(root, "config", "components", "device-operations", "crds"),
 	}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +310,34 @@ func (e *env) allocateWithPower(n int, state string) *powered {
 	return p
 }
 
+// lapse makes discovery's full read of the server three hours old.
+func (p *powered) lapse() {
+	p.e.t.Helper()
+	lapsed := fixture.Enrollment{namespace + "/" + p.device: p.e.enrollment[namespace+"/"+p.device]}
+	if err := fixture.DiscoverPower(p.e.ctx, p.e.admin, lapsed, time.Now().Add(-3*time.Hour), simwork.Observe(p.e.store)); err != nil {
+		p.e.t.Fatal(err)
+	}
+}
+
+// powerRead writes discovery's power-only read of the simulated server now,
+// as BMC discovery does for a server whose custody names an allocation.
+func (p *powered) powerRead() {
+	p.e.t.Helper()
+	device := &inventory.Device{}
+	if err := p.e.admin.Get(p.e.ctx, client.ObjectKey{Namespace: namespace, Name: p.device}, device); err != nil {
+		p.e.t.Fatal(err)
+	}
+	endpoint := ""
+	if device.Spec.BMC != nil {
+		endpoint = device.Spec.BMC.Endpoint
+	}
+	device.Status.Discovery.Power = &inventory.ObservedPower{State: string(simwork.State(p.server())), ObservedAt: metav1.NewTime(time.Now().Truncate(time.Second)),
+		Endpoint: endpoint, SystemUUID: device.Spec.Identity.SystemUUID}
+	if err := p.e.admin.Status().Update(p.e.ctx, device); err != nil {
+		p.e.t.Fatal(err)
+	}
+}
+
 // project runs the power projector, the only writer of Machine power, and
 // reads the Machine back.
 func (p *powered) project() string {
@@ -403,7 +432,7 @@ func TestCustomerPower(t *testing.T) {
 			}
 		}
 		operation := p.power()
-		if operation == nil || operation.Name != custody.PowerName(p.allocation.Name, p.machine.Generation) || operation.Spec.Action != ops.PowerOn {
+		if operation == nil || operation.Name != p.setting() || operation.Spec.Action != ops.PowerOn {
 			t.Fatalf("operation = %+v", operation)
 		}
 		if phase := e.ended(operation); phase != ops.PhaseSucceeded {
@@ -458,7 +487,7 @@ func TestCustomerPower(t *testing.T) {
 			t.Helper()
 			project := controller.ProjectIdentity{AuthorityID: "authority-example", RouteName: p.owner.Consumer.Name, UID: p.owner.ConsumerUID}
 			request := ProjectRequest{AuthorityID: project.AuthorityID, ProjectUID: project.UID, Namespace: p.machine.Namespace, Name: p.machine.Name, UID: p.machine.UID}
-			projector := PowerProjector{Client: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
+			projector := PowerProjector{Client: e.admin, Live: e.admin, Project: project, Provider: e.admin, Namespace: namespace, Requests: requests}
 			if outcome := projector.ReconcileEvent(e.ctx, request); outcome.RetryError != nil {
 				t.Fatal(outcome.RetryError)
 			}
@@ -475,7 +504,7 @@ func TestCustomerPower(t *testing.T) {
 			t.Fatal(err)
 		}
 		event(p, e.allocator)
-		want := custody.PowerName(p.allocation.Name, p.machine.Generation)
+		want := p.setting()
 		if names := operations(p); len(names) != 1 || names[0] != want {
 			t.Fatalf("operations = %v, want %s", names, want)
 		}
@@ -597,99 +626,86 @@ func TestCustomerPower(t *testing.T) {
 		}
 	})
 
-	t.Run("a power change waits behind a running installation", func(t *testing.T) {
+	t.Run("Off powers the server off after an installation turns it on", func(t *testing.T) {
 		p := e.allocatePowered(12)
 		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(12, "debian-12", ""))
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.want("On")
-		operation := p.power()
-		if phase := e.ended(operation); phase != ops.PhaseSucceeded {
-			t.Fatalf("power ended %s: %s", phase, operation.Status.Message)
-		}
-		if phase := e.ended(install); phase != ops.PhaseSucceeded {
-			t.Fatalf("installation ended %s", phase)
-		}
-		// Custody admitted the installation first, and power only after it
-		// finished.
-		if operation.Status.Fence <= install.Status.Fence || operation.Status.AdmittedAt.Before(install.Status.FinishedAt) {
-			t.Fatalf("power admitted at fence %d %v, installation fence %d finished %v", operation.Status.Fence, operation.Status.AdmittedAt, install.Status.Fence, install.Status.FinishedAt)
-		}
-	})
-
-	t.Run("a newer power request replaces a pending one", func(t *testing.T) {
-		p := e.allocatePowered(13)
-		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(13, "debian-12", ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p.want("On")
-		older := p.power()
-		// Newer by at least the API server's one-second timestamp.
-		time.Sleep(1100 * time.Millisecond)
+		// The simulated site runs the install within one pass, so the unit
+		// tests cover a setting that waits while an install holds the
+		// server. Here the install turns the server on.
 		p.setServer(func(s *simwork.Server) { s.Power = "On" })
-		e.discover(p.device)
-		p.project()
-		p.want("Off")
-		newer := p.power()
-		if newer == nil || newer.Name == older.Name || newer.Spec.Action != ops.PowerForceOff {
-			t.Fatalf("newer = %+v", newer)
-		}
-		if phase := e.ended(older); phase != ops.PhaseCancelled || older.Status.Reason != custody.ReasonSuperseded {
-			t.Fatalf("older ended %s %s", phase, older.Status.Reason)
-		}
-		if phase := e.ended(newer); phase != ops.PhaseSucceeded {
-			t.Fatalf("newer ended %s: %s", phase, newer.Status.Message)
-		}
 		if phase := e.ended(install); phase != ops.PhaseSucceeded {
 			t.Fatalf("installation ended %s", phase)
 		}
+		// The install proved no power, so there is no reading until the
+		// server is read again; then Off powers it off.
+		if observed := p.project(); observed != "Unknown" {
+			t.Fatalf("observed power after the installation = %q", observed)
+		}
+		time.Sleep(1100 * time.Millisecond)
+		p.powerRead()
+		p.project()
+		operation := p.power()
+		if operation == nil || operation.Spec.Action != ops.PowerForceOff {
+			t.Fatalf("operation after the installation = %+v", operation)
+		}
+		if phase := e.ended(operation); phase != ops.PhaseSucceeded || operation.Status.AdmittedAt.Before(install.Status.FinishedAt) {
+			t.Fatalf("power ended %s, admitted %v after the installation finished %v", phase, operation.Status.AdmittedAt, install.Status.FinishedAt)
+		}
+		if simwork.State(p.server()) != ops.PowerStateOff {
+			t.Fatalf("server = %+v", p.server())
+		}
 	})
 
-	t.Run("an intent that returns to the observed state replaces the request that has not run", func(t *testing.T) {
-		p := e.allocatePowered(16)
-		install, err := e.allocator.Install(e.ctx, p.allocation, e.installation(16, "debian-12", ""))
-		if err != nil {
-			t.Fatal(err)
-		}
+	t.Run("a setting that returns to the observed state replaces the request that has not run", func(t *testing.T) {
+		p := e.allocatePowered(13)
+		// The full read is past what admission accepts, while the power
+		// read is current: the request waits in Pending.
+		p.lapse()
+		p.powerRead()
+		p.project()
 		p.want("On")
 		queued := p.power()
-		time.Sleep(1100 * time.Millisecond)
+		e.until(queued.Name+" waits for discovery", func() bool {
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(queued), queued); err != nil {
+				t.Fatal(err)
+			}
+			return queued.Status.Phase == ops.PhasePending && queued.Status.Reason == custody.ReasonDiscoveryNotCurrent
+		})
 		// The customer changes their mind before the queued On runs. The
-		// server is still observed off, and the queued On would undo the
-		// intent, so a ForceOff replaces it.
+		// server is still off, and the queued On would undo the setting,
+		// so a ForceOff replaces it.
 		p.want("Off")
 		reverted := p.power()
-		if reverted == nil || reverted.Spec.Action != ops.PowerForceOff {
+		if reverted == nil || reverted.Name == queued.Name || reverted.Spec.Action != ops.PowerForceOff {
 			t.Fatalf("reverted = %+v", reverted)
 		}
 		if phase := e.ended(queued); phase != ops.PhaseCancelled || queued.Status.Reason != custody.ReasonSuperseded {
 			t.Fatalf("queued ended %s %s", phase, queued.Status.Reason)
 		}
+		e.discover(p.device)
 		if phase := e.ended(reverted); phase != ops.PhaseSucceeded {
 			t.Fatalf("reverted ended %s: %s", phase, reverted.Status.Message)
-		}
-		if phase := e.ended(install); phase != ops.PhaseSucceeded {
-			t.Fatalf("installation ended %s", phase)
 		}
 		if simwork.State(p.server()) != ops.PowerStateOff {
 			t.Fatalf("server = %+v", p.server())
 		}
-		// With the intent met and nothing pending, nothing more is due.
-		if again := p.power(); again != nil && !again.Status.Phase.Ended() {
+		p.project()
+		if again := p.power(); again != nil {
 			t.Fatalf("another operation is due: %s", again.Name)
 		}
 	})
 
 	t.Run("a power request waits through a discovery lapse and runs when discovery returns", func(t *testing.T) {
 		p := e.allocatePowered(18)
-		// Discovery last read the server three hours ago, past the two
-		// hours power accepts with the default one-hour interval.
-		lapsed := fixture.Enrollment{namespace + "/" + p.device: e.enrollment[namespace+"/"+p.device]}
-		if err := fixture.DiscoverPower(e.ctx, e.admin, lapsed, time.Now().Add(-3*time.Hour), simwork.Observe(e.store)); err != nil {
-			t.Fatal(err)
-		}
+		// Discovery's full read is three hours old, past the two hours
+		// admission accepts with the default one-hour interval. Its power
+		// read is current, so the setting is applied and waits.
+		p.lapse()
+		p.powerRead()
+		p.project()
 		fence := e.custody(p.device).Spec.Fence
 		p.want("On")
 		operation := p.power()
@@ -711,7 +727,7 @@ func TestCustomerPower(t *testing.T) {
 		if operation.Status.Phase != ops.PhasePending || e.custody(p.device).Spec.Fence != fence || p.server().Power == "On" {
 			t.Fatalf("while discovery lapsed: %+v, fence %d from %d, server %+v", operation.Status, e.custody(p.device).Spec.Fence, fence, p.server())
 		}
-		if observed := p.project(); observed == "On" {
+		if observed := p.project(); observed != "Off" {
 			t.Fatalf("observed power while waiting = %q", observed)
 		}
 		e.discover(p.device)

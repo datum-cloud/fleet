@@ -2,7 +2,6 @@ package staging
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,15 +38,15 @@ func (i *installer) assertTakenBack(installation *fleetv1.Installation, machine 
 	failed := i.current(installation)
 	assertInstallation(i.t, failed, InstallationFailed, reasonServerTakenBack, reasonServerTakenBack, metav1.ConditionFalse)
 	for _, kind := range []string{"Accepted", "Ready"} {
-		if got := apiMeta.FindStatusCondition(failed.Status.Conditions, kind); got.Message != takenBackMessage {
+		if got := apiMeta.FindStatusCondition(failed.Status.Conditions, kind); got.Message != custody.CustomerWords(ops.CauseServerTakenBack) {
 			i.t.Fatalf("%s message = %q", kind, got.Message)
 		}
 	}
 	if failed.Status.MachineUID != string(machine.UID) {
 		i.t.Fatalf("machineUID = %q, want %q", failed.Status.MachineUID, machine.UID)
 	}
-	if failed.Status.Disk != fleetv1.DiskUnchanged {
-		i.t.Fatalf("disk = %q, want %q", failed.Status.Disk, fleetv1.DiskUnchanged)
+	if !untouched(failed) {
+		i.t.Fatalf("disk = %q, want unchanged", diskOf(failed))
 	}
 	if created := i.operations(); len(created) != 0 {
 		i.t.Fatalf("operations = %d, want none", len(created))
@@ -104,7 +103,7 @@ func TestAWaitingInstallationEndsWhenItsServerIsTakenBack(t *testing.T) {
 	// No image of this name is published yet, so the Installation waits.
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
-	assertInstallation(t, i.current(installation), InstallationPending, "ImageNotFound", "ImageNotFound", metav1.ConditionUnknown)
+	assertInstallation(t, i.current(installation), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 
 	record, err := s.allocator.Get(s.ctx, machineIdentity(i.project, machine))
 	if err != nil || record == nil {
@@ -142,17 +141,8 @@ func TestInstallationWhoseRecordIsGoneClaimsNothingOfTheDisks(t *testing.T) {
 	i.reconcile(installation)
 	failed := i.current(installation)
 	assertInstallation(t, failed, InstallationFailed, reasonServerTakenBack, reasonServerTakenBack, metav1.ConditionFalse)
-	if got := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); got.Message != takenBackLostMessage || failed.Status.Disk != fleetv1.DiskMayHaveChanged {
-		t.Fatalf("disk = %q, message = %q", failed.Status.Disk, got.Message)
-	}
-}
-
-// The customer deals with the provider, so neither message names Fleet.
-func TestTakenBackMessagesDoNotNameFleet(t *testing.T) {
-	for _, message := range []string{takenBackMessage, takenBackLostMessage} {
-		if strings.Contains(strings.ToLower(message), "fleet") {
-			t.Errorf("message names Fleet: %q", message)
-		}
+	if got := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); got.Message != custody.CustomerWords(ops.CauseServerTakenBack) || diskOf(failed) != diskMayHaveChanged {
+		t.Fatalf("disk = %q, message = %q", diskOf(failed), got.Message)
 	}
 }
 
@@ -217,14 +207,14 @@ func TestAnUnadmittedInstallationEndsWhenItsServerIsTakenBack(t *testing.T) {
 	})
 	s.until("custody ends the operation", func() bool { return i.operations()[0].Status.Phase.Ended() })
 	ended := i.operations()[0].Status
-	if !neverRan(ended) {
+	if ended.Outcome == nil || ended.Outcome.DiskEffect != ops.DiskNothingSent {
 		t.Fatalf("the operation ran: %+v", ended)
 	}
 	i.reconcile(installation)
 	failed := i.current(installation)
 	assertInstallation(t, failed, InstallationFailed, reasonServerTakenBack, reasonServerTakenBack, metav1.ConditionFalse)
-	if got := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); got.Message != takenBackMessage || failed.Status.Disk != fleetv1.DiskUnchanged {
-		t.Fatalf("disk = %q, message = %q", failed.Status.Disk, got.Message)
+	if got := apiMeta.FindStatusCondition(failed.Status.Conditions, "Ready"); got.Message != custody.CustomerWords(ops.CauseServerTakenBack) || !untouched(failed) {
+		t.Fatalf("disk = %q, message = %q", diskOf(failed), got.Message)
 	}
 }
 
@@ -239,17 +229,16 @@ func TestAnInstallationThatRanKeepsItsOwnReason(t *testing.T) {
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
 	operation := i.operations()[0]
-	at := metav1.Now()
-	operation.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: "StepFailed", FinishedAt: &at, AdmittedAt: &at}
+	operation.Status = endedStatus(ops.PhaseFailed, custody.ReasonStepFailed, true)
 	if err := s.admin.Status().Update(s.ctx, &operation); err != nil {
 		t.Fatal(err)
 	}
 	i.markTaken(machine, allocation.ConditionRecovered, fleetv1.AllocationReleased)
 	i.reconcile(installation)
 	failed := i.current(installation)
-	assertInstallation(t, failed, InstallationFailed, "InstallationAdmitted", "StepFailed", metav1.ConditionTrue)
-	if failed.Status.Disk != fleetv1.DiskMayHaveChanged {
-		t.Fatalf("disk = %q", failed.Status.Disk)
+	assertInstallation(t, failed, InstallationFailed, custody.ReasonStepFailed, custody.ReasonStepFailed, metav1.ConditionTrue)
+	if diskOf(failed) != diskMayHaveChanged {
+		t.Fatalf("disk = %q", diskOf(failed))
 	}
 }
 
@@ -269,8 +258,7 @@ func TestARecoveryCountsBeforeItMarksTheAllocation(t *testing.T) {
 			if operation.Status.Phase.Ended() {
 				continue
 			}
-			at := metav1.Now()
-			operation.Status = ops.OperationStatus{Phase: ops.PhaseCancelled, Reason: custody.ReasonHolderMismatch, FinishedAt: &at}
+			operation.Status = endedStatus(ops.PhaseCancelled, custody.ReasonHolderMismatch, false)
 			if err := s.admin.Status().Update(s.ctx, &operation); err != nil {
 				t.Fatal(err)
 			}
@@ -279,7 +267,7 @@ func TestARecoveryCountsBeforeItMarksTheAllocation(t *testing.T) {
 		return i.current(installation)
 	}
 	// Nothing took the server back, so the operation's own reason stands.
-	assertInstallation(t, end(), InstallationFailed, "InstallationAdmitted", custody.ReasonHolderMismatch, metav1.ConditionTrue)
+	assertInstallation(t, end(), InstallationFailed, custody.ReasonHolderMismatch, custody.ReasonHolderMismatch, metav1.ConditionFalse)
 
 	held, err := s.allocator.Get(s.ctx, machineIdentity(i.project, machine))
 	if err != nil || held == nil {

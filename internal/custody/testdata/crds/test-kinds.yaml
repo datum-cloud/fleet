@@ -190,6 +190,16 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -389,6 +399,16 @@ spec:
                     additionalProperties:
                       type: string
                       maxLength: 256
+              finalPower:
+                type: object
+                required: [state, observedAt]
+                properties:
+                  state:
+                    type: string
+                    maxLength: 32
+                  observedAt:
+                    type: string
+                    format: date-time
               evidence:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true

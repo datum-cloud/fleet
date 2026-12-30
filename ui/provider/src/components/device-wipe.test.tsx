@@ -8,7 +8,8 @@ import { fixtureCustody } from '../lib/power-fixtures';
 import { fixtureWipeRequests } from '../lib/wipe-fixtures';
 import { stateOf } from '../test/server-status';
 import { capacityMenu, type CapacityTableRow } from './capacity-table';
-import { DeviceWipeControl, forgetUnansweredWipes } from './device-wipe';
+import { DeviceWipeControl } from './device-wipe';
+import { forgetUnanswered } from './erase-request';
 import { RowMenu } from './row-menu';
 import { useServerActions } from './server-actions';
 
@@ -56,7 +57,7 @@ const posts = (fetch: ReturnType<typeof stub>) => fetch.mock.calls.filter(([url,
 const reason = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'Reason' }), { target: { value } });
 
 beforeEach(() => vi.stubGlobal('confirm', vi.fn(() => true)));
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); forgetUnansweredWipes(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); forgetUnanswered(); });
 
 describe('Wipe control', () => {
   it('asks again naming the server, then sends the exact request once', async () => {
@@ -266,7 +267,7 @@ describe('Wipe from a row\u2019s menu', () => {
     ['Releasing', { state: stateOf({ stage: 'Releasing', heldBy: { type: 'Release' } }), machine: 'machine-a' }],
     ['Releasing', { state: stateOf({ stage: 'Releasing', heldBy: { type: 'Customer', summary: 'project-a' } }) }],
     ['Retired', { state: stateOf({ stage: 'Retired', heldBy: { type: 'Retired' } }) }],
-    ['DeviceWipe example-wipe is running', { state: stateOf({ stage: 'Qualified', operation: { kind: 'DeviceWipe', name: 'example-wipe' } }) }],
+    ['A wipe is running', { state: stateOf({ stage: 'Qualified', operation: { kind: 'DeviceWipe', name: 'example-wipe' } }) }],
     ['Held for a staff operation', { state: stateOf({ stage: 'Qualified', heldBy: { type: 'Service' } }) }],
   ])('is disabled with the reason: %s', async (text, over) => {
     const fetch = stub();

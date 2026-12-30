@@ -51,6 +51,8 @@ kind: MachineImage
 metadata: {name: debian-12, namespace: fleet-provider}
 spec:
   definition:
+    displayName: Debian 12
+    buildDate: "2026-12-15"
     family: debian
     version: "12"
     architecture: amd64

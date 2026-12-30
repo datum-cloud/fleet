@@ -573,8 +573,8 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 
 // noErasePath says which drive behind a RAID controller the allocation's pinned
 // cleaning policy has no method for, and what staff can do, or nothing. A
-// recovery plans its wipes from the same policy, so it cannot erase the drive
-// there either.
+// recovery plans its wipes from the same policy, unless custody's
+// ReplacementPolicy lets it use the capacity's.
 func noErasePath(allocation *fleetv1.MachineAllocation, device *inventory.Device) string {
 	pin, storage := allocation.Spec.CleaningPolicy, cleaning.StorageOf(device)
 	plan, err := cleaning.Plan(pin.Spec, allocation.Spec.Drives, storage, nil)
@@ -585,7 +585,7 @@ func noErasePath(allocation *fleetv1.MachineAllocation, device *inventory.Device
 	if why == "" {
 		return ""
 	}
-	return why + ", so neither the release nor a recovery can erase it there. Keep the server out of use until the drive is in a bay that the host reaches directly, then create a DeviceReleaseRecovery"
+	return why + ", so the release cannot erase it there. Keep the server out of use until the drive is in a bay that the host reaches directly, or its capacity names a cleaning policy that adds only a rule for such drives, then create a DeviceReleaseRecovery"
 }
 
 // noControllerMethod names the planned drive behind a RAID controller that the

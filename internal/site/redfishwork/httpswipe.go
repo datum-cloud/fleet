@@ -46,7 +46,7 @@ const (
 
 var wipeFlow = bootFlow{record: stepWipeRecord, window: custody.DiskWipeWindow, enrollRoot: custody.DiskWipeEnrollRoot, powerOff: custody.DiskWipePowerOff,
 	arm: custody.DiskWipeArm, powerOn: custody.DiskWipePowerOn, restore: custody.DiskWipeRestore, close: custody.DiskWipeClose,
-	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe", armOn: true}
+	windowRecord: wipeWindowRecord, enrollRecord: wipeEnrollRecord, firmware: firmwareStepsOf("diskwipe"), noun: "disk wipe", purpose: "a disk wipe", armOn: true, notStarted: ops.CauseEraserNotStarted}
 
 type wipePlan struct {
 	spec ops.DeviceDiskWipeSpec
@@ -175,6 +175,13 @@ func (k HTTPSWipe) Recover(ctx context.Context, work *site.Work, refused *custod
 	}
 	_, err := k.run(ctx, work, true)
 	return err
+}
+
+func (k HTTPSWipe) CloseLeftWindow(ctx context.Context, work *site.Work) string {
+	if k.Boot == nil || k.Boot.Endpoint == nil {
+		return noBootEndpoint
+	}
+	return k.core().closeLeftWindow(ctx, work, k.windowLookup())
 }
 
 func (k HTTPSWipe) Run(ctx context.Context, work *site.Work) (any, error) {

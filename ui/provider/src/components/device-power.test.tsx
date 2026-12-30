@@ -165,7 +165,7 @@ describe('Power control', () => {
   it.each<[string, (device: Device) => void, Api]>([
     ['Allocated to a customer', () => undefined, { custody: custodyWith({ holder: { type: 'Allocation', allocationRef: { name: 'example-allocation' } } }) }],
     ['Allocated to a customer', () => undefined, { custody: custodyWith({ holder: { type: 'Release', allocationRef: { name: 'example-allocation' }, openGates: ['Cleaning'] } }) }],
-    ['DeviceWipe example-wipe is running', () => undefined, { custody: custodyWith({ activeOperation: { kind: 'DeviceWipe', name: 'example-wipe', fence: 5, phase: 'Dispatched', admittedAt: '', deadline: '', creator: { username: 'release', uid: 'r' } } }) }],
+    ['A wipe is running', () => undefined, { custody: custodyWith({ activeOperation: { kind: 'DeviceWipe', name: 'example-wipe', fence: 5, phase: 'Dispatched', admittedAt: '', deadline: '', creator: { username: 'release', uid: 'r' } } }) }],
     ['Force restart is in progress', () => undefined, { operations: [running] }],
     ['Retired', () => undefined, { custody: custodyWith({ holder: { type: 'Retired' } }) }],
     ['No custody record', () => undefined, { custody: null }],
@@ -316,7 +316,7 @@ describe('Operations history', () => {
 
   it.each<[string, DevicePowerOperation['status'], string, string | undefined]>([
     ['Pending', { phase: 'Pending' }, 'Pending', 'progress'],
-    ['Admitted', { phase: 'Admitted' }, 'Admitted', 'progress'],
+    ['Admitted', { phase: 'Admitted' }, 'Starting', 'progress'],
     ['Dispatched', { phase: 'Dispatched' }, 'Sent', 'progress'],
     ['Verifying', { phase: 'Verifying' }, 'Verifying', 'progress'],
     ['Succeeded', { phase: 'Succeeded', evidence: { requestSentAt: '2026-01-02T03:04:06Z', power: { before: { state: 'On', observedAt: '2026-01-02T03:04:05Z' }, after: { state: 'On', observedAt: '2026-01-02T03:04:41Z' } }, resetEvidence: 'LastResetTime' } }, 'Succeeded', undefined],

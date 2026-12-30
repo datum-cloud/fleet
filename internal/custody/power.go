@@ -56,14 +56,28 @@ const (
 
 const powerEvidenceLimit = 1024
 
-// PowerName is the only name a provider power operation may have: its
-// allocation and the Machine generation whose power intent it carries out.
+// PowerName is the name of a provider restart: its allocation and the
+// Machine generation whose restart request it carries out.
 func PowerName(allocation string, machineGeneration int64) string {
 	return allocation + "-power-" + strconv.FormatInt(machineGeneration, 10)
 }
 
+// PowerSettingName is the name of a provider operation that applies the
+// Machine's powerState: its allocation, the Machine generation and the time
+// of the reading that showed the difference, in Unix seconds. A retry or a
+// second pass derives the same name from the same reading, so one reading
+// never sends two commands.
+func PowerSettingName(allocation string, machineGeneration int64, readingAt time.Time) string {
+	return PowerName(allocation, machineGeneration) + "-" + strconv.FormatInt(readingAt.Unix(), 10)
+}
+
+// providerPowerName is the only name a provider power operation may have.
 func providerPowerName(operation ops.Operation) string {
-	return PowerName(allocationName(operation), operation.(*ops.DevicePowerOperation).Spec.MachineGeneration)
+	spec := operation.(*ops.DevicePowerOperation).Spec
+	if spec.ReadingAt != nil {
+		return PowerSettingName(allocationName(operation), spec.MachineGeneration, spec.ReadingAt.Time)
+	}
+	return PowerName(allocationName(operation), spec.MachineGeneration)
 }
 
 // DevicePowerOperationKind is the registry entry for DevicePowerOperation.
@@ -134,28 +148,99 @@ func discoveredSystem(device *inventory.Device) *inventory.ObservedSystem {
 	return nil
 }
 
-// PowerReading returns the Device's last known power state and when it was
-// read: the newer of what discovery read and what custody's last succeeded
-// power operation proved. It returns no state when neither read one, or when
-// an operation that proved none finished since, because that operation may
-// have changed the power. The caller decides whether the reading is too old.
+// PowerReadingSource is where a power reading came from.
+type PowerReadingSource string
+
+const (
+	// ReadingOperation is the final reading of custody's last operation.
+	ReadingOperation PowerReadingSource = "Operation"
+	// ReadingPowerRead is discovery's power-only read.
+	ReadingPowerRead PowerReadingSource = "PowerRead"
+	// ReadingInventory is discovery's full read.
+	ReadingInventory PowerReadingSource = "Inventory"
+)
+
+// Reading is the Device's newest power reading that counts. A zero State
+// means none counts.
+type Reading struct {
+	State  ops.ObservedPowerState
+	At     metav1.Time
+	Source PowerReadingSource
+	// BootOverride is the boot override of the newest discovery read that
+	// counts, whichever reading State came from. Nil when that read reported
+	// none, or when an operation that may have changed it finished since.
+	BootOverride *inventory.ObservedBootOverride
+}
+
+// ReadPower returns the newest of three readings: the final reading of
+// custody's last operation, discovery's power-only read and discovery's full
+// read. A reading counts only if it is On or Off and came from the Device's
+// current BMC endpoint; a discovery reading must also name the recorded
+// system. A tie goes to the operation, then to the power-only read: readings
+// stamped in the same second cannot be ordered, and the operation's is the
+// one Fleet acted on. When an operation that may change power finished at or
+// after the newest discovery reading with no final reading, that reading is
+// discarded and none counts, because the operation may have changed the
+// power. A final reading older than the read does not prove the rest of its
+// operation, so the same holds then. The caller decides whether the reading
+// is current.
+func ReadPower(device *inventory.Device, state *ops.DeviceCustody) Reading {
+	read := discoveredPower(device)
+	final := finalPower(state)
+	if final != nil && (read.State == "" || !final.ObservedAt.Before(&read.At)) {
+		out := Reading{State: final.State, At: final.ObservedAt, Source: ReadingOperation}
+		if read.State != "" {
+			out.BootOverride = read.BootOverride
+		}
+		return out
+	}
+	// An operation that finished at or after the read may have changed the
+	// power since: its final reading, if any, is older than the read, so it
+	// does not cover the rest of the operation. One that finished in the
+	// same second cannot be ordered after the read, so it counts as later.
+	if last := state.Spec.LastResult; last != nil && !last.FinishedAt.Before(&read.At) {
+		return Reading{}
+	}
+	return read
+}
+
+// PowerReading is ReadPower's state and time.
 func PowerReading(device *inventory.Device, state *ops.DeviceCustody) (ops.ObservedPowerState, metav1.Time) {
-	var read ops.ObservedPowerState
-	var at metav1.Time
-	if system := discoveredSystem(device); system != nil && ops.ObservedPowerState(system.PowerState).Settled() {
-		read, at = ops.ObservedPowerState(system.PowerState), device.Status.Discovery.Inventory.ObservedAt
+	reading := ReadPower(device, state)
+	return reading.State, reading.At
+}
+
+// discoveredPower is the newer of discovery's two readings that count, a tie
+// going to the power-only read.
+func discoveredPower(device *inventory.Device) Reading {
+	discovery := device.Status.Discovery
+	if discovery == nil || device.Spec.Identity.SystemUUID == "" {
+		return Reading{}
 	}
-	// A tie favors the operation's proven state: a discovery read stamped in
-	// the same second cannot be shown to be later.
-	if after := provenPower(state); after != nil && (read == "" || !after.ObservedAt.Before(&at)) {
-		return after.State, after.ObservedAt
+	endpoint := ""
+	if device.Spec.BMC != nil {
+		endpoint = device.Spec.BMC.Endpoint
 	}
-	// A tie in the one-second timestamps cannot be ordered, so it counts as
-	// an operation that finished after the read.
-	if last := state.Spec.LastResult; last != nil && !last.FinishedAt.Before(&at) {
-		return "", metav1.Time{}
+	var out Reading
+	if system := discoveredSystem(device); system != nil && discovery.Inventory.Endpoint == endpoint && ops.ObservedPowerState(system.PowerState).Settled() {
+		out = Reading{State: ops.ObservedPowerState(system.PowerState), At: discovery.Inventory.ObservedAt, Source: ReadingInventory, BootOverride: system.BootOverride}
 	}
-	return read, at
+	if power := discovery.Power; power != nil && power.Endpoint == endpoint && strings.EqualFold(power.SystemUUID, device.Spec.Identity.SystemUUID) &&
+		ops.ObservedPowerState(power.State).Settled() && (out.State == "" || !power.ObservedAt.Before(&out.At)) {
+		out = Reading{State: ops.ObservedPowerState(power.State), At: power.ObservedAt, Source: ReadingPowerRead, BootOverride: power.BootOverride}
+	}
+	return out
+}
+
+// finalPower is the final reading of custody's last operation, or nil.
+//
+// Until every operation result carries its own final reading, only a
+// succeeded power operation has one: the state its evidence proved after
+// the command. Every other result counts as an operation that ended with no
+// final reading. When results carry one, this is the one place that reads
+// it.
+func finalPower(state *ops.DeviceCustody) *ops.PowerObservation {
+	return provenPower(state)
 }
 
 // provenPower returns the power state custody's last result proved, when

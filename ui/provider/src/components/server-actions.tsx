@@ -13,19 +13,24 @@ import { RowMenu } from './row-menu';
 import { QualifyDialog, type QualifyTarget } from './qualify-dialog';
 import { SaleDialog, useSalePermission, type SaleTarget } from './sale-dialog';
 import { isReservedFor } from '../lib/capacity-state';
-import { WipeDialog, type WipeTarget } from './device-wipe';
+import { RecoveryDialog } from './device-recovery';
+import { WipeDialog } from './device-wipe';
+import type { EraseTarget } from './erase-request';
 import { useQualifyDenied } from '../lib/commissioning';
+import { useRecoveryPermission } from '../lib/device-recovery';
 import { useWipePermission } from '../lib/device-wipe';
 import type { Device } from '../../../shared/fleet-api';
 import { WIPE_WORDS } from '../../../shared/wording';
 import type { ServerStateView } from '../lib/server-status';
-import { capacityActions } from '../lib/reservation';
+import { capacityActions, useReserveDenied } from '../lib/reservation';
 import type { MachineTarget } from '../lib/reserved-machine';
 import type { MachineCapacity } from '../types';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 
 export interface ServerActions {
   startReserve: (capacity: CapacityTableRow, mode: ReservationMode) => void;
+  /** Why this staff user cannot change reservations, or undefined when they can. */
+  reserveBlocked: string | undefined;
   startCreate: (target: MachineTarget, auto?: boolean) => void;
   startSetLocation: (capacity: LocationTarget) => void;
   /** Opens Put up for sale / Take off sale; absent where the page does not offer it. */
@@ -39,7 +44,9 @@ export interface ServerActions {
   /** Why this staff user cannot qualify a server, or undefined when they can. */
   qualifyBlocked?: string;
   /** Opens Wipe; absent where the page does not offer it or this staff user may not wipe. */
-  startWipe?: (target: WipeTarget) => void;
+  startWipe?: (target: EraseTarget) => void;
+  /** Opens Recover; absent where the page does not offer it or this staff user may not recover a server. */
+  startRecover?: (target: EraseTarget) => void;
   /** The dialogs; render once on the page. */
   dialogs: ReactNode;
 }
@@ -49,7 +56,7 @@ export interface ServerActions {
  * said with `show`; `onWritten` then refreshes what the page reads beyond the
  * capacities, which every reservation write refreshes itself.
  */
-export function useServerActions({ show, clear, onWritten, projectLabel, sale = false, qualify = false, wipe }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean; /** Offer Qualify: the Servers list does, a project's pages do not. */ qualify?: boolean; /** Offer Wipe, with the Devices the page read: the Servers list does, a project's pages do not. */ wipe?: (device: string) => Device | undefined }): ServerActions {
+export function useServerActions({ show, clear, onWritten, projectLabel, sale = false, qualify = false, wipe }: { show: (text: string, more?: Omit<Result, 'text'>) => void; clear: () => void; onWritten?: () => void; projectLabel?: (project: string) => string; /** Offer Put up for sale / Take off sale: the Servers list does, a project's pages do not. */ sale?: boolean; /** Offer Qualify: the Servers list does, a project's pages do not. */ qualify?: boolean; /** Offer Wipe and Recover, with the Devices the page read: the Servers list does, a project's pages do not. */ wipe?: (device: string) => Device | undefined }): ServerActions {
   const [reserving, setReserving] = useState<{ capacity: CapacityTableRow; mode: ReservationMode }>();
   const [creating, setCreating] = useState<{ target: MachineTarget; auto?: boolean }>();
   const [locating, setLocating] = useState<LocationTarget>();
@@ -57,13 +64,18 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   const [qualifying, setQualifying] = useState<QualifyTarget>();
   const qualifyBlocked = useQualifyDenied(qualify);
   const [installing, setInstalling] = useState<InstallTargetServer>();
-  const [wiping, setWiping] = useState<WipeTarget>();
+  const [wiping, setWiping] = useState<EraseTarget>();
+  const [recovering, setRecovering] = useState<EraseTarget>();
   // As on the Server page, Wipe is not offered at all without the wipe request operator role.
   const wipePermission = useWipePermission(!!wipe);
   const wipePermitted = !!wipe && wipePermission.data === true && !wipePermission.error;
+  // Likewise Recover, without the release recovery operator role.
+  const recoveryPermission = useRecoveryPermission(!!wipe);
+  const recoveryPermitted = !!wipe && recoveryPermission.data === true && !recoveryPermission.error;
   const deviceOf = useRef(wipe);
   deviceOf.current = wipe;
   const saleBlocked = useSalePermission('default', sale);
+  const reserveBlocked = useReserveDenied();
   // The latest refresh, so the callbacks below stay the same across renders.
   const written = useRef(onWritten);
   written.current = onWritten;
@@ -87,14 +99,17 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
     clear();
     setInstalling(server);
   }, [clear]);
-  const startWipe = useCallback((target: WipeTarget) => {
+  const startErase = useCallback((target: EraseTarget, open: (target: EraseTarget) => void) => {
     clear();
     // The row and the Device come from the same read; a Device that has since changed incarnation is not the row's server.
     if (deviceOf.current?.(target.device)?.metadata.uid !== target.uid) { show(WIPE_WORDS.changed, { failure: true }); return; }
-    setWiping(target);
+    open(target);
   }, [clear, show]);
+  const startWipe = useCallback((target: EraseTarget) => startErase(target, setWiping), [startErase]);
+  const startRecover = useCallback((target: EraseTarget) => startErase(target, setRecovering), [startErase]);
   const lookUp = useCallback((name: string) => deviceOf.current?.(name), []);
   const stopWiping = useCallback(() => setWiping(undefined), []);
+  const stopRecovering = useCallback(() => setRecovering(undefined), []);
   // A line a row's own action (Open to project) just said stays while its Machine is created.
   const startCreate = useCallback((target: MachineTarget, auto?: boolean) => setCreating({ target, auto }), []);
   // A reservation whose Machine failed says so, with Deliver a machine to try again.
@@ -111,11 +126,13 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
   }, [show]);
   return {
     startReserve,
+    reserveBlocked,
     startCreate,
     startSetLocation,
     ...(sale && { startSale, startInstall, saleBlocked }),
     ...(qualify && { startQualify, qualifyBlocked }),
     ...(wipePermitted && { startWipe }),
+    ...(recoveryPermitted && { startRecover }),
     dialogs: (
       <>
         <ReserveCapacityDialog capacity={reserving?.capacity} mode={reserving?.mode} onClose={() => setReserving(undefined)} onDone={reserved} />
@@ -125,6 +142,7 @@ export function useServerActions({ show, clear, onWritten, projectLabel, sale = 
         <SaleDialog target={selling} onClose={() => setSelling(undefined)} onDone={created} projectLabel={projectLabel} />
         <QualifyDialog target={qualifying} onClose={() => setQualifying(undefined)} onDone={created} />
         <WipeDialog target={wiping} deviceOf={lookUp} onClose={stopWiping} onDone={created} />
+        <RecoveryDialog target={recovering} deviceOf={lookUp} onClose={stopRecovering} onDone={created} />
       </>
     ),
   };
@@ -169,6 +187,6 @@ export function offersServerMenu(capacity: MachineCapacity, project: string, mac
 }
 
 /** The Servers table's row menu for one server, outside the Servers tab: the same entries, without Delete. */
-export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'startCreate' | 'startSetLocation'> & Partial<Pick<ServerActions, 'startSale' | 'saleBlocked'>> }) {
-  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation, actions.startSale && { start: actions.startSale, blocked: actions.saleBlocked })} />;
+export function ServerMenu({ row, actions }: { row: CapacityTableRow; actions: Pick<ServerActions, 'startReserve' | 'reserveBlocked' | 'startCreate' | 'startSetLocation'> & Partial<Pick<ServerActions, 'startSale' | 'saleBlocked'>> }) {
+  return <RowMenu label={`Actions for ${row.label}`} actions={capacityMenu(row, actions.startReserve, undefined, actions.startCreate, actions.startSetLocation, actions.startSale && { start: actions.startSale, blocked: actions.saleBlocked }, undefined, undefined, undefined, undefined, actions.reserveBlocked)} />;
 }

@@ -3,16 +3,13 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { toCatalog, toMachineDetail, type RawMachine } from '../types';
-import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_REQUEST_WORDS, REASON_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, REASON_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-// With installs on, whatever the page ships with.
-vi.mock('../install-switch', () => ({ INSTALLS_OFFERED: true }));
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof api>('../lib/api');
@@ -94,11 +91,21 @@ async function typeAndConfirm(button: string, name: string) {
 
 describe('MachineDetail power', () => {
   const example = FIXTURE_MACHINES[0];
-  const withPower = (intent: 'On' | 'Off' | undefined, observed: 'On' | 'Off' | 'Unknown'): RawMachine => ({
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const withPower = (
+    intent: 'On' | 'Off' | undefined,
+    observed: 'On' | 'Off' | 'Unknown',
+    { readAgo = 1, pendingFor, request }: { readAgo?: number; pendingFor?: number; request?: { reason: string; message: string } } = {}
+  ): RawMachine => ({
     ...example,
     spec: { ...example.spec, ...(intent && { powerState: intent }) },
-    status: { ...example.status, power: { state: observed } },
+    status: {
+      ...example.status,
+      power: { state: observed, observedAt: ago(readAgo), ...(pendingFor !== undefined && { pendingSince: ago(pendingFor) }) },
+      conditions: [...(example.status?.conditions ?? []), ...(request ? [{ type: 'PowerRequestFulfilled', status: 'False' as const, ...request }] : [])],
+    },
   });
+  const reading = () => within(screen.getByTestId('fleet-plugin-machine-details')).getByTestId('fleet-power');
 
   it('powers a machine on, then off, each after its name is typed', async () => {
     powerMock.mockResolvedValue();
@@ -119,45 +126,66 @@ describe('MachineDetail power', () => {
     expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'Off' });
   });
 
-  it('offers Off while a requested power on is still on its way', () => {
-    mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
+  it('offers Off while a requested power on is still on its way, and says Powering on', () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'Off', { pendingFor: 1 })) });
     renderPage();
     expect(openMenu('power')).toEqual(['Power off']);
-    expect(screen.getByTestId('fleet-plugin-power')).toHaveAttribute('aria-label', 'Off, requested On');
-  });
-
-  // Requested On, reported Off is the normal wait while a server starts.
-  it('shows a requested state not reported yet as pending, never as a failure', async () => {
-    mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
-    renderPage();
+    expect(reading()).toHaveAttribute('data-state', 'pending');
+    expect(reading()).toHaveTextContent(POWER_READING_WORDS.pending.On);
+    expect(reading()).not.toHaveClass('fleet-warn');
     const note = screen.getByTestId('fleet-plugin-power-request');
     expect(note).toHaveAttribute('data-state', 'pending');
-    expect(note).toHaveTextContent(`${POWER_REQUEST_WORDS.pending.customer}. ${POWER_REQUEST_WORDS.pending.sentence}`);
-    choose('power', 'Power off');
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.pending.sentence);
-    expect(dialog).not.toHaveTextContent(/failed|ask again|unknown/i);
+    expect(note).not.toHaveAttribute('data-slow');
   });
 
-  it('shows reported power Unknown as unknown, never as a state to power to', async () => {
-    mockResult({ data: toMachineDetail(withPower('On', 'Unknown')) });
+  // Only Fleet's pendingSince says a setting waits: another job may hold the server.
+  it('shows a setting that differs from the reading as the reading until Fleet says it waits', () => {
+    mockResult({ data: toMachineDetail(withPower('On', 'Off')) });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-power-request')).toHaveAttribute('data-state', 'unknown');
-    choose('power', 'Power off');
-    const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent(POWER_REQUEST_WORDS.unknown.sentence);
-    expect(dialog).not.toHaveTextContent(/power the machine unknown|ask again/i);
+    expect(reading()).toHaveAttribute('data-state', 'Off');
+    expect(screen.queryByTestId('fleet-plugin-power-request')).toBeNull();
   });
 
-  it('offers Power on and Power off to ask again once a request is confirmed failed', async () => {
-    powerMock.mockResolvedValue();
-    mockResult({ data: { ...toMachineDetail(withPower('On', 'Off')), powerFailed: true } });
+  it("says the API's sentence, in amber, once a setting is slow", async () => {
+    const message = 'The server did not turn on in time. Datum tries again.';
+    mockResult({ data: toMachineDetail(withPower('On', 'Off', { pendingFor: 14, request: { reason: 'Retrying', message } })) });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-power-request')).toHaveTextContent(POWER_REQUEST_WORDS.failed.sentence);
-    expect(openMenu('power')).toEqual(['Power on', 'Power off']);
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
-    await typeAndConfirm('Power on', 'example');
-    expect(powerMock).toHaveBeenLastCalledWith({ name: 'example', state: 'On' });
+    expect(reading()).toHaveAttribute('data-slow', 'true');
+    expect(reading()).toHaveClass('fleet-warn');
+    const note = screen.getByTestId('fleet-plugin-power-request');
+    expect(note).toHaveAttribute('data-slow', 'true');
+    expect(note).toHaveTextContent(message);
+    choose('power', 'Power off');
+    expect(await screen.findByRole('dialog')).toHaveTextContent(message);
+  });
+
+  it("says the API's sentence for a request that ended without effect", () => {
+    const message = 'The restart ended and the server did not restart.';
+    mockResult({ data: toMachineDetail(withPower('On', 'On', { request: { reason: 'Failed', message } })) });
+    renderPage();
+    const note = screen.getByTestId('fleet-plugin-power-request');
+    expect(note).toHaveAttribute('data-state', 'held');
+    expect(note).toHaveTextContent(message);
+  });
+
+  it('reads a stale or Unknown reading as unknown, never as a state to power to', () => {
+    for (const [observed, options] of [
+      ['On', { readAgo: 3 * 60 }],
+      ['Unknown', {}],
+    ] as const) {
+      mockResult({ data: toMachineDetail(withPower(undefined, observed, options)) });
+      const { unmount } = renderPage();
+      expect(openMenu('power')).toEqual(['Power on']);
+      fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+      if (observed === 'On') {
+        // A stale reading keeps its value, muted with a clock mark.
+        expect(reading()).toHaveAttribute('data-stale', 'true');
+        expect(reading()).toHaveTextContent('On');
+      } else {
+        expect(reading()).toHaveTextContent('Unknown');
+      }
+      unmount();
+    }
   });
 
   it('keeps the dialog open and explains a forbidden power change', async () => {
@@ -210,6 +238,19 @@ describe('MachineDetail power', () => {
     }
   });
 
+  it('refuses a restart while power is set to Off, and says to power on first', () => {
+    for (const observed of ['Off', 'On'] as const) {
+      mockResult({ data: toMachineDetail(withPower('Off', observed)) });
+      const { unmount } = renderPage();
+      openMenu('power');
+      expect(screen.getByTestId('fleet-plugin-restart-button')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByRole('menu')).toHaveAccessibleDescription(PAGE.menus.restartRefused);
+      fireEvent.click(screen.getByTestId('fleet-plugin-restart-button'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      unmount();
+    }
+  });
+
   it('offers no Console until its API exists', () => {
     mockResult({ data: toMachineDetail(example) });
     renderPage();
@@ -252,7 +293,7 @@ describe('MachineDetail without a server', () => {
     // The lost server's own hardware is not shown as this machine's.
     expect(document.body).not.toHaveTextContent('7 cores');
     expect(screen.queryByTestId('fleet-plugin-server-front')).toBeNull();
-    expect(document.body).not.toHaveTextContent(PAGE.dedicatedSince);
+    expect(document.body).not.toHaveTextContent('Dedicated to you since');
   });
 });
 
@@ -260,7 +301,10 @@ describe('MachineDetail without a server', () => {
 // word the staff Machines page shows beside its own (provider wording.test).
 describe.each(Object.keys(MACHINE_WORDS) as MachineWordKey[])('machine word %s on its page', (key) => {
   it('shows the customer word from the shared table', () => {
-    mockResult({ data: toMachineDetail(fixtureMachine(key)) });
+    const raw = fixtureMachine(key);
+    // Fleet writes the OS status once the server is the machine's.
+    const os = key === 'ready' ? { operatingSystem: { state: 'NotInstalled' } } : {};
+    mockResult({ data: toMachineDetail({ ...raw, status: { ...raw.status, ...os } }) });
     renderPage(`m-${key}`);
     // Ready says too little here: the page says what the customer can do, or only that the server is theirs.
     const own: Partial<Record<string, string>> = { ready: PAGE.readyForSystem, allocated: PAGE.assigned.Unknown };
@@ -274,10 +318,9 @@ describe('MachineDetail', () => {
     const partial = { ...FIXTURE_MACHINES[3], status: { ...FIXTURE_MACHINES[3].status, requestedHardware: {}, allocatedHardware: {}, placement: {}, power: {}, network: { interfaces: [{ name: 'primary' }, {}] } } } as RawMachine;
     mockResult({ data: toMachineDetail(partial) });
     renderPage('web-1');
-    const primary = screen.getByTestId('fleet-plugin-interface-primary');
-    expect(primary).toHaveTextContent('No address');
-    expect(primary).not.toHaveTextContent('·');
-    expect(screen.getByTestId('fleet-plugin-interface-1')).toHaveTextContent('Unnamed interface');
+    const [primary] = within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port');
+    expect(primary).toHaveTextContent(/^primaryNot connected/);
+    expect(within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port')).toHaveLength(1);
     expect(screen.getByTestId('fleet-plugin-hardware-pending')).toBeInTheDocument();
   });
 
@@ -295,7 +338,7 @@ describe('MachineDetail', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]), error: new ApiError(500, 'x') });
     renderPage();
     expect(screen.getByTestId('fleet-plugin-machine-server')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
+    expect(screen.getByTestId('fleet-plugin-refresh-failed')).toHaveTextContent("Couldn't refresh this machine. This may be out of date.");
     expect(screen.queryByTestId('fleet-plugin-error')).toBeNull();
   });
 
@@ -346,49 +389,33 @@ describe('MachineDetail', () => {
     expect(screen.queryByTestId('fleet-plugin-machine-hold')).toBeNull();
   });
 
-  it('says since when the server is dedicated only while Bound is True', () => {
-    const at = (status: 'True' | 'False'): RawMachine => ({
-      ...FIXTURE_MACHINES[0],
-      status: { ...FIXTURE_MACHINES[0].status, conditions: [{ type: 'Bound', status, lastTransitionTime: '2025-11-05T12:00:00Z' }] },
-    });
-    mockResult({ data: toMachineDetail(at('True')) });
-    const { unmount } = renderPage();
-    expect(screen.getByText(/^us-central-1 · Dedicated to you since/)).toHaveTextContent('5 November 2025');
-    unmount();
-    mockResult({ data: toMachineDetail(at('False')) });
+  it('says where the machine is, and no longer since when it is dedicated', () => {
+    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
+    expect(screen.getAllByText(/^us-central-1$/)[0].closest('[data-testid="fleet-plugin-machine-details"]')).toBeNull();
     expect(screen.queryByText(/Dedicated to you since/)).toBeNull();
   });
 
-  it('states power in the details, with when it was reported', () => {
+  it('states power in the details, with how old the reading is', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    const power = screen.getByTestId('fleet-plugin-power');
-    expect(power).toHaveTextContent('Off');
-    expect(power).not.toHaveAttribute('aria-label');
-    expect(screen.getByTestId('fleet-plugin-machine-details')).toHaveTextContent('Power reported');
+    const power = within(screen.getByTestId('fleet-plugin-machine-details')).getByTestId('fleet-power');
+    expect(power).toHaveTextContent(/^Off· 1 minute ago$/);
+    expect(power).not.toHaveAttribute('data-stale');
   });
 
-  it('shows requested power in amber only when it differs from what was reported', () => {
+  it('lists each port with its network and addresses, and marks only one that is not attached yet', async () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[3]) });
     renderPage('web-1');
-    const power = screen.getByTestId('fleet-plugin-power');
-    expect(power).toHaveAttribute('aria-label', 'Off, requested On');
-    expect(within(power).getByText('→ On')).toHaveClass('fleet-warn');
-  });
-
-  it('lists interfaces with their addresses, and marks one that is not ready', () => {
-    mockResult({ data: toMachineDetail(FIXTURE_MACHINES[3]) });
-    renderPage('web-1');
-    const primary = screen.getByTestId('fleet-plugin-interface-primary');
-    expect(within(primary).getByText('192.0.2.10')).toBeInTheDocument();
-    expect(within(primary).getByText('primary · production')).toBeInTheDocument();
-    expect(within(primary).queryByText('Not ready')).toBeNull();
-    const storage = screen.getByTestId('fleet-plugin-interface-storage');
-    expect(within(storage).getByText('Not ready')).toHaveClass('fleet-warn');
-    expect(within(storage).getByText('No address')).toBeInTheDocument();
+    const [primary, storage] = within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port');
+    expect(primary).toHaveTextContent(/^primaryproduction192\.0\.2\.10Copy2001:db8::10Copy$/);
+    expect(within(primary).queryByTestId('fleet-port-mark')).toBeNull();
+    expect(within(primary).getByRole('button', { name: 'Copy 192.0.2.10' })).toBeInTheDocument();
+    const mark = within(storage).getByTestId('fleet-port-mark');
+    expect(mark).toHaveTextContent('Connecting');
+    fireEvent.focus(mark.parentElement as HTMLElement);
+    expect(await screen.findAllByText("The network hasn't given this port its addresses yet.")).not.toHaveLength(0);
     expect(screen.queryByText(/default\//)).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-figure-network')).toHaveTextContent('192.0.2.10');
     // Why it is not ready yet, which the removed progress steps used to say.
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(/^Network: /);
   });
@@ -435,7 +462,7 @@ describe('MachineDetail', () => {
   it('shows the creation time', () => {
     mockResult({ data: toMachineDetail(FIXTURE_MACHINES[0]) });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-machine-details')).toHaveTextContent(/Created5 November, \d\d:\d\d/);
+    expect(screen.getByTestId('fleet-plugin-machine-details')).toHaveTextContent(/Created5 Nov( 2026)?, \d\d:\d\d/);
   });
 
   it('uses the same Release icon as the list row', () => {

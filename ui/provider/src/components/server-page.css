@@ -4,8 +4,8 @@
 .server-actions .inventory-management-compact,.server-actions .inventory-power-control { display:contents; }
 /* The record page's tabs scroll sideways on a phone instead of widening the page. */
 .inventory-record-tabs [role="tablist"] { max-width:100%; overflow-x:auto; }
-/* The cards (server-cards.tsx): Identity, Location and Power and health in
-   one row, Network two columns wide beside Lifecycle, Recent operations across. Cards in a row share its height. */
+/* The cards (server-cards/): Identity, Location and Power and health in
+   one row, Network two columns wide beside Lifecycle. Cards in a row share its height. */
 .fleet-server-cards { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
 .fleet-server-cards > * { min-width:0; }
 @media (min-width:768px) { .fleet-server-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .fleet-server-card-wide,.fleet-server-card-full { grid-column:1 / -1; } }
@@ -31,3 +31,21 @@
 .fleet-collapsible-trigger[data-state="open"] > svg { transform:rotate(90deg); }
 /* The BMC and discovery card holds the Device page's fact sections; they size to the card. */
 .fleet-server-discovery .inventory-fact-section { grid-template-columns:minmax(0,1fr); }
+/* The operation banner under the header's facts line (server-cards/operation-banner.tsx): info while it runs,
+   warning when it needs a look, destructive for Failed. A phone wraps it to three lines at most: the lead
+   and details in two, then Next and Open detail. */
+.fleet-op-banner { --op-tone:var(--info); display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px; margin-top:4px; padding:6px 12px; border:1px solid color-mix(in srgb,var(--op-tone) 35%,var(--border)); border-radius:var(--radius); background:color-mix(in srgb,var(--op-tone) 8%,var(--card)); font-size:14px; line-height:20px; }
+.fleet-op-banner[data-tone="warning"] { --op-tone:var(--warning); }
+.fleet-op-banner[data-tone="danger"] { --op-tone:var(--destructive); }
+.fleet-op-banner-icon { display:inline-flex; flex:none; }
+.fleet-op-banner:not([data-tone="info"]) .fleet-op-banner-icon { color:var(--op-tone); }
+.fleet-op-banner-lead { flex:1 1 18rem; min-width:0; }
+.fleet-op-banner-muted { color:var(--muted-foreground); }
+.fleet-op-banner-end { display:inline-flex; align-items:center; gap:4px 12px; min-width:0; max-width:100%; margin-left:auto; white-space:nowrap; }
+.fleet-op-banner-next { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+@media (max-width:639px) {
+  .fleet-op-banner-lead { flex-basis:0; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+  .fleet-op-banner-end { flex:1 1 100%; justify-content:space-between; }
+}
+/* The Lifecycle card's OS row sits in its own strip above the sale record's: keep the hairline between them. */
+.fleet-server-sale .inventory-fact-strip + .inventory-fact-strip > div:first-child { border-top:1px solid var(--border); }

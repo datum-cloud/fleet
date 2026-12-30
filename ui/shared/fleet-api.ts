@@ -1,6 +1,6 @@
-// Shared by ui/consumer and ui/provider. Keep this directory free of package
+// Shared by ui/consumer and ui/provider. Keep this file free of package
 // imports: each plugin has its own node_modules, and a bare import here would
-// not resolve from either.
+// not resolve from either. Only the components in ui/shared/ui import packages.
 //
 // Wire shapes of metal.datumapis.com/v1alpha1, transcribed by hand from
 // internal/api/v1alpha1/types.go and config/base/crd/metal.datumapis.com.yaml
@@ -57,6 +57,7 @@ export interface LabelSelector {
 }
 
 // ---- Observed hardware (MachineCapacity status and Machine allocatedHardware) ----
+// A Machine's allocatedHardware carries no disks; its status.storage lists them.
 
 export interface Hardware {
   firmware?: { bootMode?: string };
@@ -67,6 +68,31 @@ export interface Hardware {
   disks?: { name: string; capacity?: string; media?: string; interface?: string }[];
   interfaces?: { name: string; type?: string; speed?: string }[];
 }
+
+/** One drive of a Machine's server. Nothing on it names the physical drive. */
+export interface MachineDrive {
+  /** disk-0, disk-1 and so on; not for display. */
+  name: string;
+  sizeBytes?: number;
+  type?: 'NVMe' | 'SSD' | 'HDD';
+  /** The drive an install writes. At most one drive has it. */
+  boot?: boolean;
+  /** The drive's erase while a release erases the server. Progress, not proof. */
+  erase?: DriveErase;
+}
+
+/** One drive's erase during a release, copied from the release wipe's progress. */
+export interface DriveErase {
+  state: 'Pending' | 'Erasing' | 'Erased' | 'Failed';
+  /** Whole percent erased; unset while the drive verifies or reports none. */
+  percent?: number;
+  startedAt?: string;
+  /** Set once the drive reads Erased. */
+  erasedAt?: string;
+}
+
+/** The customer step of a release wipe. */
+export type EraseStep = 'Preparing' | 'StartingEraser' | 'Erasing' | 'Verifying';
 
 // ---- MachineClass (cluster-scoped, consumer projects only) ----
 
@@ -284,12 +310,54 @@ export interface Machine {
     requestedHardware?: RequestedHardware;
     /** What was actually assigned; absent until bound. */
     allocatedHardware?: { observedAt?: string; hardware: Hardware };
+    /** One row per drive of the allocation's drive manifest; absent without one. */
+    storage?: { drives: MachineDrive[] };
+    /** How a deleted Machine's release stands; erase is absent unless an erase reports a step. */
+    release?: { erase?: { step: EraseStep } };
     currentInstallationRef?: LocalReference;
+    /** What is on the disk, and the install that waits or runs. Absent while the Machine holds no server. */
+    operatingSystem?: MachineOperatingSystem;
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
-    power?: { state: PowerState | 'Unknown' };
+    /**
+     * The server's power. A reading older than ten minutes keeps its state but
+     * counts as no reading; pendingSince is when the setting started to differ.
+     */
+    power?: {
+      state: PowerState | 'Unknown';
+      observedAt?: string;
+      pendingSince?: string;
+      bootOverride?: { enabled: 'Disabled' | 'Once' | 'Continuous'; target?: string };
+    };
     /** RequestResolved, Accepted, Bound, NetworkReady and Ready. */
     conditions?: Condition[];
   };
+}
+
+/** An image as the catalog labelled it when the install was admitted. */
+export interface MachineOSImage {
+  name: string;
+  displayName?: string;
+  buildDate?: string;
+}
+
+/** Machine status.operatingSystem. The OS projector is its only writer. */
+export interface MachineOperatingSystem {
+  state:
+    | 'NotInstalled'
+    | 'ExistingSystem'
+    | 'Waiting'
+    | 'Installing'
+    | 'Reinstalling'
+    | 'Installed'
+    | 'Unknown'
+    | 'Erasing'
+    | (string & {});
+  /** The last OS an install proved on the disk. */
+  current?: { installationRef: LocalReference; image?: MachineOSImage; installedAt?: string };
+  /** The install that waits or runs. */
+  attempt?: { installationRef: LocalReference; image?: MachineOSImage };
+  /** The newest attempt after current that ended without success and was not cancelled. A marker, never a state. */
+  lastFailure?: { installationRef: LocalReference; image?: MachineOSImage; outcome: string; endedAt?: string };
 }
 
 /** Held on a Machine until Fleet's release and cleanup complete. */
@@ -573,6 +641,8 @@ export interface PhysicalRecord {
 
 /** The Device incarnation an operation or custody record is for. */
 export const LABEL_DEVICE_UID = 'fleet.datumapis.com/device-uid';
+/** The incarnation of the allocation a recovery names. */
+export const LABEL_ALLOCATION_UID = 'fleet.datumapis.com/allocation-uid';
 
 export type CustodyHolderType = 'None' | 'Allocation' | 'Release' | 'Service' | 'Retired';
 export type OperationPhase = 'Pending' | 'Admitted' | 'Dispatched' | 'Verifying' | 'Succeeded' | 'Failed' | 'Cancelled';
@@ -667,6 +737,40 @@ export interface DeviceWipeRequest {
     acceptance?: { at: string; inputDigest: string; fence: number; pin: Record<string, unknown> };
     /** At most three. */
     wipes?: RequestWipe[];
+    finishedAt?: string;
+  };
+}
+
+// DeviceReleaseRecovery: a staff request to wipe and release a server whose
+// release stopped, or that nothing releases
+// (internal/api/operations/v1alpha1/recovery.go). The release controller
+// decides it from live reads and records its acceptance before any effect.
+
+export type RecoveryPhase = 'Pending' | 'Accepted' | 'Wiping' | 'Releasing' | 'Succeeded' | 'Failed' | 'Cancelled';
+
+export interface DeviceReleaseRecovery {
+  apiVersion?: string;
+  kind?: string;
+  metadata: ObjectMeta & { generateName?: string };
+  spec: {
+    creator: OperationCreator;
+    deviceRef: { name: string };
+    /** Always a staff serviceRequest. */
+    authority: { serviceRequest?: { reason: string }; allocationRef?: LocalReference };
+    /** The server staff expect behind the BMC, lowercase. */
+    expectedSystemUUID: string;
+    /** The allocation custody names or, when custody lost it, the Active one that names the server. */
+    allocationRef: LocalReference;
+    /** Custody's holder and fence as staff read them: the fence only rises, so a server that changed hands since is refused. */
+    expectedHolder: CustodyHolderType;
+    expectedFence: number;
+  };
+  status?: {
+    phase?: RecoveryPhase;
+    reason?: string;
+    message?: string;
+    acceptance?: { at: string; fence: number; [field: string]: unknown };
+    wipes?: Omit<RequestWipe, 'fence'>[];
     finishedAt?: string;
   };
 }

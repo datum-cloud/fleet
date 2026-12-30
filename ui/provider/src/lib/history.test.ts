@@ -19,6 +19,11 @@ describe('a History entry', () => {
     expect(entry.reason).toBeUndefined();
   });
 
+  it('files a BMC reset under operations, as the Operations page lists it', () => {
+    const entry = historyEntry(activity('BMC of server node7 was reset', { type: 'system', name: 'fleet-custody-coordinator@fleet.datumapis.com' }, 'DeviceBMCReset'));
+    expect(entry).toMatchObject({ category: 'operation', kind: 'DeviceBMCReset' });
+  });
+
   it('keeps a sentence with no reason whole', () => {
     expect(historyEntry(activity('staff@example.com took server example-srv-01 off sale', staff))).toMatchObject({ sentence: 'staff@example.com took server example-srv-01 off sale' });
   });

@@ -1,4 +1,4 @@
-import { MAX_SSH_KEYS, parseSshKeys, publicKeys, reusableKeys } from './ssh-keys';
+import { holdsPrivateKey, MAX_SSH_KEYS, parseSshKeys, publicKeys, reusableKeys } from './ssh-keys';
 import { INSTALL_WORDS } from '../../../shared/wording';
 import { describe, expect, it } from 'vitest';
 
@@ -116,13 +116,54 @@ describe('parseSshKeys', () => {
   );
 
   it.each([
-    '-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0\n-----END OPENSSH PRIVATE KEY-----',
-    '-----BEGIN RSA PRIVATE KEY-----',
-    'PuTTY-User-Key-File-3: ssh-ed25519',
-    'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU',
-  ])('says so when a private key is pasted, even beside a public one, and never repeats it', (secret) => {
-    expect(parseSshKeys(`${ed25519(1)}\n${secret}`)).toEqual({ error: WORDS.private });
-    expect(WORDS.private).not.toContain(secret);
+    'private key laptop',
+    'Private Key',
+    'PRIVATE KEY laptop',
+    'RSA private key - laptop',
+    'private key -- laptop',
+    'back-end private key',
+  ])('accepts a public key with the comment "%s"', (comment) => {
+    const line = `${ed25519(1)} ${comment}`;
+    expect(holdsPrivateKey(line)).toBe(false);
+    expect(parseSshKeys(`${line}\n${ed25519(2)}`)).toEqual({ keys: [line, ed25519(2)] });
+  });
+
+  it.each(['RSA PRIVATE KEY\nc2VjcmV0', 'c2VjcmV0\n\u2014END RSA PRIVATE KEY'])('refuses the words alone on a line with no public key: %j', (secret) => {
+    for (const paste of [secret, `${ed25519(1)}\n${secret}`, `${secret}\n${ed25519(1)}`]) {
+      expect(holdsPrivateKey(paste), paste).toBe(true);
+      expect(parseSshKeys(paste)).toEqual({ error: WORDS.private });
+    }
+  });
+
+  it('does not take the words after a public key with options for a private key', () => {
+    expect(holdsPrivateKey(`no-pty ${ed25519(1)} private key laptop`)).toBe(false);
+  });
+
+  const pem = (label: string) => `-----BEGIN ${label}-----\nc2VjcmV0\n-----END ${label}-----`;
+  const PEM_LABELS = ['PRIVATE KEY', 'ENCRYPTED PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY', 'DSA PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK'];
+
+  it.each([
+    ...PEM_LABELS.map((label) => [label, pem(label)]),
+    ['an SSH2 key', '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nc2VjcmV0\n---- END SSH2 ENCRYPTED PRIVATE KEY ----'],
+    ['a PEM key in lower case', pem('RSA PRIVATE KEY').toLowerCase()],
+    ['a PEM key with its hyphens turned into dashes', pem('RSA PRIVATE KEY').replaceAll('-----', '\u2014\u2013')],
+    ['a PEM key without its hyphens', pem('RSA PRIVATE KEY').replaceAll('-', '')],
+    ['the first line of a PEM key', '-----BEGIN RSA PRIVATE KEY-----'],
+    ['a PEM key without its start', 'RSA PRIVATE KEY-----\nc2VjcmV0'],
+    ['an SSH2 key without its start', 'SSH2 ENCRYPTED PRIVATE KEY ----\nc2VjcmV0'],
+    ['a PEM key without its first line and its end', 'c2VjcmV0\n-----END RSA PRIVATE KEY'],
+    ['a PuTTY file', 'PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nPrivate-Lines: 1\nc2VjcmV0'],
+    ['an OpenSSH key without its first line', 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmU'],
+  ])('says so when a private key is pasted, even beside a public one: %s', (_, secret) => {
+    const joined = secret.replaceAll('\n', '');
+    const spaced = secret.replaceAll('\n', ' ');
+    for (const form of [secret, joined, spaced, `my key:${joined}thanks`]) {
+      const pastes = [form, `${ed25519(1)}\n${form}`, `${form}\n${ed25519(1)}`, `${ed25519(1)} ${form}`, `${ed25519(1)} private key laptop\n${form}`];
+      for (const paste of pastes) {
+        expect(holdsPrivateKey(paste), paste).toBe(true);
+        expect(parseSshKeys(paste)).toEqual({ error: WORDS.private });
+      }
+    }
   });
 });
 

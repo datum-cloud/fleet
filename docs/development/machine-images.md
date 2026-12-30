@@ -77,6 +77,35 @@ proposal's API names are provisional. Each piece below is marked
   publisher roles write images, only the publisher writes records, and only
   the publisher and the Fleet provider read records.
 
+## Image labels
+
+**Implemented and verified** against a real API server.
+
+- **On the definition.** `spec.definition.displayName` is the plain-text label
+  customers see, 1 to 63 characters with no control, format, line or
+  paragraph characters, and no space of any kind at either end.
+  `spec.definition.buildDate` is the day the provider built the release, as
+  `YYYY-MM-DD`. Both are part of the immutable definition.
+- **Required on new definitions only.** The schema keeps both optional, and a
+  CEL rule on `spec` with `optionalOldSelf` refuses a create whose definition
+  lacks either. A definition stored before the rule can still be withdrawn and
+  restored, but never gains a label: the provider publishes a new release.
+  There is no backfill, and no label is built from family and version.
+- **On the consumer copy.** Publication copies the whole definition to the
+  copy's `status.resolved`, so the label is there too.
+- **On the Installation.** When the allocator creates a DeviceInstallation it
+  records the admitted definition's label and build date as the
+  `fleet.datumapis.com/image-display-name` and
+  `fleet.datumapis.com/image-build-date` annotations, as it records the login
+  user. They are not operation inputs: the site does not read them and they are
+  not compared when the operation exists. Every status write of the
+  Installation's `status.resolvedImage` takes `displayName` and `buildDate`
+  from there, so they outlive the image. A recorded value the Installation's
+  schema would refuse is left out. An operation created before this, or for an
+  image without a label, gives neither, and the portals show the image's name.
+- **Rollout.** Apply the CRD before anything creates new definitions. After it,
+  a script or fixture that creates a definition without both fields is refused.
+
 ## What an HTTPS install image names
 
 A provider definition that a physical site can install sets
@@ -104,7 +133,7 @@ as `spec.image.digest` and the Installation reports it as
 
 ## SSH public keys
 
-Status: **implemented, and not offered in the customer portal yet**. No install
+Status: **implemented**, in the cloud portal and `datumctl metal`. No install
 with keys has run on hardware.
 
 An Installation's `spec.sshAuthorizedKeys` lists at most five OpenSSH public
@@ -170,8 +199,9 @@ spec:
 
 ### What the Installation reports
 
-`status.login` and `status.disk` are written in the same update as the result.
-After that Fleet only removes from the login, and changes nothing else.
+`status.login` and `status.outcome` are written in the same update as the result.
+After that Fleet only removes from the login, and marks the Installation
+`Replaced` once a later install succeeds.
 
 - **`login`** has `user` and `address`. Only an Installation that succeeded and
   had keys has it. The user is recorded on the DeviceInstallation when it is
@@ -199,10 +229,11 @@ After that Fleet only removes from the login, and changes nothing else.
   again when the time runs out, without another event. An answer that comes
   later adds no address: Fleet cannot tell that login from one whose address it
   removed.
-- **`disk`** is what this Installation did to the install disk: `Unchanged`,
-  `MayHaveChanged` or `Installed`. Every final result has it, with or without
-  keys. It comes from the same decision as the sentence about the disks in the
-  message. Whatever Fleet cannot prove is `MayHaveChanged`.
+- **`outcome`** is how the Installation ended, with what it did to the install
+  disk in `diskEffect`: `NothingSent`, `Unchanged`, `MayHaveChanged` or
+  `Written`. Every final result has it, with or without keys. See
+  [how an Installation ends](README.md#how-an-installation-ends). Whatever Fleet
+  cannot prove is `MayHaveChanged`.
 
 **When the login is removed.** The server's next customer may get the same
 address, so the login must not outlive the Machine's hold on the server:
@@ -231,7 +262,7 @@ source, is planned and is needed before customers outside the provider use this.
 
 ### Rollout order
 
-1. The CRDs: `status.login`, `status.disk` and the image's `loginUser`, and
+1. The CRDs: `status.login`, `status.outcome` and the image's `loginUser`, and
    [`publicUserData`](device-custody.md#public-user-data) on the
    DeviceInstallation. An API server without them drops them with no error, and a
    login missing from a final status is lost. One whose `status.login` still
@@ -395,8 +426,14 @@ These contracts are exercised with synthetic fixtures in package tests only. Ord
 - The validating webhook that rejects image writes from anyone but the
   publisher, and definitions outside provider projects. IAM alone keeps
   customers from writing images today.
-- A Milo IAM image-use check. The standalone and multi-plane compositions use a
-  fixture authorizer that allows every creator.
+- A check that the person who installs may use the image. Everyone who may
+  create Installations in a project can install every image published to it.
+  Fleet's claimant and consumer roles allow both, so a check would refuse nobody
+  who holds one of them. A custom role that allows installing without
+  `machineimages.use` does not keep its holder from an image. Until Fleet has
+  the check, publish an image that only some people may install to a project of
+  its own. The standalone and multi-plane compositions use a fixture authorizer
+  that allows every creator.
 - Artifact mirroring by digest from a provider registry. Each lab site holds
   one pinned image and serves only that one.
 - Firmware mode from BMC discovery. Lab fixtures write it on the capacity.

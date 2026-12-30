@@ -144,6 +144,15 @@ const (
 	InstallerFailed  = "failed"
 )
 
+// InstallerStartedEvery is how often a running installer posts started
+// again, so the site can tell a working install from one that stopped. The
+// endpoint records each post's time.
+const InstallerStartedEvery = time.Minute
+
+// InstallerCodeBootData is the code of a started status posted once the
+// installer has begun the first-boot data, after the image is written.
+const InstallerCodeBootData = "boot-data"
+
 // Report outcomes the endpoint answers in {"report":"<outcome>"}.
 const (
 	ReportAccepted       = "accepted"
@@ -531,7 +540,11 @@ type WindowStatus struct {
 	// told; nil says the endpoint's build does not report it.
 	ConfigTaken *bool           `json:"configTaken,omitempty"`
 	Installer   InstallerStatus `json:"installer"`
-	Report      *ReceivedReport `json:"report,omitempty"`
+	// InstallerLastStatusAt is when the endpoint last took an installer
+	// status, a repeated started among them. Only a read that asks with
+	// WindowFieldsHeader is told.
+	InstallerLastStatusAt *time.Time      `json:"installerLastStatusAt,omitempty"`
+	Report                *ReceivedReport `json:"report,omitempty"`
 	// Duplicates counts different reports carrying the window's token.
 	// Rejected counts reports from the pinned source refused for their token
 	// or after the report window, up to MaxRejectedReports. A report from
@@ -545,6 +558,10 @@ type WindowStatus struct {
 	BurnIn *BurnInStatus `json:"burnIn,omitempty"`
 	// Erase is set exactly when Kind is WindowKindErase.
 	Erase *EraseStatus `json:"erase,omitempty"`
+	// BootEntries is what a finished erase did with the boot entries that
+	// Fleet's installs left. Only a read that asks with WindowFieldsHeader is
+	// told. Nil says that nothing recorded it, never that none are left.
+	BootEntries *BootEntries `json:"bootEntries,omitempty"`
 }
 
 // OpenedWindow is the endpoint's answer to an open: the window's status and
@@ -595,10 +612,15 @@ const (
 
 // WindowFieldsHeader names a WindowStatus field a window read can decode
 // beyond those every build knows. WindowStatus is decoded strictly, so the
-// endpoint leaves the field out for a worker that does not ask.
+// endpoint leaves the field out for a worker that does not ask. A read names
+// each field on a header line of its own, WindowFieldConfigTaken first: an
+// endpoint from before the second field compares only the first line.
 const (
 	WindowFieldsHeader     = "Fleet-Window-Fields"
 	WindowFieldConfigTaken = "config-taken"
+	WindowFieldBootEntries = "boot-entries"
+	// WindowFieldInstallerLastStatus is InstallerLastStatusAt.
+	WindowFieldInstallerLastStatus = "installer-last-status"
 )
 
 // ConfigHandedOut reports whether the status shows that the endpoint began

@@ -13,10 +13,22 @@ production timing requirements. The enhancement owns field semantics and lifecyc
 - [Installation](#installation)
 - [Delegated PXE Installation](#delegated-pxe-installation)
 - [Reinstallation predecessor](#reinstallation-predecessor)
+- [Installations that ended without success](#installations-that-ended-without-success)
+- [Replaced Installation](#replaced-installation)
+- [Machine OS status](#machine-os-status)
+- [Machine power setting pending](#machine-power-setting-pending)
+- [Machine during a release](#machine-during-a-release)
+- [Device readings](#device-readings)
 
 The exact MachineProfile CPU and memory shape, `Machine.status.requestedHardware`,
-and the `RequestResolved` condition are implemented; the rest of these responses
-remain proposed.
+and the `RequestResolved` condition are implemented. `Machine.status.power`
+with its reading time, `pendingSince` and boot override, the
+`PowerRequestFulfilled` condition, and the Installation's `phase`, `login`
+and `resolvedImage` exist today, as do `storage.drives` with each drive's
+`name`, `sizeBytes`, `type`, `boot` and `erase`, and `release.erase`. The rest
+of these responses remain proposed, including `operatingSystem`, each drive's
+`bay` and `health`, `storage.healthReadAt`, the Installation `outcome` and the
+`Replaced` phase.
 
 ## Provider MachineOffering
 
@@ -332,15 +344,7 @@ status:
           vendor: Example
           model: example-gpu
           memory: "32Gi"
-      disks:
-        - name: disk-0
-          capacity: "960Gi"
-          media: SSD
-          interface: NVMe
-        - name: disk-1
-          capacity: "960Gi"
-          media: SSD
-          interface: NVMe
+      # Disks are in status.storage, not in this snapshot.
       interfaces:
         - name: primary
           type: Ethernet
@@ -349,6 +353,31 @@ status:
   # Fleet resolves and pins the exact local incarnation privately.
   currentInstallationRef:
     name: example-os-1
+  # The OS projector is the only writer.
+  operatingSystem:
+    state: Installed
+    current:
+      installationRef:
+        name: example-os-1
+      image:
+        name: qualified-linux-20261015
+        displayName: Qualified Linux
+        buildDate: "2026-10-15"
+      installedAt: "2026-10-27T12:00:00Z"
+  # One row per drive of the allocation's pinned drive manifest. No serial
+  # number, model or server text appears.
+  storage:
+    healthReadAt: "2026-10-27T12:00:00Z"
+    drives:
+      - name: disk-0
+        bay: 0
+        sizeBytes: 960197124096
+        type: NVMe
+        boot: true
+      - name: disk-1
+        bay: 1
+        sizeBytes: 960197124096
+        type: NVMe
   placement:
     locationRef:
       name: lab
@@ -407,6 +436,7 @@ status:
   # Fleet reports Unknown when it cannot verify the state from current evidence.
   power:
     state: "On"
+    observedAt: "2026-10-27T12:00:00Z"
   conditions:
     - type: RequestResolved
       status: "True"
@@ -444,6 +474,12 @@ status:
       lastTransitionTime: "2026-10-27T12:00:00Z"
       reason: AllocationActive
       message: "The allocation has no release request."
+    - type: PowerRequestFulfilled
+      status: "True"
+      observedGeneration: 1
+      lastTransitionTime: "2026-10-27T12:00:00Z"
+      reason: Fulfilled
+      message: "The latest power request is complete."
 ```
 
 ## Installation
@@ -478,10 +514,20 @@ spec:
 
 # The projector reports the retained installation outcome, not guest health.
 status:
+  phase: Ready
   sourceMode: ManagedImage
   completionMode: VerifiedImage
   assurance: QualifiedImage
   completedAt: "2026-10-27T12:00:00Z"
+  # Written once by the Installation controller, with the result and the login.
+  outcome:
+    result: Installed
+    stoppedAt: FirstBoot
+    diskEffect: Written
+    diskProof: InstallerWritten
+    retry:
+      safety: Safe
+    next: None
   conditions:
     - type: Accepted
       status: "True"
@@ -560,3 +606,337 @@ boot, and management validation of the reflected result, status may report
 `assurance: DelegatedContract`, and `Ready=True`. Neither the callback nor session
 closure proves shutdown. Managed consumers requiring QualifiedImage reject this
 contract and cannot use its Ready condition to open their activation/join gate.
+
+## Installations that ended without success
+
+Each shows a different ending. The [outcome rules](README.md#how-an-installation-ended)
+define the fields.
+
+The server's firmware booted the OS already on its disk. The boot endpoint shows
+the installer's configuration was never handed out, so the disk is proven
+unchanged and Try again is safe.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: web-1-7c2e91d4
+  namespace: project-a
+status:
+  phase: Failed
+  completedAt: "2026-12-20T10:14:00Z"
+  outcome:
+    result: Failed
+    stoppedAt: StartingInstaller
+    cause:
+      reason: InstallerNotStarted
+      side: ProviderSide
+      message: The server didn't start the installer.
+    diskEffect: Unchanged
+    diskProof: InstallerConfigNeverTaken
+    retry:
+      safety: Safe
+    next: TryAgain
+  conditions:
+    - type: Accepted
+      status: "True"
+      reason: InstallerNotStarted
+      message: The server didn't start the installer.
+      observedGeneration: 1
+      lastTransitionTime: "2026-12-20T10:00:05Z"
+    - type: Ready
+      status: "False"
+      reason: InstallerNotStarted
+      message: The server didn't start the installer.
+      observedGeneration: 1
+      lastTransitionTime: "2026-12-20T10:14:02Z"
+```
+
+The install was interrupted on the provider's side while it wrote the disk.
+Nothing proves the disk unchanged, so only a reinstall helps.
+
+```yaml
+kind: Installation
+metadata:
+  name: db-2-3a91f0be
+status:
+  phase: Failed
+  outcome:
+    result: Interrupted
+    stoppedAt: WritingDisk
+    cause:
+      reason: Interrupted
+      side: ProviderSide
+      message: The install was interrupted on Datum's side.
+    diskEffect: MayHaveChanged
+    diskProof: None
+    retry:
+      safety: Unsafe
+      reason: The disk may have changed. Reinstall to replace what's on it.
+    next: Reinstall
+```
+
+The Installation controller refused the request before any operation existed,
+because the image was withdrawn.
+
+```yaml
+kind: Installation
+metadata:
+  name: web-1-5d02c7aa
+status:
+  phase: Failed
+  completedAt: "2026-12-21T09:00:02Z"
+  outcome:
+    result: NotAccepted
+    cause:
+      reason: ImageUnavailable
+      side: NeedsYou
+      message: This image isn't available any more.
+    diskEffect: NothingSent
+    diskProof: NotAdmitted
+    retry:
+      safety: AfterFix
+      reason: This image isn't available any more. Choose another image.
+    next: ChooseImage
+```
+
+## Replaced Installation
+
+A later install succeeded, so this one is no longer on the disk. Its login is
+removed; its result fields stay.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Installation
+metadata:
+  name: web-1-os-1
+  namespace: default
+status:
+  phase: Replaced
+  resolvedImage:
+    name: debian-12-20261201
+    digest: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+  completedAt: "2026-12-02T09:14:05Z"
+  outcome:
+    result: Installed
+    stoppedAt: FirstBoot
+    diskEffect: Written
+    diskProof: InstallerWritten
+    retry:
+      safety: Safe
+    next: None
+  replacedBy:
+    name: web-1-os-2
+  replacedAt: "2026-12-24T14:43:10Z"
+  conditions:
+    - type: Ready
+      status: "False"
+      reason: Replaced
+      message: A later installation replaced this one.
+      observedGeneration: 1
+      lastTransitionTime: "2026-12-24T14:43:12Z"
+```
+
+## Machine OS status
+
+Each block shows one state of `status.operatingSystem`, as the [state
+rules](README.md#os-status) decide it.
+
+A reinstall from the 1 Dec build to the 15 Dec build, while it writes the disk.
+The portal reads "Reinstalling Debian 12, 1 Dec → 15 Dec build".
+
+```yaml
+status:
+  currentInstallationRef: {name: web-1-os-1}
+  operatingSystem:
+    state: Reinstalling
+    current:
+      installationRef: {name: web-1-os-1}
+      image: {name: debian-12-20261201, displayName: Debian 12, buildDate: "2026-12-01"}
+      installedAt: "2026-12-02T09:14:05Z"
+    attempt:
+      installationRef: {name: web-1-os-2}
+      image: {name: debian-12-20261215, displayName: Debian 12, buildDate: "2026-12-15"}
+```
+
+A failed reinstall with the disk unchanged. The old OS still runs, with the
+marker.
+
+```yaml
+status:
+  currentInstallationRef: {name: web-1-os-1}
+  operatingSystem:
+    state: Installed
+    current:
+      installationRef: {name: web-1-os-1}
+      image: {name: debian-12-20261201, displayName: Debian 12, buildDate: "2026-12-01"}
+      installedAt: "2026-12-02T09:14:05Z"
+    lastFailure:
+      installationRef: {name: web-1-os-2}
+      image: {name: debian-12-20261215, displayName: Debian 12, buildDate: "2026-12-15"}
+      outcome: Failed
+      endedAt: "2026-12-24T14:12:30Z"
+```
+
+The reinstall was interrupted while it wrote the disk. `currentInstallationRef`
+still names the predecessor the next install must name; `current` is gone,
+because that OS may not be on the disk.
+
+```yaml
+status:
+  currentInstallationRef: {name: web-1-os-1}
+  operatingSystem:
+    state: Unknown
+    lastFailure:
+      installationRef: {name: web-1-os-2}
+      image: {name: debian-12-20261215, displayName: Debian 12, buildDate: "2026-12-15"}
+      outcome: Interrupted
+      endedAt: "2026-12-24T14:31:52Z"
+```
+
+An adopted server with a workload, and a Machine being released.
+
+```yaml
+status:
+  operatingSystem:
+    state: ExistingSystem
+---
+status:
+  operatingSystem:
+    state: Erasing
+```
+
+## Machine power setting pending
+
+`web-1` is set to Off after an install left it on, and the first power-off
+attempt was not seen in time. The reading is current, so the next attempt
+follows the retry wait.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Machine
+metadata:
+  name: web-1
+  namespace: default
+  generation: 4
+spec:
+  machineClassRef: {name: standard}
+  machineProfileRef: {name: general-32c-128g}
+  locationRef: {name: ex1}
+  powerState: "Off"
+status:
+  phase: Ready
+  currentInstallationRef: {name: web-1-debian-12}
+  power:
+    state: "On"
+    observedAt: "2026-12-24T14:51:05Z"
+    pendingSince: "2026-12-24T14:43:10Z"
+  conditions:
+    - type: PowerRequestFulfilled
+      status: "False"
+      observedGeneration: 4
+      lastTransitionTime: "2026-12-24T14:47:20Z"
+      reason: Retrying
+      message: The server did not turn off in time. Datum tries again.
+```
+
+## Machine during a release
+
+Each drive shows its own erase progress. Erased is progress, not proof; the
+release reads Disks erased only after the wipe's checked result.
+
+```yaml
+apiVersion: metal.datumapis.com/v1alpha1
+kind: Machine
+metadata:
+  name: web-1
+  namespace: default
+  deletionTimestamp: "2026-12-28T15:00:00Z"
+status:
+  operatingSystem:
+    state: Erasing
+  release:
+    erase:
+      step: Erasing
+  storage:
+    healthReadAt: "2026-12-28T15:05:00Z"
+    drives:
+      - name: disk-0
+        bay: 0
+        sizeBytes: 960197124096
+        type: NVMe
+        boot: true
+        erase:
+          state: Erased
+          startedAt: "2026-12-28T15:02:11Z"
+          erasedAt: "2026-12-28T15:14:40Z"
+      - name: disk-1
+        bay: 1
+        sizeBytes: 3840755982336
+        type: NVMe
+        erase:
+          state: Erasing
+          percent: 42
+          startedAt: "2026-12-28T15:02:11Z"
+      - name: disk-2
+        bay: 2
+        sizeBytes: 3840755982336
+        type: NVMe
+        erase:
+          state: Pending
+      - name: disk-3
+        bay: 3
+        sizeBytes: 3840755982336
+        type: NVMe
+        # Only a Warning or Failing reading appears; there is no healthy value.
+        health:
+          state: Warning
+          reason: FailurePredicted
+          message: The server predicts this drive will fail soon.
+          readAt: "2026-12-28T14:05:00Z"
+        erase:
+          state: Pending
+```
+
+## Device readings
+
+The provider-side readings behind the Machine's power and drives. BMC discovery
+is the only writer. Serial numbers and location labels stay on the Device.
+
+```yaml
+apiVersion: fleet.datumapis.com/v1alpha1
+kind: Device
+metadata:
+  name: d-0000000a7c3f
+  namespace: default
+spec:
+  identity:
+    systemUUID: 00000000-0000-4000-8000-00000000a7c3
+  bmc:
+    endpoint: https://bmc-node7.example.test
+status:
+  discovery:
+    inventory:
+      # Every drive in one read shares this time.
+      observedAt: "2026-12-28T14:05:00Z"
+      endpoint: https://bmc-node7.example.test
+      systems:
+        - id: System.Embedded.1
+          uuid: 00000000-0000-4000-8000-00000000a7c3
+          powerState: "On"
+          storage:
+            drives:
+              - id: Systems/1/Storage/1/Drives/3
+                serialNumber: EXAMPLE-SN-0003
+                # As the drive reports: OK, Warning or Critical. Empty when omitted.
+                health: OK
+                # Set only when the drive reports a predicted failure.
+                failurePredicted: true
+                location: {type: Bay, ordinal: 3, serviceLabel: Front Bay 3}
+    # The 5-minute power-only read for a server whose custody names an
+    # allocation. A reading from an earlier endpoint does not count.
+    power:
+      state: "On"
+      observedAt: "2026-12-28T14:51:05Z"
+      endpoint: https://bmc-node7.example.test
+```

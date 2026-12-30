@@ -1,8 +1,9 @@
 import { ConfirmDeleteDialog } from './confirm-delete-dialog';
-import { INSTALL_WORDS, MACHINE_PAGE_WORDS, POWER_REQUEST_WORDS, POWER_WORDS } from '../../../shared/wording';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS, POWER_WORDS } from '../../../shared/wording';
+import { PowerReading, useNow } from '../../../shared/ui';
 import type { PowerState } from '../../../shared/fleet-api';
 import { ApiError, useRestartMachine, useSetMachinePower } from '../lib/api';
-import { powerRequest, type Machine } from '../types';
+import { machinePower, type Machine } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import {
   DropdownMenu,
@@ -20,7 +21,7 @@ import { useParams } from 'react-router';
 
 const MENUS = MACHINE_PAGE_WORDS.menus;
 
-type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>;
+type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerSource'>;
 
 /**
  * The power a customer can ask for next: Off when the machine is on or was
@@ -31,10 +32,10 @@ export function nextPower(machine: PowerInput): PowerState {
   return (machine.powerIntent ?? machine.powerObserved) === 'On' ? 'Off' : 'On';
 }
 
-// What the new request does, then where the current one stands, if anywhere.
+// What the new request does, then where the current one stands, in the API's words.
 function description(state: PowerState, power: PowerInput | undefined): string {
-  const key = power && powerRequest(power);
-  return key ? `${DESCRIPTION[state]} ${POWER_REQUEST_WORDS[key].sentence}` : DESCRIPTION[state];
+  const message = power && machinePower(power, Date.now())?.request?.message;
+  return message ? `${DESCRIPTION[state]} ${message}` : DESCRIPTION[state];
 }
 
 const DESCRIPTION: Record<PowerState, string> = {
@@ -43,9 +44,10 @@ const DESCRIPTION: Record<PowerState, string> = {
 };
 
 /**
- * The header's Power menu: the one next power state, or both when Fleet
- * reports the last request failed, so the customer chooses the state to ask
- * for again; and Restart for a server that is on. All are off while an
+ * The header's Power menu: the one next power state, and Restart for a
+ * server that is on. Restart is off while power is set to Off, which the
+ * menu says: the server stays off, and Fleet ends a restart of a server that
+ * is off as failed. All are off while an
  * operating system is installing, because each would stop the installer. The
  * menu then says so, because a disabled item gets no hover or focus.
  */
@@ -64,7 +66,10 @@ export function PowerMenu({
   onRestart: () => void;
 }) {
   const noteId = useId();
-  const states: PowerState[] = powerRequest(machine) === 'failed' ? ['On', 'Off'] : [nextPower(machine)];
+  const refusedId = useId();
+  const states: PowerState[] = [nextPower(machine)];
+  // While the lasting setting is Off the server stays off, and a restart of it ends failed, so the menu says why there is none.
+  const setOff = machine.powerIntent === 'Off';
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger ref={buttonRef} asChild>
@@ -79,7 +84,7 @@ export function PowerMenu({
           <Icon icon={ChevronDownIcon} size={14} aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : undefined}>
+      <DropdownMenuContent align="end" aria-describedby={installing ? noteId : setOff ? refusedId : undefined}>
         {installing && (
           <DropdownMenuLabel id={noteId} className="text-muted-foreground text-xs font-normal">
             {INSTALL_WORDS.powerOff}
@@ -95,30 +100,45 @@ export function PowerMenu({
             {MENUS.turn[state]}
           </DropdownMenuItem>
         ))}
-        {machine.powerObserved === 'On' && (
-          <DropdownMenuItem disabled={installing} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
+        {(machine.powerObserved === 'On' || setOff) && (
+          <DropdownMenuItem disabled={installing || setOff} data-testid="fleet-plugin-restart-button" onSelect={onRestart}>
             <Icon icon={RotateCwIcon} size={14} />
             {MENUS.restart}
           </DropdownMenuItem>
+        )}
+        {setOff && !installing && (
+          <DropdownMenuLabel id={refusedId} className="text-muted-foreground text-xs font-normal">
+            {MENUS.restartRefused}
+          </DropdownMenuLabel>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
 }
 
-/** Where the power request stands, in one line for the machine's page. */
+/**
+ * Where the power setting stands while the server hasn't reached it:
+ * Powering on or off, and the API's sentence once that is slow or held, so it
+ * reads on touch too. A request that ended without effect, such as a failed
+ * restart, shows only the API's sentence.
+ */
 export function PowerRequestNote({ machine }: { machine: PowerInput }) {
-  const key = powerRequest(machine);
-  if (!key) return null;
-  const { customer, sentence } = POWER_REQUEST_WORDS[key];
+  const now = useNow();
+  const power = machinePower(machine, now);
+  const request = power?.request;
+  const held = !!request && request.reason !== 'InProgress';
+  if (!power || (!power.pending && !held)) return null;
+  const said = power.pending?.slow || held ? request?.message : undefined;
   return (
     <Text
       as="p"
       textColor="muted"
-      className="text-xs"
+      className="flex flex-wrap items-center gap-x-2 text-xs"
       data-testid="fleet-plugin-power-request"
-      data-state={key}>
-      {customer}. {sentence}
+      data-state={power.pending ? 'pending' : 'held'}
+      data-slow={power.pending?.slow || undefined}>
+      {power.pending && <PowerReading power={power} now={now} />}
+      {said && <span>{said}</span>}
     </Text>
   );
 }

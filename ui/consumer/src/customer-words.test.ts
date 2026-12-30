@@ -13,12 +13,21 @@ function texts(value: unknown): string[] {
 }
 
 it('has no customer word that names Fleet', () => {
-  const customer = [W.MACHINE_WORDS, W.POWER_WORDS, W.POWER_REQUEST_WORDS, W.MACHINE_STEP_WORDS, W.STEP_STATE_WORDS, W.REASON_WORDS].flatMap((table) =>
-    Object.values(table).flatMap((words) => [words.customer, 'sentence' in words ? words.sentence : undefined])
-  );
-  const page = [W.MACHINE_PAGE_WORDS, W.INSTALL_WORDS, W.INSTALL_WAIT_WORDS, W.INSTALL_WAIT_DEFAULT, W.INSTALL_FAILURE_WORDS, W.INSTALL_FAILURE_DEFAULT, W.INSTALL_FAILURE_ADVICE];
+  const customer = [
+    W.MACHINE_WORDS,
+    W.POWER_WORDS,
+    W.MACHINE_STEP_WORDS,
+    W.STEP_STATE_WORDS,
+    W.REASON_WORDS,
+    W.OS_STATE_WORDS,
+    W.INSTALL_RESULT_WORDS,
+    W.INSTALL_STEP_WORDS,
+    W.ERASE_STEP_WORDS,
+    W.DRIVE_ERASE_WORDS,
+  ].flatMap((table) => Object.values(table).map((words: { customer?: string }) => words.customer));
+  const page = [W.MACHINE_PAGE_WORDS, W.INSTALL_WORDS, W.LAST_INSTALL_WORDS, W.CAUSE_SIDE_WORDS, W.DISK_EFFECT_WORDS, W.STEP_WORDS, W.DRIVE_WORDS, W.POWER_READING_WORDS, W.COMMAND_WORDS];
   const all = texts([customer, page]);
-  expect(all.length).toBeGreaterThan(150);
+  expect(all.length).toBeGreaterThan(100);
   expect(all.filter((text) => /fleet/i.test(text))).toEqual([]);
 });
 

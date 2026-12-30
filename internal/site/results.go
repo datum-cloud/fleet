@@ -23,6 +23,11 @@ func NewResults(store *Store) *Results { return &Results{store: store} }
 type Stored struct {
 	Device string             `json:"device"`
 	Result custody.SiteResult `json:"result"`
+	// Steps is the run's final step list, which a handoff carries with a
+	// final result. It is progress, never part of the result: the
+	// coordinator merges it into the operation's kept step record before it
+	// accepts the result.
+	Steps []custody.SiteStep `json:"steps,omitempty"`
 }
 
 // Put stores a result, named by its operation UID and fence, unless one is

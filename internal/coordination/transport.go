@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,6 +102,10 @@ type Observation struct {
 	// handoff. Every later status write carries it forward, with or without
 	// a report, so a new site process numbers its reports after it.
 	StepSequence int64 `json:"stepSequence,omitempty"`
+	// FinalSteps is the run's final step list, written with its Result in
+	// the same status write, so a step that began after the last step
+	// report is kept. It is progress, never part of the result.
+	FinalSteps *custody.SiteSteps `json:"finalSteps,omitempty"`
 	// Began is the site's record, on an assignment's handoff, that it began
 	// the assignment. Nil means no site process began it.
 	Began *Began `json:"began,omitempty"`
@@ -541,7 +546,12 @@ func (h *Hub) Reports(ctx context.Context) ([]site.Stored, []custody.SiteActivit
 			continue
 		}
 		if result, ok := reportedResult(spec, observation, assignment); ok {
-			results = append(results, site.Stored{Device: spec.Device, Result: result})
+			stored := site.Stored{Device: spec.Device, Result: result}
+			if final := observation.FinalSteps; final != nil && observation.Result != nil && final.Operation == assignment.Operation && final.Fence == assignment.Fence &&
+				spec.Device == namespaceOf(spec.Device)+"/"+final.Device {
+				stored.Steps = slices.Clone(final.Steps)
+			}
+			results = append(results, stored)
 		}
 		if step, ok := reportedStep(spec, observation, assignment); ok {
 			steps = append(steps, step)

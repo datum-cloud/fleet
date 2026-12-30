@@ -16,6 +16,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Assignment is the handoff payload: one admitted operation, its fence and
@@ -269,14 +270,15 @@ type Step struct {
 // it began an assignment. The runner writes the record before a kind runs,
 // which is before the first effect on a server or a boot endpoint, and reads
 // it when it finds an assignment its store holds no journal of. An absent
-// record then proves that no site process sent anything for the assignment;
-// a record with no journal means an earlier process began it and what it
-// did is not known.
+// record then proves that no site process sent anything for the assignment,
+// unless Began says that it may have been lost; a record with no journal
+// means an earlier process began it and what it did is not known.
 type Beginnings interface {
 	// Began reports whether a record exists for exactly this assignment: its
 	// operation and its fence. A record of another fence or another
 	// operation is not one. It reads the record's authoritative copy, never
-	// one that may be behind.
+	// one that may be behind. When there is no record but one may have been
+	// lost, it returns an error that wraps ErrRecordInDoubt.
 	Began(ctx context.Context, assignment Assignment) (bool, error)
 	// Begin writes the record and returns nil only once the write is
 	// confirmed. It is safe to call again for the same assignment.
@@ -286,7 +288,8 @@ type Beginnings interface {
 // ProcessBeginnings keeps the records in the process's memory. It suits a
 // site that reaches no real server, such as the simulator, and tests: a
 // restart forgets every record, so an assignment delivered again runs from
-// its first step.
+// its first step. It has no copy of a handoff to compare, so it never returns
+// ErrRecordInDoubt.
 type ProcessBeginnings struct {
 	mu    sync.Mutex
 	began map[string]bool
@@ -345,11 +348,26 @@ type Recoverer interface {
 // reported failed, as Recover does.
 //
 // A server whose BMC does not answer is asked again, further and further
-// apart, until the deadline. Any other refusal of the framework's checks goes
-// to Recover.
+// apart, for up to ResumeWithin and never past the deadline. The operation
+// holds the Device meanwhile, and with it the reset that could bring the BMC
+// back. Then, and for any other refusal of the framework's checks, the
+// refusal goes to Recover.
 type Resumer interface {
 	Recoverer
+	ResumeWithin() time.Duration
 	Resume(ctx context.Context, work *Work) (any, error)
+}
+
+// WindowCloser is a kind that serves its run from a window at the site's boot
+// endpoint, which outlives the site process and keeps the Device's other
+// operations out while it is open.
+//
+// CloseLeftWindow closes the window an earlier site process may have opened
+// for this assignment, and no other. It has no connection and sends the
+// server nothing. It returns what staff should read of the window, also when
+// it could not be shown closed.
+type WindowCloser interface {
+	CloseLeftWindow(ctx context.Context, work *Work) string
 }
 
 // Stopper is the site worker of a stoppable kind. For a stop assignment the
@@ -574,10 +592,21 @@ func unanswered(refusal *custody.Refusal) bool {
 	return refusal != nil && (refusal.Reason == ReasonBMCUnavailable || refusal.Reason == ReasonSystemUnanswered)
 }
 
-func (r *Runner) prepareResume(ctx context.Context, work *Work) *custody.Refusal {
+// prepareResume prepares the connection of a resumed run. It asks a BMC that
+// does not answer again until within has passed since the first request it did
+// not answer, and once more then.
+func (r *Runner) prepareResume(ctx context.Context, work *Work, within time.Duration) *custody.Refusal {
+	var until time.Time
 	for wait := r.resumeRetry(); ; wait = min(2*wait, resumeRetryCap*r.resumeRetry()) {
 		refusal := r.prepare(ctx, work, false)
 		if !unanswered(refusal) || ctx.Err() != nil {
+			return refusal
+		}
+		if until.IsZero() {
+			until = time.Now().Add(within)
+		}
+		left := time.Until(until)
+		if left <= 0 {
 			return refusal
 		}
 		select {
@@ -585,7 +614,7 @@ func (r *Runner) prepareResume(ctx context.Context, work *Work) *custody.Refusal
 			return refusal
 		case <-work.Leaving():
 			return refusal
-		case <-time.After(wait):
+		case <-time.After(min(wait, left)):
 		}
 	}
 }
@@ -691,9 +720,20 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	result := custody.SiteResult{Site: r.Site, Device: deviceName(assignment.Device), Operation: assignment.Operation, Fence: assignment.Fence}
 	prepared := ""
+	// work is the run's, and unbegun is set only once the begun record
+	// proved that no site process began the assignment. A record in doubt,
+	// or any path that never read it, leaves it false: unsent is a proof,
+	// never a default. Neither applies to a stop.
+	var work *Work
+	unbegun, runStarted := false, r.now()
 	finish := func(phase ops.Phase, reason, message string, evidence []byte) (custody.SiteResult, error) {
 		message = joinNotes(message, prepared)
 		result.Phase, result.Reason, result.Message, result.Evidence = phase, reason, custody.BoundMessage(message), evidence
+		if work != nil {
+			result.StoppedAt = work.reached()
+			result.FinalPower = finalPower(work, runStarted)
+			result.Unsent = phase == ops.PhaseFailed && unbegun && reason != ReasonStale && !r.journaled(assignment)
+		}
 		return r.Results.Put(assignment.Device, result)
 	}
 	// failWith stores a Failed result and logs it at the site. The stored
@@ -706,6 +746,11 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			attrs = append(attrs, "error", cause.Error())
 		}
 		r.logger().ErrorContext(ctx, "site operation failed", attrs...)
+		// A passed deadline is the coordinator's to name: whatever the
+		// step saw last is not why the run ended.
+		if reason != custody.ReasonDeadlineExceeded {
+			result.Cause = observedCause(cause)
+		}
 		return finish(ops.PhaseFailed, reason, message, evidence)
 	}
 	fail := func(reason, message string, cause error) (custody.SiteResult, error) {
@@ -738,7 +783,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	if assignment.Stop != nil {
 		return r.settle(ctx, assignment, finish, failWith)
 	}
-	work := &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving(), clock: r.Now}
+	work = &Work{Assignment: assignment, store: r.Store, holds: r.Holds, leaving: r.leaving(), clock: r.Now}
 	work.activity = &activity{report: func(report Activity) { r.reportActivity(ctx, assignment, report) }}
 	work.reporter, _ = r.Kinds[assignment.Operation.Kind].(StepReporter)
 	work.progress = func(phase ops.Phase, evidence any) error {
@@ -779,6 +824,23 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return custody.SiteResult{}, context.Cause(ctx)
+		case errors.Is(err, ErrRecordInDoubt):
+			// An earlier process may have begun it, so it is not run, and
+			// Stale would claim too much. It is not recovered either: a
+			// recovery can change the server. A window it left is closed,
+			// or it would keep the Device's next operation out.
+			reason := ReasonStep
+			if past {
+				reason = ReasonDeadline
+			}
+			note := ""
+			if closer, ok := kind.(WindowCloser); ok {
+				note = closer.CloseLeftWindow(ctx, work)
+				if ctx.Err() != nil {
+					return custody.SiteResult{}, context.Cause(ctx)
+				}
+			}
+			return fail(reason, joinNotes("the operation's begun record may have been lost, so an earlier site process may have run it; this process sent the server nothing and the outcome is unknown", note), err)
 		case err != nil:
 			// Without the record nothing can be decided. The worker stops
 			// with no result and is started again.
@@ -788,7 +850,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			// to begin.
 			return fail(ReasonStale, "the operation's deadline passed before any site process began it; nothing was sent", nil)
 		}
-		lost = began
+		lost, unbegun = began, !began
 	}
 	// A kind that must not run twice is recovered, not run, when an earlier
 	// process began it, and when a run stopped here starts after the
@@ -837,7 +899,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 	}
 	var refusal *custody.Refusal
 	if resumer != nil {
-		refusal = r.prepareResume(ctx, work)
+		refusal = r.prepareResume(ctx, work, resumer.ResumeWithin())
 		select {
 		case <-work.Leaving():
 			if unanswered(refusal) {
@@ -866,7 +928,7 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		// refusal included, is reported as unknown.
 		var proven *custody.Refusal
 		if err == nil || errors.As(err, &proven) {
-			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err}
+			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err, Outcome: ops.CauseInterrupted}
 		}
 		reason, message := outcomeReason(ctx, err), sanitize(err)
 		if past && reason == ReasonStep {
@@ -975,6 +1037,10 @@ func outcomeReason(ctx context.Context, err error) string {
 type Cause struct {
 	Message string
 	Err     error
+	// Outcome is the cause the kind observed, from the causes its outcome
+	// family declares. It is empty when the kind cannot tell, and the
+	// coordinator then places the result by its reason.
+	Outcome ops.CauseReason
 }
 
 func (c *Cause) Error() string {
@@ -985,6 +1051,55 @@ func (c *Cause) Error() string {
 }
 
 func (c *Cause) Unwrap() error { return c.Err }
+
+// observedCause is the cause the site observed for a failure: the one a
+// kind named, Interrupted when the site could not tell what ran or the
+// worker stopped on an error no kind named, and none otherwise, so the
+// coordinator places the result by its reason. A site never names a cause
+// it did not observe.
+func observedCause(err error) ops.CauseReason {
+	var cause *Cause
+	var refusal *custody.Refusal
+	switch {
+	case err == nil, errors.As(err, &refusal):
+		return ""
+	case errors.As(err, &cause):
+		return cause.Outcome
+	case errors.Is(err, errStepUnobserved), errors.Is(err, ErrRecordInDoubt):
+		return ops.CauseInterrupted
+	case errors.Is(err, errSuperseded), errors.Is(err, context.DeadlineExceeded), errors.Is(err, errDeadline):
+		return ""
+	}
+	return ops.CauseInterrupted
+}
+
+// journaled reports whether the site's journal holds any step of the
+// assignment.
+func (r *Runner) journaled(assignment Assignment) bool {
+	journal, err := r.Store.Journal(assignment.Device)
+	return err != nil || slices.ContainsFunc(journal, func(entry Entry) bool { return entry.Operation == assignment.Key() })
+}
+
+// PowerReader is a connection that remembers the server's power state as it
+// last read it, and forgets it on every command that may change it.
+type PowerReader interface {
+	LastPower() (state string, at time.Time, ok bool)
+}
+
+// finalPower is the run's last read of the server's power, taken after its
+// last command. A run that read none since its last command, or whose BMC
+// did not answer, reports none. It is a reading, never evidence.
+func finalPower(work *Work, since time.Time) *ops.PowerObservation {
+	reader, ok := work.Connection.(PowerReader)
+	if !ok {
+		return nil
+	}
+	state, at, ok := reader.LastPower()
+	if !ok || state == "" || len(state) > 32 || at.Before(since) {
+		return nil
+	}
+	return &ops.PowerObservation{State: ops.ObservedPowerState(state), ObservedAt: metav1.NewTime(at.UTC())}
+}
 
 // sanitize keeps a result's message free of BMC responses and endpoints.
 func sanitize(err error) string {

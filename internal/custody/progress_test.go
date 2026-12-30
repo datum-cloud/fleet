@@ -68,7 +68,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		e, wipe, state := admit(t, 801, "alloc-progress-order")
 		series := e.clock.Now().Add(-time.Hour)
 		deadline := e.clock.Now().Add(20 * time.Minute)
-		second := report(e, wipe, state, ops.WipeStepAwaitingInstaller, series, 2)
+		second := report(e, wipe, state, ops.StepAwaitingInstaller, series, 2)
 		second.StepDeadline = &deadline
 		if err := e.coord.AcceptActivity(e.ctx, site(state), second); err != nil {
 			t.Fatal(err)
@@ -76,20 +76,20 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		// The first report arrives late, with a later clock than the
 		// second: its sequence, not its time, puts it before.
 		e.clock.Advance(time.Minute)
-		first := report(e, wipe, state, ops.WipeStepPoweringOff, series, 1)
+		first := report(e, wipe, state, ops.StepPoweringOff, series, 1)
 		if err := e.coord.AcceptActivity(e.ctx, site(state), first); !errors.Is(err, ErrActivityRefused) {
 			t.Fatalf("an earlier report = %v, want it dropped", err)
 		}
 		progress := e.status(wipe).Progress
-		if progress == nil || progress.Step != ops.WipeStepAwaitingInstaller || progress.Sequence != 2 || progress.StepDeadline == nil || !progress.StepDeadline.Time.Equal(deadline) {
+		if progress == nil || progress.Step != ops.StepAwaitingInstaller || progress.Sequence != 2 || progress.StepDeadline == nil || !progress.StepDeadline.Time.Equal(deadline) {
 			t.Fatalf("progress = %+v, want the second report", progress)
 		}
 		// A recreated handoff numbers from 1 again, in a later series.
-		recreated := report(e, wipe, state, ops.WipeStepInstallerRunning, series.Add(time.Minute), 1)
+		recreated := report(e, wipe, state, ops.StepInstallerRunning, series.Add(time.Minute), 1)
 		if err := e.coord.AcceptActivity(e.ctx, site(state), recreated); err != nil {
 			t.Fatal(err)
 		}
-		if progress := e.status(wipe).Progress; progress.Step != ops.WipeStepInstallerRunning || progress.Sequence != 1 {
+		if progress := e.status(wipe).Progress; progress.Step != ops.StepInstallerRunning || progress.Sequence != 1 {
 			t.Fatalf("progress = %+v, want the recreated handoff's report", progress)
 		}
 	})
@@ -97,7 +97,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 	t.Run("a duplicate changes nothing and records no second Event", func(t *testing.T) {
 		e, wipe, state := admit(t, 802, "alloc-progress-dup")
 		series := e.clock.Now()
-		first := report(e, wipe, state, ops.WipeStepPoweringOff, series, 1)
+		first := report(e, wipe, state, ops.StepPoweringOff, series, 1)
 		if err := e.coord.AcceptActivity(e.ctx, site(state), first); err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		if e.status(wipe); wipe.ResourceVersion != version {
 			t.Fatal("a duplicate report wrote the status")
 		}
-		if got := events(e, wipe.Name); len(got) != 1 || got[0].Reason != ops.WipeStepPoweringOff || got[0].Type != corev1.EventTypeNormal || got[0].InvolvedObject.UID != wipe.UID {
+		if got := events(e, wipe.Name); len(got) != 1 || got[0].Reason != ops.StepPoweringOff || got[0].Type != corev1.EventTypeNormal || got[0].InvolvedObject.UID != wipe.UID {
 			t.Fatalf("wipe Events = %+v, want one PoweringOff", got)
 		}
 		device := events(e, state.Name)
@@ -118,16 +118,16 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		}
 		// The same step taken again, after the erase, is a second Event.
 		e.clock.Advance(2 * time.Hour)
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, series, 2)); err != nil {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepErasing, series, 2)); err != nil {
 			t.Fatal(err)
 		}
 		e.clock.Advance(time.Minute)
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepPoweringOff, series, 3)); err != nil {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepPoweringOff, series, 3)); err != nil {
 			t.Fatal(err)
 		}
 		var off int
 		for _, event := range events(e, wipe.Name) {
-			if event.Reason == ops.WipeStepPoweringOff {
+			if event.Reason == ops.StepPoweringOff {
 				off++
 			}
 		}
@@ -139,7 +139,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 	t.Run("a report for anything but the running wipe is dropped", func(t *testing.T) {
 		e, wipe, state := admit(t, 803, "alloc-progress-drop")
 		series := e.clock.Now()
-		good := report(e, wipe, state, ops.WipeStepErasing, series, 1)
+		good := report(e, wipe, state, ops.StepErasing, series, 1)
 		for name, change := range map[string]func(*SiteActivity) string{
 			"an older fence":    func(r *SiteActivity) string { r.Fence--; return site(state) },
 			"another operation": func(r *SiteActivity) string { r.Operation.Name += "-other"; return site(state) },
@@ -166,7 +166,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 	t.Run("the server's last report is set no later than the site's write", func(t *testing.T) {
 		e, wipe, state := admit(t, 804, "alloc-progress-clamp")
 		ahead := e.clock.Now().Add(5 * time.Minute)
-		r := report(e, wipe, state, ops.WipeStepErasing, e.clock.Now(), 1)
+		r := report(e, wipe, state, ops.StepErasing, e.clock.Now(), 1)
 		r.LastReportAt = &ahead
 		if err := e.coord.AcceptActivity(e.ctx, site(state), r); err != nil {
 			t.Fatal(err)
@@ -178,7 +178,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 
 	t.Run("reconciles keep the progress and write nothing", func(t *testing.T) {
 		e, wipe, state := admit(t, 805, "alloc-progress-keep")
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, e.clock.Now(), 1)); err != nil {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepErasing, e.clock.Now(), 1)); err != nil {
 			t.Fatal(err)
 		}
 		kept := e.status(wipe).Progress
@@ -195,7 +195,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		e, wipe, state := admit(t, 806, "alloc-progress-evidence")
 		before := e.custody(state.Name).Spec
 		series := e.clock.Now()
-		for index, step := range ops.WipeSteps {
+		for index, step := range ops.StepNames(ops.WipeSteps) {
 			e.clock.Advance(time.Minute)
 			if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, step, series, int64(index+1))); err != nil {
 				t.Fatalf("%s: %v", step, err)
@@ -221,9 +221,11 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		if gates := e.custody(state.Name).Spec.Holder.OpenGates; !slices.Contains(gates, ops.GateCleaning) {
 			t.Fatalf("open gates = %v, want Cleaning still open", gates)
 		}
+		// The end Event names the outcome: a success that proves nothing is
+		// unknown, never a plain failure.
 		var ended []corev1.Event
 		for _, event := range events(e, wipe.Name) {
-			if event.Reason == EventFailed {
+			if event.Reason == string(ops.ResultUnknown) {
 				ended = append(ended, event)
 			}
 		}
@@ -231,7 +233,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 			t.Fatalf("end Events = %+v, want one Warning", ended)
 		}
 		// A report after the end changes nothing.
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, series, 99)); !errors.Is(err, ErrActivityRefused) {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepErasing, series, 99)); !errors.Is(err, ErrActivityRefused) {
 			t.Fatalf("a report after the end = %v, want dropped", err)
 		}
 	})
@@ -250,7 +252,7 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 		if active := e.custody(state.Name).Spec.ActiveOperation; active == nil || active.Name != wipe.Name {
 			t.Fatalf("active = %+v, want custody still holding the wipe", active)
 		}
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, series, 1)); !errors.Is(err, ErrActivityRefused) {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepErasing, series, 1)); !errors.Is(err, ErrActivityRefused) {
 			t.Fatalf("a report after the end = %v, want dropped", err)
 		}
 		if progress := e.status(wipe).Progress; progress != nil {
@@ -277,10 +279,10 @@ func TestAWipeReportsItsStepsAsStatusOnly(t *testing.T) {
 				return c.Create(ctx, object, options...)
 			},
 		}))
-		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.WipeStepErasing, e.clock.Now(), 1)); err != nil {
+		if err := e.coord.AcceptActivity(e.ctx, site(state), report(e, wipe, state, ops.StepErasing, e.clock.Now(), 1)); err != nil {
 			t.Fatal(err)
 		}
-		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.WipeStepErasing {
+		if progress := e.status(wipe).Progress; progress == nil || progress.Step != ops.StepErasing {
 			t.Fatalf("progress = %+v, want the report", progress)
 		}
 		// One for the operation and one for its Device.

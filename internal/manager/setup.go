@@ -50,9 +50,11 @@ type SetupOptions struct {
 	ProviderProject  controller.ProjectIdentity
 	ProviderCluster  ctrlcluster.Cluster
 	ProviderVerifier ProjectVerifier
-	// PowerExpiry, when set, wakes the consumers' Machines when a Device's
-	// power reading becomes too old, which no object change announces.
-	PowerExpiry *PowerExpiry
+	// ReleaseCluster is the release controller's cache of the provider
+	// project. Its DeviceWipes wake the consumer's Machines, so a deleted
+	// Machine shows its release wipe's progress, which changes nothing
+	// else. Nil watches no wipes.
+	ReleaseCluster ctrlcluster.Cluster
 }
 
 // ProjectCacheOptions returns the mandatory event-only routed-project cache
@@ -156,15 +158,11 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 	if err := machines.Watch(source.TypedFunc[ProjectRequest](machineWakes.start)); err != nil {
 		return err
 	}
-	if _, err := addController(mgr, "fleet-machine-routes", ClusterRouteReconciler{Projects: projects, Owner: machineOwner},
-		route(&fleetv1.MachineClass{}, RouteClass, DependencyPredicate()),
-		route(&fleetv1.MachineProfile{}, RouteProfile, DependencyPredicate()),
-		route(&fleetv1.Installation{}, RouteInstallation, PrimaryPredicate()),
-		route(&networkingv1.Network{}, RouteNetwork, DependencyPredicate()),
-		route(&networkingv1.NetworkInterfaceClaim{}, RouteInterfaceClaim, DependencyPredicate()),
-		route(&quotav1alpha1.ResourceClaim{}, RouteQuota, DependencyPredicate()),
-		route(&locationsv1alpha1.Location{}, RouteLocation, DependencyPredicate()),
-		route(&servicesv1alpha1.ServiceAvailability{}, RouteAvailability, DependencyPredicate())); err != nil {
+	var machineSources []mcsource.TypedSource[client.Object, RouteRequest]
+	for _, watched := range machineRoutes() {
+		machineSources = append(machineSources, route(watched.object, watched.kind, watched.when))
+	}
+	if _, err := addController(mgr, "fleet-machine-routes", ClusterRouteReconciler{Projects: projects, Owner: machineOwner}, machineSources...); err != nil {
 		return err
 	}
 	if options.ProviderCluster != nil {
@@ -195,8 +193,8 @@ func Setup(ctx context.Context, mgr mcmanager.Manager, projects *Projects, optio
 				return err
 			}
 		}
-		if options.PowerExpiry != nil {
-			if err := events.Watch(source.TypedChannel(options.PowerExpiry.events, typedProviderEventMap(options.ProviderProject))); err != nil {
+		if options.ReleaseCluster != nil {
+			if err := events.Watch(watchProviderIn(options, options.ReleaseCluster, &ops.DeviceWipe{})); err != nil {
 				return err
 			}
 		}
@@ -278,5 +276,29 @@ func typedRouteMap(fn func(context.Context, client.Object) []RouteRequest) handl
 		GenericFunc: func(ctx context.Context, event event.TypedGenericEvent[client.Object], queue workqueue.TypedRateLimitingInterface[RouteRequest]) {
 			enqueue(mapObject(ctx, event.Object, false), queue)
 		},
+	}
+}
+
+// machineRoute is a dependency that wakes the Machines it routes to, with the
+// changes that do.
+type machineRoute struct {
+	object client.Object
+	kind   RouteKind
+	when   predicate.Predicate
+}
+
+// machineRoutes are the dependencies the Machine controller watches.
+func machineRoutes() []machineRoute {
+	return []machineRoute{
+		{&fleetv1.MachineClass{}, RouteClass, DependencyPredicate()},
+		{&fleetv1.MachineProfile{}, RouteProfile, DependencyPredicate()},
+		{&fleetv1.Installation{}, RouteInstallation, PrimaryPredicate()},
+		// An install's result moves the Machine's OS status.
+		{&fleetv1.Installation{}, RouteInstallationMachine, InstallationResultPredicate()},
+		{&networkingv1.Network{}, RouteNetwork, DependencyPredicate()},
+		{&networkingv1.NetworkInterfaceClaim{}, RouteInterfaceClaim, DependencyPredicate()},
+		{&quotav1alpha1.ResourceClaim{}, RouteQuota, DependencyPredicate()},
+		{&locationsv1alpha1.Location{}, RouteLocation, DependencyPredicate()},
+		{&servicesv1alpha1.ServiceAvailability{}, RouteAvailability, DependencyPredicate()},
 	}
 }

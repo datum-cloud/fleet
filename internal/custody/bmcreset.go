@@ -36,6 +36,7 @@ const bmcResetEvidenceLimit = 1024
 func DeviceBMCResetKind() Kind {
 	return Kind{
 		GVK:     gv.WithKind("DeviceBMCReset"),
+		Outcome: OutcomeBMCReset,
 		New:     func() ops.Operation { return &ops.DeviceBMCReset{} },
 		NewList: func() client.ObjectList { return &ops.DeviceBMCResetList{} },
 		Items: func(list client.ObjectList) []ops.Operation {

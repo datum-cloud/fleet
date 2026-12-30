@@ -122,7 +122,12 @@ Machine reads **In use**; API phase names stay in popovers.
   reserved one (also while a Machine runs on it), and Delete; an action that
   does not apply now is listed
   disabled with its reason under it, and Delete is disabled while a Machine
-  holds, allocates or releases the server. Reserve and a move in Edit make the
+  holds, allocates or releases the server. Reserve, Edit reservation, Release
+  reservation and Take server back are disabled, with the reason, for staff
+  without the
+  [reserve permission](../../docs/development/inventory-capacity-registration.md#reservation-permission),
+  while it is being checked and when it cannot be checked. So is Delete on a
+  reserved or adopted server, because it ends the reservation. Reserve and a move in Edit make the
   chosen project able to use the server in one step: when no reserved-only
   MachineOffering (`spec.capacity.reservedOnly: true`) selects the server,
   they first create `<pool>-reserved` for its pool with the provider profiles
@@ -424,12 +429,16 @@ Machine reads **In use**; API phase names stay in popovers.
   (`operations`, no rail item):
   every power operation, qualification (`DeviceCommissioning`), wipe
   (`DeviceWipe`, from a release or a wipe request), staff wipe request
-  (`DeviceWipeRequest`) and install (`DeviceInstallation`) that is
-  running or ended in the last 24 h, newest first, filtered by kind, facility
-  and request ID. A bulk batch running in this tab is one group above them,
-  and its power operations carry its request ID. One function, `operationView`
+  (`DeviceWipeRequest`), install (`DeviceInstallation`) and BMC reset
+  (`DeviceBMCReset`) that is running or ended in the last 24 h, newest
+  first, filtered by kind, facility and request ID. `op_server` filters it to
+  one Device and lists all of that Device's operations, however old: the
+  Server page's banner (Open detail) and its History card's All operations
+  link there. A bulk batch running in
+  this tab is one group above them, and its power operations carry its
+  request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
-  the Server page's Recent operations card and the Operations page: "Qualifying · Sent to the
+  and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
   the coordinator recorded at admission (`status.deadline`, the same in
   custody) it reads **Needs action**. Fleet records no expected duration apart
@@ -438,7 +447,7 @@ Machine reads **In use**; API phase names stay in popovers.
   `operationView` shows that state only for an operation that records an
   expected duration, and none does yet. The rows read the
   custody collection, one record per Device naming its active operation, every
-  10 s with one clock for every row; the five operation histories are read
+  10 s with one clock for every row; the six operation histories are read
   only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.
@@ -449,7 +458,7 @@ Machine reads **In use**; API phase names stay in popovers.
   plan, with a reason and the server's name typed. Without a usable plan it
   shows the server's model, serial and hardware, and offers **Create plan**
   (`components/create-plan.tsx`, `lib/commissioning-plan.ts`), which writes one
-  for this server from values staff confirm. Recent operations and Operations show
+  for this server from values staff confirm. Operations shows
   a finished run as **Passed** or **Failed** with why, from its evidence, and
   a request Fleet refused or lost as **Refused** or **No result**. See
   [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).
@@ -720,7 +729,10 @@ Location needs `machinecapacities.patch`), and Offerings needs
 `machineofferingassignments` there; `metal.datumapis.com-provider` grants all
 of them. Reserve and Open to project also need `list`, `get`, `create` and
 `patch` on `machineofferings` and `list` on `machineprofiles`, since they
-write the reserved-only offering; the same role grants them. Creating the
+write the reserved-only offering; the same role grants them. Reserve, Edit,
+Release and Take back, and Delete of a reserved or adopted server, also need
+`machinecapacities.reserve`, which only
+`metal.datumapis.com-capacity-reserver` grants. Creating the
 reservation's Machine needs `metal.datumapis.com/machines.list` and
 `machines.create` and `locations.miloapis.com/locations.list` in the
 customer project, and for an inventory server the Devices list its name is
@@ -1082,8 +1094,10 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   `requiredVersion: false`, matching the host's Router ^8.3.1 major version.
   Authenticated host integration remains an acceptance check, not proven by
   local harness tests.
-- staff-portal shares only the `badge`, `button`, `card`, `icons` and
-  `skeleton` datum-ui subpaths. Everything else, including the data table, is
+- staff-portal shares datum-ui subpaths as singletons. The plugin takes
+  `badge`, `button`, `card`, `date-time`, `hooks`, `icons`, `skeleton` and
+  `tooltip` from the host; `date-time`, `hooks` and `tooltip` are for the
+  `ui/shared` components. Everything else, including the data table, is
   bundled, so its peer packages are runtime dependencies here.
 - Both network traffic views bundle datum-ui's `chart` entry and its Recharts
   peer together. The remote ships its own chart dimensions and tooltip styles;
@@ -1116,8 +1130,16 @@ explicitly synthetic identities and no verified state (see [Fixture mode](#fixtu
   under the Device's traffic chart. The Device total adds physical ports only.
 - Responses from staff-portal's `/api/internal` proxy are wrapped in an
   envelope; `proxyFetch` returns its `data`.
-- `ui/shared/` holds code both plugins use. It must not import packages,
-  because each plugin resolves dependencies from its own `node_modules`.
+- `ui/shared/` holds code both plugins use. Each plugin resolves dependencies
+  from its own `node_modules`, so only the React components in `ui/shared/ui`
+  import packages: react, lucide-react and the datum-ui subpaths listed in each
+  plugin's `tsconfig.json` `paths`. `ui/shared/vite-shared-packages.ts` resolves
+  those imports as if the plugin's own code made them, so a package the host
+  shares stays the host's copy. Each plugin renders `FLEET_SHARED_CSS` once.
+- `ui/shared/machine-status.ts` reads what Fleet reports of a Machine and its
+  operations: the OS status, an Installation's or a device operation's outcome
+  and steps, the waiting sentence, the power reading and setting, and drives.
+  `ui/shared/time.ts` holds the time rule `When` in `ui/shared/ui` draws.
 - `ui/shared/paging.ts` reads a list page by page for both plugins. It starts
   again when the continue token expires (410), and fails rather than loop or
   return part of a list. `listAllPages` in `src/lib/api.ts` uses it.

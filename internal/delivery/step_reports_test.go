@@ -31,22 +31,22 @@ func TestADroppedStepReportIsCountedOnce(t *testing.T) {
 	// The Device is served by another site, so every report from this one is dropped.
 	c.Sites = &Sites{Devices: map[string]string{"device-a": "other"}, Sites: map[string]Site{"cell": remote}}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	report := custody.SiteActivity{Device: "device-a", Operation: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe-1"}, Fence: 3, Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}
+	report := custody.SiteActivity{Device: "device-a", Operation: ops.OperationReference{Kind: "DeviceWipe", Name: "wipe-1"}, Fence: 3, Step: ops.StepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}
 	remote.reports = []custody.SiteActivity{report}
-	before := testutil.ToFloat64(droppedSteps)
+	before := testutil.ToFloat64(droppedSteps.WithLabelValues("DeviceWipe"))
 	for range 3 {
 		if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := testutil.ToFloat64(droppedSteps) - before; got != 1 {
+	if got := testutil.ToFloat64(droppedSteps.WithLabelValues("DeviceWipe")) - before; got != 1 {
 		t.Fatalf("dropped %v for one report sent three times, want 1", got)
 	}
 	remote.reports[0].Sequence = 2
 	if err := c.collectSteps(ctx, "cell", remote.reports); err != nil {
 		t.Fatal(err)
 	}
-	if got := testutil.ToFloat64(droppedSteps) - before; got != 2 {
+	if got := testutil.ToFloat64(droppedSteps.WithLabelValues("DeviceWipe")) - before; got != 2 {
 		t.Fatalf("dropped %v after a new report, want 2", got)
 	}
 	// A Device the site no longer reports is forgotten.
@@ -71,7 +71,7 @@ func TestAStepReportFromAnotherSiteIsDroppedWhenTheOperationRecordsNoSite(t *tes
 	api := fake.NewClientBuilder().WithScheme(c.Coordinator.Client.Scheme()).WithObjects(state, wipe).WithStatusSubresource(wipe).Build()
 	c.Coordinator.Client = api
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	remote := &reportingSite{reports: []custody.SiteActivity{{Device: "device-a", Operation: active.OperationReference, Fence: active.Fence, Step: ops.WipeStepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}}}
+	remote := &reportingSite{reports: []custody.SiteActivity{{Device: "device-a", Operation: active.OperationReference, Fence: active.Fence, Step: ops.StepErasing, StepStartedAt: at, ReportedAt: at, Series: at, Sequence: 1}}}
 	c.Sites = &Sites{Devices: map[string]string{"device-a": "other"}, Sites: map[string]Site{"cell": remote, "other": remote}}
 	progress := func() *ops.OperationProgress {
 		t.Helper()
@@ -92,7 +92,7 @@ func TestAStepReportFromAnotherSiteIsDroppedWhenTheOperationRecordsNoSite(t *tes
 	if err := c.collectSteps(ctx, "other", remote.reports); err != nil {
 		t.Fatal(err)
 	}
-	if got := progress(); got == nil || got.Step != ops.WipeStepErasing {
+	if got := progress(); got == nil || got.Step != ops.StepErasing {
 		t.Fatalf("progress = %+v, want the report of the Device's site", got)
 	}
 }

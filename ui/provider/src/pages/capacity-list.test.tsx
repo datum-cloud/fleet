@@ -15,7 +15,7 @@ import { SEARCH_DELAY_MS } from '../lib/use-search-draft';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { chooseValue, openSelect, selectOptions } from '../test/field-select';
-import { INSTALL_SETTINGS_WORDS, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
+import { INSTALL_SETTINGS_WORDS, RESERVE_WORDS, SALE_WORDS, SERVER_PAGE } from '../../../shared/wording';
 
 /** The release choice's switch: on takes the server back when the reservation ends. */
 const TAKE_BACK_SWITCH = 'Take the server back when the reservation ends';
@@ -32,6 +32,13 @@ vi.mock('../components/sale-dialog', async () => ({
 vi.mock('../lib/commissioning', async () => ({
   ...(await vi.importActual<typeof import('../lib/commissioning')>('../lib/commissioning')),
   useQualifyDenied: () => undefined,
+}));
+
+// Whether they may change reservations: allowed unless a test says otherwise. The check itself is tested in reserve-permission.test.tsx.
+const reservePermission = vi.hoisted(() => ({ blocked: undefined as string | undefined }));
+vi.mock('../lib/reservation', async () => ({
+  ...(await vi.importActual<typeof import('../lib/reservation')>('../lib/reservation')),
+  useReserveDenied: () => reservePermission.blocked,
 }));
 
 vi.mock('../lib/api', async () => {
@@ -519,6 +526,21 @@ describe('CapacityList', () => {
       expect(entry).toHaveTextContent(SALE_WORDS.denied);
     } finally {
       salePermission.blocked = undefined;
+    }
+  });
+
+  it('lists the reservation actions disabled with the reason when the staff user may not reserve, and leaves the others as they are', async () => {
+    reservePermission.blocked = RESERVE_WORDS.permission.denied;
+    try {
+      mockResult({ data: FIXTURE_CAPACITIES.map(toMachineCapacity) });
+      renderPage();
+      const menu = within(await openMenu('central1-baremetal-03'));
+      const entry = menu.getByRole('menuitem', { name: /^(Reserve|Edit reservation)…/ });
+      expect(entry).toHaveAttribute('aria-disabled', 'true');
+      expect(entry).toHaveTextContent(RESERVE_WORDS.permission.denied);
+      expect(menu.getByRole('menuitem', { name: /^(Put up for sale|Take off sale)…/ })).not.toHaveTextContent(RESERVE_WORDS.permission.denied);
+    } finally {
+      reservePermission.blocked = undefined;
     }
   });
 

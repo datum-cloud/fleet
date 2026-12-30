@@ -107,6 +107,16 @@ func TestCleanHandoffIsProvenByTheNamedWipe(t *testing.T) {
 		{"a succeeded wipe of this Device", func(env *env, device *inventory.Device, target *metal.MachineAllocationSpec) *metal.CleanHandoff {
 			return env.handoffWipe(device, target, "wipe-proven", fence, nil)
 		}, ""},
+		{"a succeeded wipe that says what it did with boot entries", func(env *env, device *inventory.Device, target *metal.MachineAllocationSpec) *metal.CleanHandoff {
+			return env.handoffWipe(device, target, "wipe-boot-entries", fence, func(wipe *ops.DeviceWipe) {
+				var evidence ops.WipeEvidence
+				if err := json.Unmarshal(wipe.Status.Evidence.Raw, &evidence); err != nil {
+					env.t.Fatal(err)
+				}
+				evidence.BootEntries = &ops.BootEntriesEvidence{Outcome: "Incomplete", Left: []ops.BootEntryEvidence{{Number: "0004", Label: "Fleet Talos"}}}
+				wipe.Status.Evidence.Raw = []byte(encode(env.t, evidence))
+			})
+		}, ""},
 		{"an earlier wipe of this Device does not supersede it", func(env *env, device *inventory.Device, target *metal.MachineAllocationSpec) *metal.CleanHandoff {
 			env.handoffWipe(device, target, "wipe-earlier", fence-1, nil)
 			return env.handoffWipe(device, target, "wipe-latest", fence, nil)

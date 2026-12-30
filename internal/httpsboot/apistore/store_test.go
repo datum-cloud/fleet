@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	bootv1 "go.datum.net/fleet/internal/api/boot/v1alpha1"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/httpsboot"
 	"go.datum.net/fleet/internal/httpsboot/storetest"
 )
@@ -64,12 +65,18 @@ type cluster struct {
 
 func startCluster(t *testing.T) *cluster {
 	t.Helper()
+	return startClusterOf(t, filepath.Join(componentRoot, "crd.yaml"))
+}
+
+// startClusterOf is startCluster with the BootWindow CRD in this file.
+func startClusterOf(t *testing.T, crd string) *cluster {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS required")
 	}
 	ctrllog.SetLogger(logr.Discard())
-	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{filepath.Join(componentRoot, "crd.yaml")}, ErrorIfPathMissing: true}}
-	config, err := environment.Start()
+	environment := &envtest.Environment{CRDInstallOptions: envtest.CRDInstallOptions{Paths: []string{crd}, ErrorIfPathMissing: true}}
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,6 +387,8 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a process that does not know the boot entries can close their window", func(t *testing.T) { olderProcessClosesTheWindow(t, c) })
 
 	t.Run("a store that has not loaded its state says so", func(t *testing.T) {
 		store, err := New(c.endpoint, Options{Namespace: c.namespace(t)})
@@ -1142,7 +1151,7 @@ func runInstall(t *testing.T, c *cluster, namespace string, stores []*Store, ser
 	object := c.object(t, namespace, windowKey)
 	status := object.Status
 	if status.Source != serverSource.String() || status.Served != (bootv1.Served{Loader: true, LoaderDigest: "sha256:" + sum(loaderBytes), Script: true, Vmlinuz: true, Initrd: true, Config: true}) || !status.ConfigTaken ||
-		status.Installer == nil || !reflect.DeepEqual(*status.Installer, bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
+		status.Installer == nil || status.Installer.LastStatusAt == nil || !reflect.DeepEqual(bootv1.InstallerStatus{State: status.Installer.State, Code: status.Installer.Code, Bootstrap: status.Installer.Bootstrap, Conflict: status.Installer.Conflict, Wiped: status.Installer.Wiped, Overwritten: status.Installer.Overwritten}, bootv1.InstallerStatus{State: bootv1.InstallerWritten}) || status.ReportPhase != bootv1.ReportPhaseDiskBootObserved ||
 		status.Report == nil || status.Report.RootDiskSerial != request.Config.TargetDisk.Serial || status.Report.From != serverSource.String() ||
 		status.Duplicates != 0 || status.Rejected != 0 || !status.Closed || status.ClosedAt == nil || status.BurnIn != nil || !status.SecretWritten {
 		t.Fatalf("the window after the install: %+v", status)

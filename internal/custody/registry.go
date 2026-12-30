@@ -108,10 +108,27 @@ type Kind struct {
 	// success it cannot prove never counts as one. It needs
 	// EvidenceRequired.
 	ProvesSuccess func(ops.Operation, []byte) error
+	// Outcome names the cause list and disk rules the kind's outcome uses.
+	// A kind with none records no outcome, only its final power reading.
+	Outcome OutcomeFamily
 	// Steps are the progress steps a site may report for a running
-	// operation of this kind. A kind with none takes no progress reports,
-	// and records no Events.
-	Steps []string
+	// operation of this kind, with whether the server reports in each and
+	// the staff sentences each shows. A kind with none takes no progress
+	// reports, keeps no step record and records no Events.
+	Steps []ops.DeclaredStep
+}
+
+// Step is the kind's declaration of a step, if it declares it.
+func (k *Kind) Step(name string) (ops.DeclaredStep, bool) {
+	if k == nil {
+		return ops.DeclaredStep{}, false
+	}
+	for _, step := range k.Steps {
+		if step.Name == name {
+			return step, true
+		}
+	}
+	return ops.DeclaredStep{}, false
 }
 
 // ReasonSource is where a refusal reason is raised.
@@ -367,7 +384,12 @@ func (r *Registry) AddRule(rule Rule) error {
 	return nil
 }
 
-func (r *Registry) Kind(name string) *Kind { return r.kinds[name] }
+func (r *Registry) Kind(name string) *Kind {
+	if r == nil {
+		return nil
+	}
+	return r.kinds[name]
+}
 
 // Reasons returns every reason an operation of the kind may carry: the
 // shared ones and the kind's own.

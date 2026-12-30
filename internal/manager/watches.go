@@ -31,9 +31,15 @@ import (
 // WaitForSync keeps a kind that is not installed from failing the controller
 // when its cache sync times out; reads still wait for their own cache.
 func watchProvider(options SetupOptions, object client.Object) source.TypedSource[ProviderEventRequest] {
-	watch := source.TypedKind(options.ProviderCluster.GetCache(), object, typedProviderEventMap(options.ProviderProject), DependencyPredicate())
+	return watchProviderIn(options, options.ProviderCluster, object)
+}
+
+// watchProviderIn is watchProvider through another identity's cache of the
+// provider project, such as the release controller's.
+func watchProviderIn(options SetupOptions, cluster ctrlcluster.Cluster, object client.Object) source.TypedSource[ProviderEventRequest] {
+	watch := source.TypedKind(cluster.GetCache(), object, typedProviderEventMap(options.ProviderProject), DependencyPredicate())
 	return source.TypedFunc[ProviderEventRequest](func(ctx context.Context, queue workqueue.TypedRateLimitingInterface[ProviderEventRequest]) error {
-		synced := unsynced.begin(ctx, sideProvider, options.ProviderProject.RouteName, object, options.ProviderCluster.GetScheme())
+		synced := unsynced.begin(ctx, sideProvider, options.ProviderProject.RouteName, object, cluster.GetScheme())
 		if err := watch.Start(ctx, queue); err != nil {
 			return err
 		}

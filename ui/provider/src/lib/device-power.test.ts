@@ -47,6 +47,25 @@ describe('fixture custody', () => {
     expect(powerBlock(marked, { custody: fixtureCustody(FIXTURE_NAMES.server) })).toBe('Runs a workload Fleet did not install');
     // a01-02's own discovery reports a serial mismatch, which the coordinator refuses first.
     expect(powerBlock(named('example-srv-a01-02'), { custody: fixtureCustody('example-srv-a01-02') })).toBe('Identity not matched');
-    expect(powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody: fixtureCustody(FIXTURE_NAMES.singleFeedServer) })).toMatch(/^DevicePowerOperation .* is running$/);
+    expect(powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody: fixtureCustody(FIXTURE_NAMES.singleFeedServer) })).toBe('A power operation is running');
+  });
+
+  // The sentence names the operation in staff words, never its kind or the object's name.
+  it.each([
+    ['DeviceInstallation', 'An install is running'],
+    ['DeviceWipe', 'A wipe is running'],
+    ['DeviceDiskWipe', 'A drive wipe is running'],
+    ['DeviceBMCReset', 'A BMC reset is running'],
+    ['DeviceCommissioning', 'Qualification is running'],
+    ['DevicePowerOperation', 'A power operation is running'],
+    ['DeviceManagementSession', 'A BMC session is open'],
+    ['DeviceSomethingNew', 'An operation is running'],
+  ])('says a running %s as "%s"', (kind, sentence) => {
+    const custody = structuredClone(fixtureCustody(FIXTURE_NAMES.singleFeedServer)!);
+    custody.spec.activeOperation = { ...custody.spec.activeOperation!, kind, name: 'node7-op-1' };
+    const block = powerBlock(named(FIXTURE_NAMES.singleFeedServer), { custody });
+    expect(block).toBe(sentence);
+    expect(block).not.toContain(kind);
+    expect(block).not.toContain('node7-op-1');
   });
 });

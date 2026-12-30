@@ -399,6 +399,8 @@ func (k *lasting) Run(ctx context.Context, work *site.Work) (any, error) {
 	}
 }
 
+func (*lasting) ResumeWithin() time.Duration { return time.Minute }
+
 func (k *lasting) Resume(context.Context, *site.Work) (any, error) {
 	return ops.WipeEvidence{}, nil
 }
@@ -450,4 +452,170 @@ func TestAPublishedResultIsNeverRunAgain(t *testing.T) {
 	if kind.runs.Load() != 0 || kind.recovers.Load() != 0 {
 		t.Fatalf("%d runs, %d recoveries", kind.runs.Load(), kind.recovers.Load())
 	}
+}
+
+// overlapping adds a second site process to the cell: its own store and
+// writer, on the same API server.
+func (f *rig) overlapping(kind site.Kind) *SiteReconciler {
+	store := site.NewStore(nil)
+	runner := &site.Runner{Site: cellName, Store: store, Results: site.NewResults(store), Access: f.runner.Access, Kinds: map[string]site.Kind{"DeviceWipe": kind}, Poll: 10 * time.Millisecond}
+	return &SiteReconciler{BootstrapPayloads: true, Client: f.fed.cell, Reader: f.fed.cell, Namespace: namespace, Cell: cellName, Runner: runner,
+		Dispatch: func() bool { return false }, Writer: newWriter(f.t)}
+}
+
+// checking is a kind that calls during from its check, before the run begins.
+type checking struct {
+	recording
+	during func()
+}
+
+func (k *checking) Check(context.Context, *site.Work) *custody.Refusal {
+	if k.during != nil {
+		k.during()
+	}
+	return nil
+}
+
+// answerRefusal makes this process publish a refusal of the assignment, and
+// answers it as the coordinator does.
+func (f *rig) answerRefusal(assignment site.Assignment) {
+	f.t.Helper()
+	f.publishRefusal(assignment)
+	reported, err := f.hub.Results(f.ctx)
+	if err != nil || len(reported) != 1 {
+		f.t.Fatalf("results = %+v, %v", reported, err)
+	}
+	if err := f.hub.Forget(f.ctx, reported[0]); err != nil {
+		f.t.Fatal(err)
+	}
+	f.fed.sync()
+	f.observe()
+	handoff := f.handoff(AssignmentName(assignment))
+	if !answered(handoff) || handoff.Status.Observation.Result != nil {
+		f.t.Fatalf("the handoff is not answered, or still carries the result: %+v", handoff)
+	}
+}
+
+func (f *rig) publishRefusal(assignment site.Assignment) {
+	f.t.Helper()
+	if _, err := f.results.Put(device, custody.SiteResult{Site: cellName, Device: "server-example-001", Operation: assignment.Operation, Fence: assignment.Fence,
+		Phase: ops.PhaseFailed, Reason: custody.ReasonCredentialMissing}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.observe()
+}
+
+// TestNothingBeginsOnAClosedHandoff: a handoff that carries a result, or that
+// the coordinator answered, is closed. No site process begins its assignment,
+// whatever the process read or confirmed before.
+func TestNothingBeginsOnAClosedHandoff(t *testing.T) {
+	start := func(t *testing.T) (*rig, site.Assignment) {
+		f := newFixture(t)
+		assignment := f.wipe(3, "00000000-0000-4000-8000-000000000948")
+		if err := f.hub.Deliver(f.ctx, assignment, nil); err != nil {
+			t.Fatal(err)
+		}
+		f.fed.sync()
+		return f, assignment
+	}
+	read := func() *Began { return nil }
+
+	t.Run("the refusal is answered while the other checks", func(t *testing.T) {
+		f, assignment := start(t)
+		kind := &checking{recording: recording{read: read}}
+		kind.during = func() {
+			f.answerRefusal(assignment)
+		}
+		if err := f.overlapping(kind).work(f.ctx, assignment); !errors.Is(err, ErrResultPublished) || kind.runs.Load() != 0 {
+			t.Fatalf("the other process ran %d times and stopped with %v", kind.runs.Load(), err)
+		}
+	})
+
+	t.Run("the refusal is answered between the other's read and its write", func(t *testing.T) {
+		f, assignment := start(t)
+		kind := &checking{recording: recording{read: read}}
+		other := f.overlapping(kind)
+		var raced atomic.Bool
+		other.Client = interceptor.NewClient(f.fed.cell.(ctrlclient.WithWatch), interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, client ctrlclient.Client, subResource string, object ctrlclient.Object, patch ctrlclient.Patch, options ...ctrlclient.SubResourcePatchOption) error {
+				if raced.CompareAndSwap(false, true) {
+					f.answerRefusal(assignment)
+				}
+				return client.SubResource(subResource).Patch(ctx, object, patch, options...)
+			},
+		})
+		if err := other.work(f.ctx, assignment); !errors.Is(err, ErrResultPublished) || kind.runs.Load() != 0 || !raced.Load() {
+			t.Fatalf("the other process ran %d times and stopped with %v", kind.runs.Load(), err)
+		}
+	})
+
+	t.Run("a process that starts after the answer", func(t *testing.T) {
+		f, assignment := start(t)
+		f.answerRefusal(assignment)
+		kind := &checking{recording: recording{read: read}, during: func() { t.Error("it checked the server") }}
+		other := f.overlapping(kind)
+		if err := other.work(f.ctx, assignment); !errors.Is(err, ErrResultPublished) || kind.runs.Load() != 0 {
+			t.Fatalf("the other process ran %d times and stopped with %v", kind.runs.Load(), err)
+		}
+	})
+
+	t.Run("the handoff was recreated and answered after this process began", func(t *testing.T) {
+		f, assignment := start(t)
+		if err := f.cell.Begin(f.ctx, assignment); err != nil {
+			t.Fatal(err)
+		}
+		handoff := f.handoff(AssignmentName(assignment))
+		if err := f.fed.cell.Delete(f.ctx, handoff); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.hub.Answer(f.ctx, site.Stored{Device: device, Result: custody.SiteResult{Operation: assignment.Operation, Fence: assignment.Fence}}); err != nil {
+			t.Fatal(err)
+		}
+		f.fed.sync()
+		if err := f.cell.Begin(f.ctx, assignment); !errors.Is(err, ErrResultPublished) {
+			t.Fatalf("begin = %v", err)
+		}
+	})
+
+	t.Run("the result is not answered yet", func(t *testing.T) {
+		f, assignment := start(t)
+		kind := &checking{recording: recording{read: read}, during: func() { f.publishRefusal(assignment) }}
+		if err := f.overlapping(kind).work(f.ctx, assignment); !errors.Is(err, ErrResultPublished) || kind.runs.Load() != 0 {
+			t.Fatalf("the other process ran %d times and stopped with %v", kind.runs.Load(), err)
+		}
+	})
+
+	t.Run("the other began first, and nothing begins it again", func(t *testing.T) {
+		f, assignment := start(t)
+		kind := &checking{recording: recording{read: read}}
+		other := f.overlapping(kind)
+		if err := other.work(f.ctx, assignment); err != nil || kind.runs.Load() != 1 {
+			t.Fatalf("the other process ran %d times, %v", kind.runs.Load(), err)
+		}
+		f.answerRefusal(assignment)
+		if f.began(AssignmentName(assignment)) == nil {
+			t.Fatal("the answer took the begun record off the handoff")
+		}
+		for name, process := range map[string]*SiteReconciler{"the process that began it": other, "another process": f.cell} {
+			if err := process.Begin(f.ctx, assignment); !errors.Is(err, ErrResultPublished) {
+				t.Fatalf("%s: begin = %v", name, err)
+			}
+		}
+	})
+
+	t.Run("a handoff that cannot be read begins nothing", func(t *testing.T) {
+		f, assignment := start(t)
+		if err := f.cell.Begin(f.ctx, assignment); err != nil {
+			t.Fatal(err)
+		}
+		unread := errors.New("the API server did not answer")
+		f.cell.Reader = interceptor.NewClient(f.fed.cell.(ctrlclient.WithWatch), interceptor.Funcs{
+			Get: func(context.Context, ctrlclient.WithWatch, ctrlclient.ObjectKey, ctrlclient.Object, ...ctrlclient.GetOption) error {
+				return unread
+			},
+		})
+		if err := f.cell.Begin(f.ctx, assignment); !errors.Is(err, unread) {
+			t.Fatalf("begin = %v", err)
+		}
+	})
 }

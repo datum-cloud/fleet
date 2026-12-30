@@ -1293,15 +1293,48 @@ planned drive is hidden is refused too, because the site erases hidden drives
 only in a wipe that also boots the installer. Disk wipes and installations
 refuse a hidden drive.
 
-The site erases the hidden drives before it opens the boot window, arms the
-firmware or powers the server. It runs the checks in steps 1 and 2 below on
-every hidden drive it has yet to erase before it sends the first erase, so on
-a wipe's first run a drive refused there leaves every drive untouched. It
-checks each drive again just before that drive's own erase. That later check,
-the erase request or its task can still fail after earlier drives were
-erased, and the result then names those drives. The installer, booted
-afterwards, is given only the drives the host addresses. For each drive the
-site:
+The site erases the hidden drives only while the server is held in Fleet's
+installer:
+
+1. The site checks that the BMC runs no task, because the boot powers the
+   server off. A running task fails the wipe before anything is sent.
+2. It boots the server once into the installer, as for any release wipe,
+   whether the server was on or off. The installer is given only the drives
+   the host addresses. It reports ready, writes nothing, and waits for the
+   site's authorization.
+3. The site waits up to 5 minutes for the BMC to list every hidden drive and
+   to run no task. Some BMCs list these drives only once the host's firmware
+   has started the RAID controller, and a BMC may first give no size or no
+   readable answer. A drive that still can't be read then fails the wipe with
+   nothing erased.
+4. It has the BMC erase the hidden drives, one after the other.
+5. It authorizes the installer to erase the other drives.
+
+The installer waits at most 30 minutes for its authorization, so steps 3 and 4
+must end within 25 minutes of its ready report, for all hidden drives together.
+The site sends no erase after that and stops following one that still runs, and
+the wipe fails. The cleaning policy's `timePerTiB` does not extend this time.
+Once the installer is authorized, the site sends no BMC erase, because the
+installer powers the server off when its own drives are erased.
+
+Before the first erase, the site runs the checks in steps 1 and 2 below on
+every hidden drive it has yet to erase, so on a wipe's first run a drive
+refused there leaves every drive untouched. Just before each drive's own erase
+it checks that drive again. It also checks that the server is on, that the
+BMC's `LastResetTime`, where it reports one, has not changed, and that the
+installer still waits in the open window and is not authorized. It checks the
+hold again after the last erase. A later check, the erase request or its task
+can still fail after earlier drives were erased, and the result then names
+those drives.
+
+**Known limit.** These checks do not prove that the installer still runs. The
+boot endpoint records its first ready report and not the repeats, so a server
+that was reset since looks the same there. A changed `LastResetTime` shows the
+reset, but only on a BMC that reports one, and only from the first reading of
+the site process that runs the wipe. A process that takes over has none from
+before.
+
+For each drive the site:
 
 1. Finds the drive by serial in the BMC's storage under its RAID
    controller, and checks its size against the plan.
@@ -1314,7 +1347,7 @@ site:
    the time before it posts `{}` to the drive's `Drive.SecureErase` action,
    then records the task the BMC returns, from the body or the `202`
    answer's `Location`. A `Location` on another host or port names no task.
-4. Waits for the task, for up to 30 minutes. A task under
+4. Waits for the task, until the 25 minutes end. A task under
    `/redfish/v1/TaskService/Tasks/` must reach `Completed` with no
    `Critical` status. Any other path is a task monitor, followed while it
    answers `202`. When it answers `200` or `204`, its task state must read
@@ -1332,19 +1365,35 @@ saw it finish. Custody closes the cleaning gate only with the installer's
 evidence for every visible drive and, for every hidden one, a completed BMC
 task for a drive listed with that drive's planned serial number and size.
 
+A wipe that fails while the BMC may still be erasing a drive closes its window
+and leaves the server on, because a power off could cut the erase off. The
+installer then stops. The result says that the undo sent no power off, and how
+the power read, because the server may be off for another reason.
+An erase counts as running until the BMC shows that it ended, also when its
+request failed, the BMC named no task for it, or the wipe's deadline passed.
+
+**Known limit.** A site process that takes over from one whose record is lost
+knows of a running erase only from the BMC's tasks. On a BMC without a
+Redfish task service it cannot tell, so it may erase the drive again, and it
+powers the server off when the wipe fails. After a failed wipe, the release's
+next automatic wipe can still cut off an erase on a controller that lists no
+tasks, because its boot powers the server off.
+
 A site process that stops and runs the wipe again keeps its record: it
 follows the task it recorded, reads it again if it recorded the task as
 followed but not its outcome, and sends no second erase. A site that
 restarts loses its record:
 
-- **During the BMC erase,** before the window opened, the next process
-  finds no window to resume. The wipe ends unknown and the server is held,
-  after one erase sent per drive at most. Recover it once the BMC shows no
-  running task.
-- **Once the window is open,** the next process resumes the installer. When
-  the installer has finished, the site erases the hidden drives again, since
-  it no longer holds their evidence, unless the BMC runs a task that has not
-  finished, which fails the wipe.
+- **While the installer waits,** the next process no longer holds the evidence
+  of the hidden drives, so it erases them again while the installer holds the
+  server. It first waits up to 5 minutes for a task the earlier process left
+  running. A task that does not end in that time fails the wipe. Recover the
+  server once the BMC shows no running task.
+- **Once the installer is authorized,** whether it still erases or has
+  finished, the next process has the BMC erase nothing. The proof of the
+  hidden drives is lost, so the wipe stops and fails, and its evidence names
+  none of them. A later wipe has to erase every drive again. To avoid this,
+  let such a wipe finish before you restart or update the site.
 
 ### Who can order a disk wipe
 
@@ -1375,9 +1424,40 @@ When the install then fails, the disarm deletes only the entry this install
 created, even when that entry took the number of a deleted one. It does not
 restore the deleted entries.
 
-**Known limit.** A release wipe does not remove the Fleet entry, so after
-one the entry stays first in `BootOrder` and points at an erased disk. The
-next install deletes it.
+### The boot entries a release wipe deletes
+
+Once every drive is erased and checked, a release wipe deletes the boot
+entries that Fleet's installs left. They point at erased disks and would stay
+first in the boot order. It deletes an entry only when its label is exactly
+`Fleet Debian 12` or `Fleet Talos` and it starts from a disk. It clears a
+`BootNext` that names a deleted entry. Every other entry stays: another OS's,
+a network entry, and one whose label only begins like Fleet's. A staff disk wipe
+deletes none, because it leaves the installed disk alone.
+
+The wipe records what it did in `bootEntries` of its `DeviceWipe` evidence:
+
+```yaml
+bootEntries:
+  outcome: Clean
+  deleted:
+  - {number: "0004", label: Fleet Debian 12}
+  bootNext: Cleared
+```
+
+| `outcome` | Meaning |
+| --- | --- |
+| `Clean` | The last read of the firmware found no Fleet entry. Without `deleted`, there was none to delete |
+| `Incomplete` | An entry in `left` could not be deleted, or `bootNext: Left` says that the one-time setting still names a deleted entry. The next install tries again |
+| `Unknown` | The firmware could not be read, did not finish within a minute, or the boot endpoint did not confirm that the wipe still held the server. The installer's console log says which |
+
+None of these fails the wipe: the drives are proven erased either way. A
+missing `bootEntries` means that nothing recorded it, not that no entry is left.
+See [which builds record it](#rolling-onto-the-build-that-deletes-boot-entries-in-a-release-wipe).
+
+If the server loses power after the entries are deleted and before the wipe is
+reported, the wipe fails, as it does for any loss before the report. The next
+wipe then finds no entry and records `Clean` without `deleted`. The entries
+the first one deleted are only in its console log.
 
 ### Which boot entry a disk wipe records
 
@@ -2821,6 +2901,13 @@ erase, when the drive's cleaning plan lists `BlockErase` before `Overwrite`.
   This build gives an allocation that pinned a policy without the rule no way
   to erase its hidden drives.
 
+### Rolling onto the build that erases those drives while the installer waits
+
+Only the site changes. The manager, the boot endpoint, the installer and the
+CRDs need no update for it, and the wipe's evidence has the same form.
+
+Let running release wipes finish before you roll a site, forward or back.
+
 ### Rolling onto the build that checks block erases by Canary samples
 
 This build erases a release wipe's drives at once, and checks a block erase
@@ -2853,6 +2940,24 @@ verification. A rule that names `Full` is erased and read back as before.
 - **Do not roll the manager back while a wipe it admitted is running.** That
   wipe may check a drive by Canary samples, and the earlier manager refuses
   its evidence.
+
+### Rolling onto the build that deletes boot entries in a release wipe
+
+Roll out the `BootWindow` CRD, then the manager, the boot endpoint and the
+sites. In another order a verified wipe still succeeds, and only the record of
+the [deleted boot entries](#the-boot-entries-a-release-wipe-deletes) can be missing:
+
+| Still on an earlier build | What a release wipe does |
+| --- | --- |
+| The `BootWindow` CRD | Deletes the entries. The API server drops the record |
+| The manager | Deletes the entries. The site names them in the operation's message, not in the evidence |
+| One of the endpoint's replicas | Deletes the entries. If that replica takes the installer's last post, it refuses the record, and the installer posts the erase without it. If it answers the site's read of the finished erase, the site gets no record |
+| The site | Boots the installer of its own build, which deletes no entry. The next install does |
+
+**Do not roll the manager back while a wipe it admitted is running.** The
+site records the entries in that wipe's evidence, and an earlier manager refuses
+evidence with a field it does not know. A wipe that already succeeded still
+proves the handoff after a rollback.
 
 ### Rolling onto the build that records a wipe's boot root
 

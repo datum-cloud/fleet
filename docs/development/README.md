@@ -55,12 +55,20 @@ and an allocation's private facts live on its MachineAllocation. The standalone
 smoke and both multi-plane runs verify it. The end-to-end failure scenarios
 (Increment D) are implemented, and both multi-plane runs verify them.
 The [power kind's control plane](device-custody.md#device-power-operations)
-is implemented on the same custody, and nothing creates power operations yet.
+is implemented on the same custody. The allocator creates power operations for
+a Machine's lasting power setting and its restart requests, and BMC discovery
+reads the power of an allocated server every five minutes.
 [Management sessions](device-custody.md#device-management-sessions) are
 implemented on the same custody: the kind, the stop rule for stoppable kinds,
 the site's relay endpoint, the site worker, and progress results that publish
 a session's connection. The Fleet provider for Metal creates them for a
 customer's `MachineManagementSession`.
+[Operation outcomes](device-custody.md#operation-outcomes) are implemented:
+the coordinator records how each install, wipe, disk wipe, burn-in and BMC
+reset ended, and every kind's final power reading, on custody and on the
+operation's status. The Installation maps an install's outcome to its own, and
+the Machine's OS status reads them; see
+[how an Installation ends](#how-an-installation-ends).
 
 The [server status summary](server-status.md) is **implemented and verified
 against envtest**: a read-only `ServerStatus` per physical server, written by
@@ -99,16 +107,18 @@ requests. No run on a physical site has verified one.
 [Erasing drives behind a RAID controller](../operations/https-install.md#drives-behind-a-raid-controller)
 is **implemented and unit tested** against a fake BMC: discovery records a
 drive behind a RAID controller, a cleaning rule for that attachment plans a
-BMC `SecureErase`, the site sends it before the installer and waits for the
-task, and custody proves the drive only from a completed task. It has not
-run on a physical server.
+BMC `SecureErase`, the site sends it while its installer holds the server and
+waits for the task, and custody proves the drive only from a completed task. It
+has not run on a physical server.
 
 [OS images and bootstrap data](machine-images.md) has its image catalog
 **implemented**: a provider-published, digest-pinned `MachineImage` that
 admission resolves through a publication record and checks against the
-server's architecture and firmware mode. The manager can install a customer's
+server's architecture and firmware mode. A new definition must carry an
+[image label](machine-images.md#image-labels), which the Installation keeps
+after the image is gone. The manager can install a customer's
 [SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
-the customer portal does not offer keys yet. The CRD takes them only with
+the cloud portal asks for them when it installs. The CRD takes them only with
 `bootstrapConfigRef.name: ssh-authorized-keys`. The simulator uses the sealed
 bootstrap store. Federation and guest seed delivery are exercised only by
 isolated tests, not enabled in deployments.
@@ -260,6 +270,16 @@ references, with the exact CPU and memory it allocated against. Fleet keeps no d
 path for older record shapes, because the Secret-backed records are deleted. See
 the [MachineProfile notes](../enhancements/machine-lifecycle/README.md#machineprofile).
 
+Its `spec.authority` names the manager that made it: `physical-manager:` on
+physical servers and `synthetic-staging:` on simulated ones, followed by the
+project in `principal` and the Machine's namespace and name in `decision`. It
+does not name the user who created the Machine, because the manager cannot tell
+whether `spec.creator` was verified. The spec is immutable, so an allocation
+made on a physical server before `physical-manager:` existed still says
+`synthetic-staging:`. Nothing decides on the stored value: that allocation binds
+and releases like any other. To tell a physical allocation from a simulated one,
+do not rely on this field alone.
+
 `requestedhardware.Project` is the one projection that writes
 `status.requestedHardware` and `RequestResolved`, and
 `manager.RequestedHardwareProjector` is its only caller. `cmd/fleet-manager`
@@ -283,6 +303,37 @@ validation and CEL pinning with the API server's validators, resolver
 provenance, missing and invalid profiles, post-acceptance profile changes,
 inert-mode wiring, and staging and standalone carry-forward. See
 [requested hardware](../enhancements/machine-lifecycle/README.md#requested-hardware).
+
+The two writers of a bound Machine's status, the synthetic staging handler and
+the standalone runner, write `status.storage` from the allocation's pinned
+drive manifest. No other writer sets it. Each manifest drive is one row, named
+as in the manifest, with its size and a type of `NVMe`, `SSD` or `HDD`. The
+allocation's one install target marks the boot drive only when it is a
+`serial:` target that matches exactly one manifest drive. A plain target name
+agrees with the site's enrolled disk by name only, so it marks none, as the
+design decided. No target, several, or no single match marks none. The boot
+drive is listed first, then the rest in manifest order. An allocation-only
+Machine pins no manifest and gets no `status.storage`.
+`status.allocatedHardware.hardware` no longer carries disks; the allocation
+and MachineCapacity keep theirs. The CRD prunes any field other than `name`,
+`sizeBytes`, `type` and `boot`, so no serial number reaches the Machine, and
+refuses two boot drives. Bays and drive health are not implemented. See
+[drives](../enhancements/machine-lifecycle/README.md#drives).
+
+While a deleted Machine's release runs, the synthetic staging handler also
+writes `status.release.erase.step` and each listed drive's `erase` from the
+allocation's current release wipe, by drive name. It copies the wipe's
+`progress.drives` and maps its step to `Preparing`, `StartingEraser`,
+`Erasing` or `Verifying`, only at the fence custody names. Before a fence's
+first report every planned drive reads `Pending`. Only a succeeded wipe whose
+Cleaning gate custody closed marks every planned drive `Erased`. A failed,
+cancelled or refused wipe removes every drive's `erase`, because no wipe
+result names a failed drive, so `Failed` is never set. A staff recovery's own
+wipes are not shown. The status is written in the same write as the release's
+`Ready` condition, only on a change, and gates nothing. The manager watches
+DeviceWipes through the release controller's cache to wake the consumer's
+Machines. The standalone runner does not write it. See [erase progress during
+release](../enhancements/machine-lifecycle/README.md#erase-progress-during-release).
 
 ## Multi-project discovery
 
@@ -788,7 +839,7 @@ fails for that reason first.
 - One whose `DeviceInstallation` is gone cannot be told apart from one that ran.
   Its message says that no record is left and that the disks may have been changed.
 - An Installation on a Machine that has not had a server yet keeps waiting
-  (`MachineNotBound`).
+  (`Delayed`).
 
 Two Installations created at the same moment can both get a
 `DeviceInstallation`. Each records the last one that had run, and custody,
@@ -800,33 +851,64 @@ it finished may replace it.
 
 The Installation CRD must be updated before the manager: Fleet creates no
 operation until the API stores these fields, and the Installation waits
-(`MachineNotRecorded`).
+(`Delayed`).
 
-When Fleet cannot start an installation yet and tries again, the Installation is
-`Pending` with a reason: `SiteUnavailable`, `AddressUnavailable`, `ServerBusy`,
-or `InstallationDelayed` for anything else. The message never carries the
-underlying error, which can name an internal address; the manager logs it. Once
-the `DeviceInstallation` exists, the Installation reports it and keeps its
-resolved image, even if the Machine is deleted. While the operation waits for
-admission, the Installation says that it waits for the server, or a fixed
-sentence written for the customer; the operation's status says why. A refusal as
-`UnsupportedInstallation` says whether another image would help, or the provider
-must act first, and the manager logs the error.
+While an installation waits, its `Ready` condition takes a reason from the
+[shared waiting set](../enhancements/operation-progress/README.md#waiting-reasons)
+with that reason's fixed sentence. Before the `DeviceInstallation` exists, the
+manager decides it: `PredecessorInstalling` while another Installation of the
+Machine has not ended, `SiteUnavailable`, `AddressUnavailable` or `ServerBusy`
+when it tries again for those, and `Delayed` for anything else, a Machine not
+yet bound included. Once the operation exists, the reason is the custody
+coordinator's `status.waiting`, `ServerBusy` for other work without one, and
+`WaitingForSite` after admission until the site's first step. The message never
+carries the underlying error, which can name an internal address; the manager
+logs it. Once the operation exists, the Installation reports it and keeps its
+resolved image, even if the Machine is deleted.
 
-When an installation fails, the Installation has a fixed sentence for the
-operation's reason, never the operation's own message. It says what happened,
-what is known of the server's disks, and what the customer can do. "Nothing was
-installed" appears only when custody never admitted the operation or withdrew it
-before delivery. `Stale` does not count, because an older site can lack the
-record that it began. An installer code that comes before the first write says
-that this installation did not write the install disk, and a few codes, such as a
-checksum mismatch, have their own sentence. A reason or code that the manager
-does not know gets a general sentence. A test fails when a reason has none.
-`status.disk` says the same of the install disk in one word: `Unchanged`,
-`MayHaveChanged` or `Installed`. See
-[what the Installation reports](machine-images.md#what-the-installation-reports). An
-Installation that failed under an earlier manager keeps its old text. Staff
+#### How an Installation ends
+
+*Implemented and verified against envtest.* An ended Installation has one
+`status.outcome` in customer words, mapped from the install operation's
+[outcome](device-custody.md#operation-outcomes): the result (`Installed`,
+`Failed`, `NotAccepted`, `NotConfirmed`, `Interrupted` or `Cancelled`), the
+customer step it stopped in, the cause with `custody.CustomerWords` and a side
+of `NeedsYou` or `ProviderSide`, the disk effect and proof as the coordinator
+decided them, the retry answer and the next request. A cause the rules mark
+`Safe` reads `Unsafe` with `Reinstall` when the disk may have been written. The
+answer is fixed when the Installation ends. `Accepted` and `Ready` take the
+cause's reason and words, so no operation reason or message reaches the
+customer. A refusal of the manager's own reads `NotAccepted` with
+`NothingSent` and sets `completedAt`; one of an Installation that had an
+operation, which is gone, reads `NotConfirmed` with `MayHaveChanged`. The
+removed `status.disk` and the parsing of the installer's failure message are
+gone. An Installation that ended under an earlier manager gets its outcome once,
+from its operation where it exists, without reading the old disk field. Staff
 [read the full cause on the operation](../operations/https-install.md#from-a-customers-installation-to-its-operation).
+
+From admission, `status.progress` copies the operation's kept steps to five
+customer steps by the
+[one mapping](../enhancements/operation-progress/README.md#what-customers-see),
+with the last report time, `reportExpected` and the deadlines while it runs.
+
+Once a later install succeeds, the Installation it replaced, which custody's
+current install no longer names, moves to the final phase `Replaced` with
+`replacedBy` and `replacedAt`, and loses its login. It is marked on a pass after
+the new one reports `Ready`, never at the start of the new install, and is never
+a valid predecessor.
+
+The Machine's `status.operatingSystem` has one writer, the OS projector in the
+manager. It reads the Machine, its Installations, the allocation and its
+installation operations, and writes the state (`NotInstalled`,
+`ExistingSystem`, `Waiting`, `Installing`, `Reinstalling`, `Installed`,
+`Unknown` or `Erasing`) with `current`, `attempt` and `lastFailure`, each with
+the image's label and build date. Attempts are ordered by custody's fence, and a
+refusal by its `completedAt`. An attempt after the current install that may have
+changed the disk makes the OS `Unknown` until an install succeeds. A deleted
+Machine reads `Erasing` while its allocation holds the server or its
+`status.release.erase` is set. When custody's current install and
+`currentInstallationRef` differ, it writes nothing. A change of an
+Installation's phase, result or resolved image wakes its Machine.
 
 The component identities are separate: the Metal provider creates allocations
 and installations, the release controller creates wipes, and the custody
@@ -1089,6 +1171,10 @@ format with an example.
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
 so each change reads as a sentence with actor and reason. Deployments that
 record only audit metadata get shorter sentences without request details.
+A Machine's install results, replaced installs, proven erase and release end
+are **implemented and tested against an API server** as Events in the
+customer's project, each recorded once; see [result
+entries](activity-policies.md#result-entries).
 
 ## Boot endpoint windows
 
@@ -1212,6 +1298,13 @@ go test -race ./...
 ```
 
 `task test:envtest` runs the same command.
+
+A test starts its API server with `envteststart.Start(environment)`, from
+`internal/envteststart`, in place of `environment.Start()`. When etcd or the
+API server does not become ready, it stops both and tries again with fresh
+ports and directories, up to five times. The error then shows the last lines
+each server wrote. A failure after both were ready, such as a crash or a
+refused CRD, is not tried again.
 
 Without `KUBEBUILDER_ASSETS`, every test that needs an API server skips itself,
 and `go test` still prints `ok` for the package. Add `-v` and look for

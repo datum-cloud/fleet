@@ -1,0 +1,13 @@
+apiVersion: iam.miloapis.com/v1alpha1
+kind: Role
+metadata:
+  name: metal.datumapis.com-capacity-reserver
+  annotations:
+    kubernetes.io/display-name: Fleet Capacity Reserver
+    kubernetes.io/description: Decide which consumer a server is reserved for, in addition to the Fleet Provider role
+spec:
+  launchStage: Alpha
+  # It grants no read or write of its own. Bind it beside the provider role,
+  # which must not include it.
+  includedPermissions:
+    - metal.datumapis.com/machinecapacities.reserve

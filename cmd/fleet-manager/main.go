@@ -220,8 +220,6 @@ func main() {
 			}
 			if allocator != nil {
 				setupOptions.ProviderProject, setupOptions.ProviderCluster, setupOptions.ProviderVerifier = providerProject, providerCluster, verifier
-				setupOptions.PowerExpiry = eventmanager.NewPowerExpiry()
-				loop.Power = setupOptions.PowerExpiry
 				must(staging.SetupReclaim(ctx, mgr.GetLocalManager(), providerCluster, allocator))
 				// The recoverer reads recoveries and wipes as the release
 				// controller, which writes them.
@@ -233,6 +231,8 @@ func main() {
 					options.Cache = eventmanager.ProjectCacheOptions()
 				})
 				must(err)
+				// A release wipe's progress wakes the Machine it erases.
+				setupOptions.ReleaseCluster = releaseCluster
 				must(staging.SetupRecovery(ctx, mgr.GetLocalManager(), providerCluster, releaseCluster, allocator,
 					&staging.Departures{Customers: customers(selection.Discovery), Consumers: miloProjects{reader: rootMiloClient}}))
 				// A free server's wipe request shares the recoverer's cache.

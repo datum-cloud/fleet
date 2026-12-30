@@ -1180,6 +1180,12 @@ func (a *Allocator) Install(ctx context.Context, allocation *fleetv1.MachineAllo
 	if userData != "" {
 		operation.Annotations[ops.AnnotationLoginUser] = image.Definition.LoginUser
 	}
+	if image.Definition.DisplayName != "" {
+		operation.Annotations[ops.AnnotationImageDisplayName] = image.Definition.DisplayName
+	}
+	if image.Definition.BuildDate != "" {
+		operation.Annotations[ops.AnnotationImageBuildDate] = image.Definition.BuildDate
+	}
 	delivery, device, err := a.selectDelivery(ctx, allocation)
 	if err != nil {
 		return nil, err
@@ -1624,4 +1630,21 @@ func (a *Allocator) pinCleaning(ctx context.Context, capacity *fleetv1.MachineCa
 		return ops.PinnedCleaningPolicy{}, err
 	}
 	return ops.PinnedCleaningPolicy{CleaningPolicyReference: ops.CleaningPolicyReference{Name: policy.Name, Generation: policy.Generation, Digest: digest}, Spec: policy.Spec}, nil
+}
+
+// ResolvedImage is the image an Installation reports for its operation: the
+// name and digest the operation installs, and the label and build date
+// recorded on it when it was created. An operation created before Fleet
+// recorded them, or for an image without them, reports neither. A value the
+// Installation's schema would refuse is left out, so it cannot block every
+// later status write.
+func ResolvedImage(operation *ops.DeviceInstallation) *fleetv1.ResolvedImage {
+	resolved := &fleetv1.ResolvedImage{Name: operation.Spec.Image.Name, Digest: operation.Spec.Image.Digest}
+	if name := operation.Annotations[ops.AnnotationImageDisplayName]; catalog.ValidDisplayName(name) {
+		resolved.DisplayName = name
+	}
+	if date := operation.Annotations[ops.AnnotationImageBuildDate]; catalog.ValidBuildDate(date) {
+		resolved.BuildDate = date
+	}
+	return resolved
 }

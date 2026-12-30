@@ -10,6 +10,7 @@ import (
 	crdvalidation "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/pruning"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
@@ -230,7 +231,7 @@ func TestMachineImageDefinitionAndSourceNeverChange(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("ab", 32)
 	definition := func(version, availability string) map[string]any {
 		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineImage", "metadata": map[string]any{"name": "example-linux", "namespace": "default"}, "spec": map[string]any{
-			"definition":   map[string]any{"family": "example-linux", "version": version, "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "bootstrapFormats": []any{"NoCloud"}, "digest": digest},
+			"definition":   map[string]any{"displayName": "Example Linux " + version, "buildDate": "2026-12-15", "family": "example-linux", "version": version, "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "bootstrapFormats": []any{"NoCloud"}, "digest": digest},
 			"availability": availability,
 		}}
 	}
@@ -793,11 +794,62 @@ func TestAnAdoptedAllocationPinsAnInstallTargetOnlyWhenStaffDeclaredOne(t *testi
 	}
 }
 
+// TestANewImageDefinitionCarriesItsLabel proves that a new definition needs a
+// display name and a build date, and that a definition published before them
+// can still be withdrawn and restored.
+func TestANewImageDefinitionCarriesItsLabel(t *testing.T) {
+	crd := loadCRDs(t)["machineimages.metal.datumapis.com"]
+	image := func(availability string, fields map[string]any) map[string]any {
+		definition := map[string]any{"family": "example-linux", "version": "1.2", "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "digest": "sha256:" + strings.Repeat("ab", 32)}
+		for key, value := range fields {
+			definition[key] = value
+		}
+		return map[string]any{"apiVersion": "metal.datumapis.com/v1alpha1", "kind": "MachineImage", "metadata": map[string]any{"name": "example-linux", "namespace": "default"},
+			"spec": map[string]any{"definition": definition, "availability": availability}}
+	}
+	labelled := func(name, date string) map[string]any { return map[string]any{"displayName": name, "buildDate": date} }
+	for _, test := range []struct {
+		name        string
+		object, old map[string]any
+		allowed     bool
+	}{
+		{"a new definition with both", image("Available", labelled("Example Linux 1.2", "2026-12-15")), nil, true},
+		{"a new definition without either", image("Available", nil), nil, false},
+		{"a new definition without a build date", image("Available", map[string]any{"displayName": "Example Linux 1.2"}), nil, false},
+		{"a new definition without a display name", image("Available", map[string]any{"buildDate": "2026-12-15"}), nil, false},
+		{"withdrawing an older definition without them", image("Withdrawn", nil), image("Available", nil), true},
+		{"restoring an older definition without them", image("Available", nil), image("Withdrawn", nil), true},
+		{"adding a label to an older definition", image("Available", labelled("Example Linux 1.2", "2026-12-15")), image("Available", nil), false},
+		{"changing a label", image("Available", labelled("Example Linux 1.3", "2026-12-15")), image("Available", labelled("Example Linux 1.2", "2026-12-15")), false},
+		{"a 63-character display name", image("Available", labelled(strings.Repeat("a", 63), "2026-12-15")), nil, true},
+		{"a 64-character display name", image("Available", labelled(strings.Repeat("a", 64), "2026-12-15")), nil, false},
+		{"an empty display name", image("Available", labelled("", "2026-12-15")), nil, false},
+		{"a display name with a leading space", image("Available", labelled(" Example", "2026-12-15")), nil, false},
+		{"a display name with a trailing space", image("Available", labelled("Example ", "2026-12-15")), nil, false},
+		{"a display name with a newline", image("Available", labelled("Example\nLinux", "2026-12-15")), nil, false},
+		{"a display name with a tab", image("Available", labelled("Example\tLinux", "2026-12-15")), nil, false},
+		{"a display name with a space and a non-ASCII letter inside", image("Available", labelled("Exämple Linux 1.2", "2026-12-15")), nil, true},
+		{"a display name ending in a no-break space", image("Available", labelled("Example\u00a0", "2026-12-15")), nil, false},
+		{"a display name with a bidi override", image("Available", labelled("Example\u202eLinux", "2026-12-15")), nil, false},
+		{"a display name with a zero-width space", image("Available", labelled("Example\u200bLinux", "2026-12-15")), nil, false},
+		{"a display name with a line separator", image("Available", labelled("Example\u2028Linux", "2026-12-15")), nil, false},
+		{"a build date with a time", image("Available", labelled("Example Linux 1.2", "2026-12-15T00:00:00Z")), nil, false},
+		{"a build date that is no day", image("Available", labelled("Example Linux 1.2", "2026-13-40")), nil, false},
+		{"a build date in another form", image("Available", labelled("Example Linux 1.2", "15 Dec 2026")), nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if errs := validateObject(t, crd, test.object, test.old); (len(errs) == 0) != test.allowed {
+				t.Fatalf("allowed = %v, errors: %v", len(errs) == 0, errs)
+			}
+		})
+	}
+}
+
 // An image's login user is optional, and a valid Linux user name.
 func TestAnImageLoginUserIsALinuxUserName(t *testing.T) {
 	crd := loadCRDs(t)["machineimages.metal.datumapis.com"]
 	image := func(user any) map[string]any {
-		definition := map[string]any{"family": "example-linux", "version": "1.2", "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "digest": "sha256:" + strings.Repeat("ab", 32)}
+		definition := map[string]any{"displayName": "Example Linux 1.2", "buildDate": "2026-12-15", "family": "example-linux", "version": "1.2", "architecture": "amd64", "firmwareModes": []any{"UEFI"}, "digest": "sha256:" + strings.Repeat("ab", 32)}
 		if user != nil {
 			definition["loginUser"] = user
 		}
@@ -813,5 +865,99 @@ func TestAnImageLoginUserIsALinuxUserName(t *testing.T) {
 		if errs := validateObject(t, crd, image(user), nil); len(errs) == 0 {
 			t.Errorf("%q was accepted", user)
 		}
+	}
+}
+
+func storageDrive(name string, boot bool) map[string]any {
+	drive := map[string]any{"name": name, "sizeBytes": int64(960197124096), "type": "NVMe"}
+	if boot {
+		drive["boot"] = true
+	}
+	return drive
+}
+
+// A drive's erase and the release's erase step take only their closed sets,
+// and an erase keeps no field that names the physical drive.
+func TestMachineEraseSchema(t *testing.T) {
+	crd := loadCRDs(t)["machines.metal.datumapis.com"]
+	erasing := func(erase map[string]any) map[string]any {
+		drive := storageDrive("disk-0", true)
+		drive["erase"] = erase
+		return drive
+	}
+	status := func(step string, drives ...any) map[string]any {
+		status := map[string]any{"storage": map[string]any{"drives": drives}}
+		if step != "" {
+			status["release"] = map[string]any{"erase": map[string]any{"step": step}}
+		}
+		return status
+	}
+	valid := status("Erasing",
+		erasing(map[string]any{"state": "Erasing", "percent": int64(42), "startedAt": "2026-12-28T15:02:11Z"}),
+		storageDrive("disk-1", false))
+	if errs := validateObject(t, crd, machineWithStatus(valid), nil); len(errs) > 0 {
+		t.Fatalf("valid erase rejected: %v", errs.ToAggregate())
+	}
+	for _, state := range []string{"Pending", "Erased", "Failed"} {
+		if errs := validateObject(t, crd, machineWithStatus(status("Verifying", erasing(map[string]any{"state": state}))), nil); len(errs) > 0 {
+			t.Errorf("%s rejected: %v", state, errs.ToAggregate())
+		}
+	}
+	for name, object := range map[string]map[string]any{
+		"an unknown state":      status("", erasing(map[string]any{"state": "Complete"})),
+		"no state":              status("", erasing(map[string]any{"percent": int64(5)})),
+		"over 100 percent":      status("", erasing(map[string]any{"state": "Erasing", "percent": int64(101)})),
+		"a negative percent":    status("", erasing(map[string]any{"state": "Erasing", "percent": int64(-1)})),
+		"a wipe step":           status("BMCErasing", storageDrive("disk-0", false)),
+		"an erase with no step": {"release": map[string]any{"erase": map[string]any{}}},
+	} {
+		if errs := validateObject(t, crd, machineWithStatus(object), nil); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+
+	leaky := machineWithStatus(status("", erasing(map[string]any{"state": "Erasing", "serialNumber": "SYNTH0000000001", "method": "Overwrite", "verifiedPercent": int64(3)})))
+	structural, err := structuralschema.NewStructural(internalSchema(t, crd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruning.Prune(leaky, structural, true)
+	kept := leaky["status"].(map[string]any)["storage"].(map[string]any)["drives"].([]any)[0].(map[string]any)["erase"].(map[string]any)
+	if len(kept) != 1 || kept["state"] != "Erasing" {
+		t.Fatalf("pruned erase = %v", kept)
+	}
+}
+
+// The drive summary holds at most one boot drive, and keeps no field that
+// names the physical drive.
+func TestMachineStorageSchema(t *testing.T) {
+	crd := loadCRDs(t)["machines.metal.datumapis.com"]
+	valid := machineWithStatus(map[string]any{"storage": map[string]any{"drives": []any{storageDrive("disk-0", true), storageDrive("disk-1", false)}}})
+	if errs := validateObject(t, crd, valid, nil); len(errs) > 0 {
+		t.Fatalf("valid storage rejected: %v", errs.ToAggregate())
+	}
+	badType := storageDrive("disk-1", false)
+	badType["type"] = "Tape"
+	for name, drives := range map[string][]any{
+		"two boot drives": {storageDrive("disk-0", true), storageDrive("disk-1", true)},
+		"physical name":   {storageDrive("nvme0n1", false)},
+		"unknown type":    {badType},
+	} {
+		if errs := validateObject(t, crd, machineWithStatus(map[string]any{"storage": map[string]any{"drives": drives}}), nil); len(errs) == 0 {
+			t.Errorf("%s accepted", name)
+		}
+	}
+
+	leaky := storageDrive("disk-0", true)
+	leaky["serialNumber"], leaky["model"], leaky["bayLabel"] = "SYNTH0000000001", "EXAMPLE-MODEL", "Front 0"
+	object := machineWithStatus(map[string]any{"storage": map[string]any{"drives": []any{leaky}}})
+	structural, err := structuralschema.NewStructural(internalSchema(t, crd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruning.Prune(object, structural, true)
+	kept := object["status"].(map[string]any)["storage"].(map[string]any)["drives"].([]any)[0].(map[string]any)
+	if len(kept) != 4 || kept["serialNumber"] != nil || kept["model"] != nil || kept["bayLabel"] != nil {
+		t.Fatalf("pruned drive = %v", kept)
 	}
 }

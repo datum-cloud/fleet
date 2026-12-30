@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
@@ -58,15 +59,15 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 		name, reason string
 		fail         func()
 	}{
-		{"the Machine cannot be read", "InstallationDelayed", func() { i.handler.Public = failingPublic{i.public, machine.Name} }},
-		{"the Machine cannot be read live", "InstallationDelayed", func() { i.handler.Live = failingPublic{i.public, machine.Name} }},
-		{"its predecessor cannot be read", "InstallationDelayed", func() { predecessor, i.handler.Live = "unread", failingPublic{i.public, "unread"} }},
+		{"the Machine cannot be read", "Delayed", func() { i.handler.Public = failingPublic{i.public, machine.Name} }},
+		{"the Machine cannot be read live", "Delayed", func() { i.handler.Live = failingPublic{i.public, machine.Name} }},
+		{"its predecessor cannot be read", "Delayed", func() { predecessor, i.handler.Live = "unread", failingPublic{i.public, "unread"} }},
 		{"the site cannot be reached", "SiteUnavailable", func() { i.allocator.Sites = unreachableSites{sites} }},
 		{"the site reports no methods", "SiteUnavailable", failing(allocation.ErrDeliveryUnknown)},
 		{"no source for the report address", "AddressUnavailable", failing(allocation.ErrNoReportAddress)},
 		{"the address is not bound yet", "AddressUnavailable", failing(bootaddress.ErrPending)},
 		{"the boot NIC is in use", "ServerBusy", failing(allocation.ErrBootNICBusy)},
-		{"anything else", "InstallationDelayed", failing(errInternal)},
+		{"anything else", "Delayed", failing(errInternal)},
 	} {
 		tt.fail()
 		installation = i.ask(machine, imageName, predecessor)
@@ -96,7 +97,7 @@ func (i *installations) saysWhyFleetTriesAgain(t *testing.T, machine *fleetv1.Ma
 	if out := i.handler.ReconcileEvent(i.ctx, i.request(follower)); !errors.Is(out.RetryError, errInternal) {
 		t.Fatalf("retry = %v", out.RetryError)
 	}
-	assertInstallation(t, i.current(follower), InstallationPending, "InstallationDelayed", "InstallationDelayed", metav1.ConditionUnknown)
+	assertInstallation(t, i.current(follower), InstallationPending, "Delayed", "Delayed", metav1.ConditionUnknown)
 	i.handler.Public = i.public
 	if created := i.operationsFor(machine); len(created) != 0 {
 		t.Fatalf("created %d operations", len(created))
@@ -127,7 +128,7 @@ func (i *installations) keepsItsStatus(t *testing.T, machine *fleetv1.Machine, e
 		}
 	}
 	before := i.current(installation)
-	assertInstallation(t, before, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+	assertInstallation(t, before, InstallationInstalling, "Delayed", "Delayed", metav1.ConditionUnknown)
 	unchanged := func(when string) {
 		t.Helper()
 		if after := i.current(installation); after.ResourceVersion != before.ResourceVersion || after.Status.ResolvedImage == nil {
@@ -210,9 +211,6 @@ func (i *installations) refusesFirstBootDataByName(t *testing.T, bound *fleetv1.
 		i.reconcile(installation)
 		refused := i.current(installation)
 		assertInstallation(t, refused, InstallationFailed, "BootstrapUnsupported", "BootstrapUnsupported", metav1.ConditionFalse)
-		if message := apiMeta.FindStatusCondition(refused.Status.Conditions, "Ready").Message; !strings.Contains(message, "first-boot data") || !strings.Contains(message, "spec.bootstrapConfigRef") {
-			t.Fatalf("message = %q", message)
-		}
 		if created := i.operationsFor(bound); len(created) != 0 {
 			t.Fatalf("created %d operations", len(created))
 		}
@@ -244,7 +242,6 @@ func (noMethods) DeliveryMethods(context.Context, string, *inventory.Device) ([]
 // perform. The customer reads what to do, and the log names the rest.
 func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleetv1.Machine) {
 	const capacity = "capacity-of-another-customer"
-	const image, server = "Create a new Installation with another image.", "Ask the provider to check the server, then create a new Installation."
 	ctx, sites := i.ctx, i.allocator.Sites
 	t.Cleanup(func() { i.ctx, i.allocator.Sites = ctx, sites })
 	i.publishHTTPSImage("example-https-image")
@@ -254,24 +251,21 @@ func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleet
 		}
 	}
 	for _, tt := range []struct {
-		name, image, want, logged string
-		fail                      func()
+		name, image, reason, logged string
+		fail                        func()
 	}{
-		{"the server has no HTTPS target", "example-https-image", server, "pins no HTTPS install target", func() {}},
-		{"the site offers no method", imageName, server, "no delivery method", func() { i.allocator.Sites = noMethods{sites} }},
-		{"the server's inputs are not proven", imageName, server, capacity, named(allocation.ErrPhysicalInputs)},
-		{"the request is unsupported", imageName, server, capacity, named(allocation.ErrUnsupported)},
-		{"the image is unusable", imageName, image, capacity, named(fmt.Errorf("%w: %w", allocation.ErrPhysicalInputs, allocation.ErrImageUnusable))},
+		{"the server has no HTTPS target", "example-https-image", "UnsupportedInstallation", "pins no HTTPS install target", func() {}},
+		{"the site offers no method", imageName, "UnsupportedInstallation", "no delivery method", func() { i.allocator.Sites = noMethods{sites} }},
+		{"the server's inputs are not proven", imageName, "UnsupportedInstallation", capacity, named(allocation.ErrPhysicalInputs)},
+		{"the request is unsupported", imageName, "UnsupportedInstallation", capacity, named(allocation.ErrUnsupported)},
+		{"the image is unusable", imageName, "ImageIncompatible", capacity, named(fmt.Errorf("%w: %w", allocation.ErrPhysicalInputs, allocation.ErrImageUnusable))},
 	} {
 		logged := i.logs()
 		tt.fail()
 		installation := i.ask(machine, tt.image, "")
-		i.refusedFor(installation, "UnsupportedInstallation")
+		i.refusedFor(installation, tt.reason)
 		i.allocator.Provider, i.allocator.Sites = i.admin, sites
 		for _, condition := range i.current(installation).Status.Conditions {
-			if !strings.HasSuffix(condition.Message, tt.want) {
-				t.Errorf("%s: message = %q, want it to end %q", tt.name, condition.Message, tt.want)
-			}
 			for _, internal := range []string{capacity, "192.0.2", "allocation:", "unsupported request", "not proven"} {
 				if strings.Contains(condition.Message, internal) {
 					t.Errorf("%s: the customer reads %q in %q", tt.name, internal, condition.Message)
@@ -292,29 +286,37 @@ func (i *installations) refusesWithoutInternalNames(t *testing.T, machine *fleet
 func (i *installations) waitsWithoutInternalNames(t *testing.T, machine *fleetv1.Machine) {
 	installation := i.ask(machine, imageName, "")
 	i.reconcile(installation)
-	const general = "The installation is waiting for the server."
 	const unclean = "waiting: whether this server is clean of earlier data could not be checked"
-	const others = "waiting: the Machine's other installations could not be read"
 	raw := "waiting: claim-of-another-customer could not be read: " + errInternal.Error()
-	for _, tt := range []struct{ reason, message, want string }{
-		{custody.ReasonBootAddress, raw, general},
-		{custody.ReasonDiscoveryNotCurrent, raw, general},
-		{custody.ReasonOperationInProgress, raw, "The installation is waiting for other work on the server to finish."},
-		{custody.ReasonTargetDisks, unclean, unclean},
-		{custody.ReasonTargetDisks, unclean + ": " + raw, general},
-		{custody.ReasonTargetDisks, raw, general},
-		{custody.ReasonPredecessorMismatch, others, others},
+	since := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	for _, tt := range []struct {
+		reason, message string
+		waiting         ops.WaitingReason
+		want            ops.WaitingReason
+	}{
+		{custody.ReasonBootAddress, raw, "", ops.WaitingDelayed},
+		{custody.ReasonBootAddress, raw, ops.WaitingAddressUnavailable, ops.WaitingAddressUnavailable},
+		{custody.ReasonDiscoveryNotCurrent, raw, ops.WaitingServerCheck, ops.WaitingServerCheck},
+		{custody.ReasonOperationInProgress, raw, "", ops.WaitingServerBusy},
+		{custody.ReasonTargetDisks, unclean, ops.WaitingServerCheck, ops.WaitingServerCheck},
+		{custody.ReasonDeviceUnplaced, raw, ops.WaitingSiteUnavailable, ops.WaitingSiteUnavailable},
 	} {
 		operation := i.operationFor(machine, installation)
 		operation.Status = ops.OperationStatus{Phase: ops.PhasePending, Reason: tt.reason, Message: tt.message}
+		if tt.waiting != "" {
+			operation.Status.Waiting = &ops.OperationWaiting{Reason: tt.waiting, Since: since}
+		}
 		if err := i.admin.Status().Update(i.ctx, operation); err != nil {
 			t.Fatal(err)
 		}
 		i.reconcile(installation)
 		pending := i.current(installation)
-		assertInstallation(t, pending, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
-		if message := apiMeta.FindStatusCondition(pending.Status.Conditions, "Ready").Message; message != tt.want {
-			t.Errorf("%s: message = %q, want %q", tt.reason, message, tt.want)
+		assertInstallation(t, pending, InstallationInstalling, string(tt.want), string(tt.want), metav1.ConditionUnknown)
+		if message := apiMeta.FindStatusCondition(pending.Status.Conditions, "Ready").Message; message != ops.WaitingMessages[tt.want] {
+			t.Errorf("%s: message = %q, want %q", tt.reason, message, ops.WaitingMessages[tt.want])
+		}
+		if pending.Status.Progress != nil {
+			t.Errorf("%s: a waiting install shows steps: %+v", tt.reason, pending.Status.Progress)
 		}
 	}
 
@@ -325,7 +327,7 @@ func (i *installations) waitsWithoutInternalNames(t *testing.T, machine *fleetv1
 		t.Fatalf("retry = %v, want an error that names the operation", out.RetryError)
 	}
 	after := i.current(installation)
-	assertInstallation(t, after, InstallationInstalling, "InstallationAdmitted", "AwaitingAdmission", metav1.ConditionTrue)
+	assertInstallation(t, after, InstallationInstalling, string(ops.WaitingSiteUnavailable), string(ops.WaitingSiteUnavailable), metav1.ConditionUnknown)
 	if after.ResourceVersion != before.ResourceVersion {
 		t.Fatalf("the Installation was written: %+v", after.Status)
 	}
@@ -346,7 +348,7 @@ func (i *installations) installsOnlyFromTheFirstStep(t *testing.T, machine *flee
 			progress        *ops.OperationProgress
 			reason, message string
 		}{
-			{nil, "InstallationAdmitted", acceptedMessage},
+			{nil, string(ops.WaitingForSite), ops.WaitingMessages[ops.WaitingForSite]},
 			{&ops.OperationProgress{Step: "AnyStep"}, "Installing", "The server is installing the image."},
 		} {
 			operation.Status = ops.OperationStatus{Phase: phase, Progress: tt.progress}
@@ -354,7 +356,7 @@ func (i *installations) installsOnlyFromTheFirstStep(t *testing.T, machine *flee
 				t.Fatal(out.RetryError)
 			}
 			got := i.current(installation)
-			assertInstallation(t, got, InstallationInstalling, "InstallationAdmitted", tt.reason, metav1.ConditionTrue)
+			assertInstallation(t, got, InstallationInstalling, reasonAdmitted, tt.reason, metav1.ConditionTrue)
 			if message := apiMeta.FindStatusCondition(got.Status.Conditions, "Ready").Message; message != tt.message {
 				t.Errorf("%s: message = %q, want %q", phase, message, tt.message)
 			}

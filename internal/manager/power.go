@@ -21,47 +21,40 @@ import (
 )
 
 // PowerProjector is the only writer of Machine status.power and of the
-// PowerRequestFulfilled condition. It reads the custody of the Machine's allocation in the provider project. Power is the
-// newer of the power state the Device's last discovery observed and the
-// state custody's last succeeded power operation proved. When an operation
-// finished after discovery's read and proved no power state, as a failed
-// one does, power is Unknown until discovery reads it again. A reading older
-// than MaxAge is not reported either: power is then Unknown. A Machine
-// without an active allocation reports no power.
+// PowerRequestFulfilled condition. It reads the custody of the Machine's
+// allocation in the provider project. Power is the newest reading that
+// counts, whatever its age, with the time it was taken: the final reading of
+// custody's last operation, discovery's power-only read or its full read.
+// When an operation that may change power finished after the newest reading
+// with no final reading of its own, power is Unknown until it is read again.
+// A Machine without an active allocation reports no power.
+//
+// A reading older than fleetv1.PowerReadingStaleAfter is stale. It keeps
+// its value, and nothing is decided on it: the projector wakes the Machine
+// when its reading turns stale, so the condition says so then.
 type PowerProjector struct {
-	Client  client.Client
+	Client client.Client
+	// Live reads the consumer project past any cache. The projector reads
+	// each power Event by name through it before it creates the Event. Nil
+	// skips the read.
+	Live    client.Reader
 	Project controller.ProjectIdentity
 	// Provider reads the provider project. It must read through.
 	Provider client.Reader
 	// Namespace is the Devices' namespace in the provider project.
 	Namespace string
-	// Requests, when set, asks for the power the Machine's spec.powerState
-	// states, after each projection and against the power just projected.
-	// Nil serves no power request.
+	// Requests, when set, applies the Machine's spec.powerState and its
+	// restart request after each projection, against the power just
+	// projected. Nil serves no power request.
 	Requests *allocation.Allocator
-	// MaxAge is how old a power reading may be. It defaults to the age
-	// custody accepts before it admits a power operation.
-	MaxAge time.Duration
-	Now    func() time.Time
+	Now      func() time.Time
 }
 
-func (p PowerProjector) clock() powerClock { return powerClock{now: p.Now, maxAge: p.MaxAge} }
-
-// powerClock decides whether a power reading is current.
-type powerClock struct {
-	now    func() time.Time
-	maxAge time.Duration
-}
-
-func (c powerClock) current(at time.Time) bool {
-	now, maxAge := c.now, c.maxAge
-	if now == nil {
-		now = time.Now
+func (p PowerProjector) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
 	}
-	if maxAge <= 0 {
-		maxAge = custody.DefaultDiscoveryMaxAge
-	}
-	return now().Sub(at) <= maxAge
+	return time.Now()
 }
 
 func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectRequest) Outcome {
@@ -70,44 +63,65 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 	}
 	consumer := ProjectConsumer(p.Project, p.Client)
 	machine := allocation.Machine{Consumer: consumer.Ref, ConsumerUID: consumer.UID, Namespace: request.Namespace, Name: request.Name, UID: request.UID}
-	current, device, err := projectPower(ctx, p.Client, p.Provider, p.Namespace, machine, p.clock())
+	now := p.now()
+	current, read, err := readMachinePower(ctx, p.Client, p.Provider, p.Namespace, machine)
 	if err != nil || current == nil {
 		return Outcome{RetryError: err}
 	}
+	updated := current.DeepCopyObject().(*fleetv1.Machine)
+	updated.Status.Power = read.status(current.Status.Power)
+	fresh := read.current(now)
 	var want *metav1.Condition
-	if p.Requests != nil {
-		if want, err = requestPower(ctx, p.Requests, machine, current, device); err != nil {
+	var served *servedPower
+	if p.Requests != nil && updated.Status.Power != nil {
+		if served, want, err = requestPower(ctx, p.Requests, machine, updated, read.device); err != nil {
+			return Outcome{RetryError: err}
+		}
+		if served != nil {
+			want = powerCondition(updated, served.held, served.PowerRequest, read.device, fresh)
+		}
+		updated.Status.Power.PendingSince = pendingSince(current, updated, served, fresh, read)
+	} else if updated.Status.Power != nil && current.Status.Power != nil {
+		updated.Status.Power.PendingSince = nil
+	}
+	if want == nil {
+		apimeta.RemoveStatusCondition(&updated.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
+	} else {
+		want.ObservedGeneration, want.LastTransitionTime = current.Generation, metav1.NewTime(now.UTC().Truncate(time.Second))
+		apimeta.SetStatusCondition(&updated.Status.Conditions, *want)
+	}
+	if !samePower(current.Status.Power, updated.Status.Power) || !sameCondition(apimeta.FindStatusCondition(current.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled), want) {
+		if err := p.Client.Status().Update(ctx, updated); err != nil {
 			return Outcome{RetryError: err}
 		}
 	}
-	return Outcome{RetryError: writePowerCondition(ctx, p.Client, current, want)}
+	powerEvents(ctx, p.Live, p.Client, current, updated, served, read, now)
+	return Outcome{WakeAfter: powerWake(updated, read, now)}
 }
 
-// writePowerCondition records where the Machine's power request stands, or
-// removes the condition when it asks for nothing. It writes only a change.
-func writePowerCondition(ctx context.Context, consumer client.Client, current *fleetv1.Machine, want *metav1.Condition) error {
-	updated := current.DeepCopyObject().(*fleetv1.Machine)
-	changed := false
-	if want == nil {
-		changed = apimeta.RemoveStatusCondition(&updated.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
-	} else {
-		want.ObservedGeneration = current.Generation
-		changed = apimeta.SetStatusCondition(&updated.Status.Conditions, *want)
+// sameCondition reports whether the stored condition already says what want
+// says. A nil want matches only no condition.
+func sameCondition(stored, want *metav1.Condition) bool {
+	if stored == nil || want == nil {
+		return stored == nil && want == nil
 	}
-	if !changed {
-		return nil
-	}
-	return consumer.Status().Update(ctx, updated)
+	return stored.Status == want.Status && stored.Reason == want.Reason && stored.Message == want.Message && stored.ObservedGeneration == want.ObservedGeneration
 }
 
-// requestPower asks the allocator for the Machine's power intent and its
-// restart request, and returns the condition that says where they stand. The
-// allocator decides whether an operation is due. A Machine that is being
-// deleted, asks for neither, holds no active allocation, or holds a server
-// Fleet does no work on asks for nothing.
-func requestPower(ctx context.Context, allocator *allocation.Allocator, machine allocation.Machine, current *fleetv1.Machine, device *inventory.Device) (*metav1.Condition, error) {
+// servedPower is a power request with the allocation it was read from.
+type servedPower struct {
+	*allocation.PowerRequest
+	held *fleetv1.MachineAllocation
+}
+
+// requestPower asks the allocator for the Machine's power setting and its
+// restart request. It returns the request, or the condition alone when the
+// request was refused. A Machine that is being deleted, asks for neither,
+// holds no active allocation, or holds a server Fleet does no work on asks
+// for nothing.
+func requestPower(ctx context.Context, allocator *allocation.Allocator, machine allocation.Machine, current *fleetv1.Machine, device *inventory.Device) (*servedPower, *metav1.Condition, error) {
 	if current.DeletionTimestamp != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	// A Machine that states nothing asks for nothing, except that an adopted
 	// allocation of an earlier build records the powerState its Machine first
@@ -118,16 +132,16 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 	idle := current.Spec.PowerState == "" && current.Spec.RestartRequest == ""
 	withdrawn := idle && apimeta.FindStatusCondition(current.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled) != nil
 	if idle && !withdrawn && !reportedAdopted(current) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	held, err := allocator.Get(ctx, machine)
 	if errors.Is(err, allocation.ErrConflict) || (err == nil && held == nil) {
-		return nil, nil
+		return nil, nil, nil
 	} else if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if idle && !withdrawn && !allocation.AwaitsFirstPowerRead(held) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	request := &allocation.PowerRequest{}
 	if !idle || allocation.AwaitsFirstPowerRead(held) {
@@ -135,28 +149,72 @@ func requestPower(ctx context.Context, allocator *allocation.Allocator, machine 
 	}
 	if err == nil && withdrawn {
 		if request.Operations, err = allocator.PowerOperations(ctx, held); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	switch {
 	case err == nil:
-		return powerCondition(current, held, request, device), nil
+		return &servedPower{PowerRequest: request, held: held}, nil, nil
 	case errors.Is(err, allocation.ErrReleased):
-		return nil, nil
+		return nil, nil, nil
 	case errors.Is(err, allocation.ErrUnsupported), errors.Is(err, allocation.ErrConflict), apierrors.IsForbidden(err), apierrors.IsInvalid(err):
 		// ErrUnsupported covers an allocation-only server, and a conflict is
 		// a request this generation already made with other inputs. A denied
-		// or invalid create is the provider's configuration. A retry changes
-		// none of them, and a retry error would repeat the whole project's
-		// provider replay, so the refusal is logged and shown on the Machine,
-		// and the next event for the Machine asks again.
+		// or invalid create is the provider's configuration. A retry error
+		// would repeat the whole project's provider replay, so the refusal
+		// is logged and shown on the Machine, and the next event for the
+		// Machine, such as the next reading, asks again.
 		log.FromContext(ctx).Error(err, "power request refused", "namespace", current.Namespace, "machine", current.Name, "generation", current.Generation, "powerState", current.Spec.PowerState, "restartRequest", current.Spec.RestartRequest)
 		if errors.Is(err, allocation.ErrUnsupported) {
-			return powerNotSupported.condition(), nil
+			return nil, powerNotSupported.condition(), nil
 		}
-		return powerRefused.condition(), nil
+		return nil, powerRefused.condition(), nil
 	}
-	return nil, err
+	return nil, nil, err
+}
+
+// pendingSince is set on the first current reading that differs from the
+// setting while no other operation holds the server, at that reading's time.
+// It is kept through retries, waits and Unknown, and cleared by a current
+// reading that matches, a cleared setting, or a new Machine generation,
+// which is how a changed setting shows.
+func pendingSince(previous, updated *fleetv1.Machine, served *servedPower, fresh bool, read machinePower) *metav1.Time {
+	if served == nil || !served.Asked || updated.Spec.PowerState == "" || updated.DeletionTimestamp != nil {
+		return nil
+	}
+	power := updated.Status.Power
+	if fresh && power.State == updated.Spec.PowerState {
+		return nil
+	}
+	if kept := previous.Status.Power; kept != nil && kept.PendingSince != nil {
+		if stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled); stated != nil && stated.ObservedGeneration == updated.Generation {
+			return kept.PendingSince
+		}
+	}
+	if !fresh || served.Busy {
+		return nil
+	}
+	at := read.reading.At
+	return &at
+}
+
+// powerWake is when the Machine must be handled again with no event to
+// announce it: when its reading turns stale, and when its setting has been
+// pending for the PowerPending warning.
+func powerWake(machine *fleetv1.Machine, read machinePower, now time.Time) time.Duration {
+	var wake time.Duration
+	earliest := func(at time.Time) {
+		if wait := at.Sub(now); wait > 0 && (wake == 0 || wait < wake) {
+			wake = wait
+		}
+	}
+	if read.current(now) {
+		earliest(read.reading.At.Add(fleetv1.PowerReadingStaleAfter + time.Second))
+	}
+	if power := machine.Status.Power; power != nil && power.PendingSince != nil {
+		earliest(power.PendingSince.Add(powerPendingAfter))
+	}
+	return wake
 }
 
 // reportedAdopted reports a Machine whose Ready condition carries a reason
@@ -174,91 +232,147 @@ func reportedAdopted(machine *fleetv1.Machine) bool {
 }
 
 // ProjectPower writes one Machine's status.power. The harness runners call
-// it for their fixtures, so this stays the only power writer.
+// it for their fixtures, so this stays the only power writer. They serve no
+// power request, so no setting is pending.
 func ProjectPower(ctx context.Context, consumer client.Client, provider client.Reader, namespace string, machine allocation.Machine) error {
-	_, _, err := projectPower(ctx, consumer, provider, namespace, machine, powerClock{})
-	return err
-}
-
-// projectPower writes one Machine's status.power. It returns the Machine as
-// written, or nil when this Machine no longer exists, and the Device its
-// allocation holds, or nil when there is none to read.
-func projectPower(ctx context.Context, consumer client.Client, provider client.Reader, namespace string, machine allocation.Machine, clock powerClock) (*fleetv1.Machine, *inventory.Device, error) {
-	if consumer == nil || provider == nil || namespace == "" || !machine.Valid() {
-		return nil, nil, errors.New("power projection requires both projects and an exact Machine")
+	current, read, err := readMachinePower(ctx, consumer, provider, namespace, machine)
+	if err != nil || current == nil {
+		return err
 	}
-	current := &fleetv1.Machine{}
-	if err := consumer.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: machine.Name}, current); apierrors.IsNotFound(err) {
-		return nil, nil, nil
-	} else if err != nil {
-		return nil, nil, err
-	}
-	if current.UID != machine.UID {
-		return nil, nil, nil
-	}
-	want, device, err := power(ctx, provider, namespace, machine, clock)
-	if err != nil {
-		return nil, nil, err
-	}
+	want := read.status(nil)
 	if samePower(current.Status.Power, want) {
-		return current, device, nil
+		return nil
 	}
 	updated := current.DeepCopyObject().(*fleetv1.Machine)
 	updated.Status.Power = want
-	if err := consumer.Status().Update(ctx, updated); err != nil {
-		return nil, nil, err
+	return consumer.Status().Update(ctx, updated)
+}
+
+// machinePower is the reading behind one Machine's power, or none when the
+// Machine has no active allocation.
+type machinePower struct {
+	// held reports an active allocation, so the Machine has power.
+	held    bool
+	reading custody.Reading
+	// device is the Device the allocation holds, or nil when there is none
+	// to read.
+	device *inventory.Device
+	// lastFinished is when custody's last operation ended, of any kind.
+	lastFinished *metav1.Time
+}
+
+// status is status.power for this reading, with the pendingSince given
+// carried over.
+func (m machinePower) status(previous *fleetv1.PowerStatus) *fleetv1.PowerStatus {
+	if !m.held {
+		return nil
 	}
-	return updated, device, nil
+	out := &fleetv1.PowerStatus{State: "Unknown"}
+	if previous != nil {
+		out.PendingSince = previous.PendingSince
+	}
+	if m.reading.State == "" {
+		return out
+	}
+	at := metav1.NewTime(m.reading.At.UTC().Truncate(time.Second))
+	out.State, out.ObservedAt = string(m.reading.State), &at
+	if override := m.reading.BootOverride; override != nil && override.Enabled != "" {
+		out.BootOverride = &fleetv1.BootOverrideStatus{Enabled: override.Enabled, Target: override.Target}
+	}
+	return out
+}
+
+// current reports a reading no older than the stale limit. A reading time
+// ahead of the clock counts as current.
+func (m machinePower) current(now time.Time) bool {
+	return m.reading.State != "" && now.Sub(m.reading.At.Time) <= fleetv1.PowerReadingStaleAfter
+}
+
+// readMachinePower reads one Machine and the reading behind its power. It
+// returns a nil Machine when this Machine no longer exists.
+func readMachinePower(ctx context.Context, consumer client.Client, provider client.Reader, namespace string, machine allocation.Machine) (*fleetv1.Machine, machinePower, error) {
+	if consumer == nil || provider == nil || namespace == "" || !machine.Valid() {
+		return nil, machinePower{}, errors.New("power projection requires both projects and an exact Machine")
+	}
+	current := &fleetv1.Machine{}
+	if err := consumer.Get(ctx, client.ObjectKey{Namespace: machine.Namespace, Name: machine.Name}, current); apierrors.IsNotFound(err) {
+		return nil, machinePower{}, nil
+	} else if err != nil {
+		return nil, machinePower{}, err
+	}
+	if current.UID != machine.UID {
+		return nil, machinePower{}, nil
+	}
+	read, err := power(ctx, provider, namespace, machine)
+	return current, read, err
 }
 
 func samePower(a, b *fleetv1.PowerStatus) bool {
-	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.State == b.State && sameTime(a.ObservedAt, b.ObservedAt) && sameTime(a.PendingSince, b.PendingSince) &&
+		(a.BootOverride == nil) == (b.BootOverride == nil) && (a.BootOverride == nil || *a.BootOverride == *b.BootOverride)
 }
 
-var unknown = &fleetv1.PowerStatus{State: "Unknown"}
+func sameTime(a, b *metav1.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(b)
+}
 
-func power(ctx context.Context, provider client.Reader, namespace string, machine allocation.Machine, clock powerClock) (*fleetv1.PowerStatus, *inventory.Device, error) {
+func power(ctx context.Context, provider client.Reader, namespace string, machine allocation.Machine) (machinePower, error) {
 	current := &fleetv1.MachineAllocation{}
 	if err := provider.Get(ctx, client.ObjectKey{Namespace: namespace, Name: allocation.Name(machine)}, current); apierrors.IsNotFound(err) {
-		return nil, nil, nil
+		return machinePower{}, nil
 	} else if err != nil {
-		return nil, nil, err
+		return machinePower{}, err
 	}
 	if current.Labels[fleetv1.LabelMachineUID] != string(machine.UID) || current.Labels[fleetv1.LabelConsumerUID] != string(machine.ConsumerUID) || current.Status.Phase != fleetv1.AllocationActive {
-		return nil, nil, nil
+		return machinePower{}, nil
 	}
+	held := machinePower{held: true}
 	state := &ops.DeviceCustody{}
 	if err := provider.Get(ctx, client.ObjectKey{Namespace: namespace, Name: current.Spec.DeviceRef.Name}, state); apierrors.IsNotFound(err) {
-		return unknown, nil, nil
+		return held, nil
 	} else if err != nil {
-		return nil, nil, err
+		return machinePower{}, err
 	}
 	if state.Labels[ops.LabelDeviceUID] != current.Labels[fleetv1.LabelDeviceUID] {
-		return unknown, nil, nil
+		return held, nil
 	}
 	device := &inventory.Device{}
 	if err := provider.Get(ctx, client.ObjectKey{Namespace: namespace, Name: current.Spec.DeviceRef.Name}, device); apierrors.IsNotFound(err) {
-		return unknown, nil, nil
+		return held, nil
 	} else if err != nil {
-		return nil, nil, err
+		return machinePower{}, err
 	}
 	if device.UID != types.UID(current.Labels[fleetv1.LabelDeviceUID]) {
-		return unknown, nil, nil
+		return held, nil
 	}
-	if read, at := custody.PowerReading(device, state); read != "" && clock.current(at.Time) {
-		return &fleetv1.PowerStatus{State: string(read)}, device, nil
+	held.device, held.reading = device, custody.ReadPower(device, state)
+	if last := state.Spec.LastResult; last != nil {
+		held.lastFinished = &last.FinishedAt
 	}
-	return unknown, device, nil
+	return held, nil
 }
 
 // Chain runs projectors in order and stops at the first that must retry.
+// It keeps the earliest wake any of them names.
 func Chain(handlers ...Handler) Handler {
 	return HandlerFunc(func(ctx context.Context, request ProjectRequest) Outcome {
+		var out Outcome
 		for _, handler := range handlers {
-			if outcome := handler.ReconcileEvent(ctx, request); outcome.RetryError != nil {
-				return outcome
+			outcome := handler.ReconcileEvent(ctx, request)
+			if outcome.WakeAfter > 0 && (out.WakeAfter == 0 || outcome.WakeAfter < out.WakeAfter) {
+				out.WakeAfter = outcome.WakeAfter
+			}
+			if outcome.RetryError != nil {
+				out.RetryError = outcome.RetryError
+				return out
 			}
 		}
-		return Outcome{}
+		return out
 	})
 }

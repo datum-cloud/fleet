@@ -182,6 +182,10 @@ type ErasePost struct {
 	State string       `json:"state"`
 	Code  string       `json:"code,omitempty"`
 	Disks []ErasedDisk `json:"disks,omitempty"`
+	// BootEntries is what the installer did with the boot entries Fleet's
+	// installs left, on a finished erase only. An endpoint from before it
+	// answers 400, and the installer then posts the same erase without it.
+	BootEntries *BootEntries `json:"bootEntries,omitempty"`
 }
 
 // EraseStatus is the erase part of a window's status. Its times are the
@@ -362,6 +366,14 @@ func (p ErasePost) Validate() error {
 	default:
 		return errors.New("httpsboot: an erase post is ready, erasing, erased or failed")
 	}
+	if p.BootEntries != nil {
+		if p.State != EraseDone {
+			return errors.New("httpsboot: only a finished erase says what it did with boot entries")
+		}
+		if err := p.BootEntries.Validate(); err != nil {
+			return err
+		}
+	}
 	planned := make([]EraseDisk, 0, len(p.Disks))
 	for _, disk := range p.Disks {
 		planned = append(planned, EraseDisk{Serial: disk.Serial, SizeBytes: disk.SizeBytes, Method: disk.Method, Verify: disk.Verify, Samples: disk.Samples})
@@ -430,7 +442,11 @@ func decideEraseStatus(found *Window, body []byte, readErr error, now time.Time)
 	}
 	erase := found.Erase
 	final := erase.State == EraseDone || erase.State == InstallerFailed
-	same := post.State == erase.State && post.Code == erase.Code && slices.Equal(post.Disks, erase.Disks)
+	// The boot entries may be missing on either side of a repeat: the
+	// installer posts the erase without them to an endpoint process that
+	// does not know them, and an older one drops them from the window.
+	same := post.State == erase.State && post.Code == erase.Code && slices.Equal(post.Disks, erase.Disks) &&
+		(post.BootEntries == nil || found.BootEntries == nil || post.BootEntries.Equal(*found.BootEntries))
 	conflict := func(message string) (statusAnswer, bool) {
 		return statusAnswer{code: http.StatusConflict, message: message}, false
 	}
@@ -457,6 +473,7 @@ func decideEraseStatus(found *Window, body []byte, readErr error, now time.Time)
 		post.Disks = erase.Disks
 	}
 	erase.Run, erase.State, erase.Code, erase.Disks, erase.LastStatusAt = post.Run, post.State, post.Code, post.Disks, stamp(now)
+	found.BootEntries = post.BootEntries
 	answer := statusAnswer{code: http.StatusNoContent}
 	if post.State == EraseReady {
 		answer.code = http.StatusAccepted

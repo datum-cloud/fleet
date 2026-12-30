@@ -3,7 +3,6 @@ import {
   elapsedMs,
   formatElapsed,
   machineHold,
-  powerRequest,
   isSettling,
   machinePhase,
   reasonText,
@@ -195,7 +194,7 @@ describe('toMachineDetail', () => {
     expect(JSON.stringify(detail)).not.toContain('another consumer');
   });
 
-  it('summarizes network interfaces', () => {
+  it('reads each port with its network, and a port Fleet attached nothing to yet as waiting', () => {
     const detail = toMachineDetail({
       ...FIXTURE_MACHINES[0],
       status: {
@@ -205,15 +204,12 @@ describe('toMachineDetail', () => {
               name: 'primary',
               network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'production' },
               addresses: [{ address: '2001:db8::10', family: 'IPv6', primary: true }],
-              conditions: [{ type: 'Ready', status: 'True' }],
             },
           ],
         },
       },
     });
-    expect(detail.interfaces).toEqual([
-      { name: 'primary', network: 'production', addresses: ['2001:db8::10'], ready: 'True' },
-    ]);
+    expect(detail.ports).toMatchObject([{ name: 'primary', network: 'production', addresses: [{ address: '2001:db8::10', public: false, primary: true }], state: 'waiting', step: { type: 'Allocated' } }]);
   });
 });
 
@@ -315,23 +311,6 @@ describe('reasonText', () => {
   });
 });
 
-describe('powerRequest', () => {
-  it('reads an unreported request as pending, Unknown as unknown, and only a reported failure as failed', () => {
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off' })).toBe('pending');
-    expect(powerRequest({ powerIntent: 'Off', powerObserved: 'On' })).toBe('pending');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Unknown' })).toBe('unknown');
-    expect(powerRequest({ powerObserved: 'Unknown' })).toBe('unknown');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'Off', powerFailed: true })).toBe('failed');
-    expect(powerRequest({ powerIntent: 'On', powerObserved: 'On' })).toBeUndefined();
-    expect(powerRequest({ powerObserved: 'Off' })).toBeUndefined();
-    expect(powerRequest({ powerIntent: 'On' })).toBeUndefined();
-  });
-
-  it('never reads a failure from the wire: the Machine carries no failure signal yet', () => {
-    expect(toMachine(FIXTURE_MACHINES[3]).powerFailed).toBeUndefined();
-  });
-});
-
 describe('a Machine awaiting delivery', () => {
   const raw = {
     metadata: { name: 'gpu-01', namespace: 'default', creationTimestamp: '2026-12-01T00:00:00Z' },
@@ -365,7 +344,7 @@ describe('a Machine whose status is partly written', () => {
   it('reads Pending with no status at all, and with an empty one', () => {
     for (const status of [undefined, {}]) {
       const machine = read(status);
-      expect(machine).toMatchObject({ name: 'web-1', word: 'pending', addresses: [], interfaces: [] });
+      expect(machine).toMatchObject({ name: 'web-1', word: 'pending', addresses: [], ports: [], drives: [] });
       expect(machine.conditions.every((c) => c.status === 'Unknown')).toBe(true);
     }
   });
@@ -393,10 +372,10 @@ describe('a Machine whose status is partly written', () => {
     const hardware = {
       cpu: { sockets: null, cores: 24, threads: null, model: null },
       gpus: [{ model: 'example' }],
-      disks: [{ capacity: '1Ti' }, { name: 'data' }],
       interfaces: [{ speed: '25G' }],
     };
-    expect(read({ ...full.status, allocatedHardware: { hardware } }).hardware).toMatchObject({
+    const storage = { drives: [{ name: 'disk-0', sizeBytes: 2 ** 40 }, {}] } as NonNullable<RawMachine['status']>['storage'];
+    expect(read({ ...full.status, allocatedHardware: { hardware }, storage }).hardware).toMatchObject({
       cores: 24,
       gpus: ['1 × example'],
       drives: [{ bytes: 2 ** 40 }, { bytes: undefined }],
@@ -413,22 +392,22 @@ describe('a Machine whose status is partly written', () => {
     expect(read({ ...full.status, power: undefined }).powerObserved).toBeUndefined();
   });
 
-  it('has no interfaces when the network has none', () => {
-    expect(read({ ...full.status, network: {} }).interfaces).toEqual([]);
+  it('has no attached ports when the network has none', () => {
+    expect(read({ ...full.status, network: {} }).ports.every((port) => port.state === 'none')).toBe(true);
     expect(read({ ...full.status, network: undefined }).addresses).toEqual([]);
   });
 
   it('keeps an interface that has no network, addresses or conditions yet', () => {
     const machine = read({ ...full.status, network: { interfaces: [{ name: 'primary' }, { name: 'storage', addresses: [{ family: 'IPv4' }] }] } });
-    expect(machine.interfaces).toEqual([
-      { name: 'primary', network: undefined, addresses: [], ready: undefined },
-      { name: 'storage', network: undefined, addresses: [], ready: undefined },
+    expect(machine.ports.filter((port) => port.state !== 'none').map(({ name, network, addresses, state }) => ({ name, network, addresses, state }))).toEqual([
+      { name: 'primary', network: undefined, addresses: [], state: 'waiting' },
+      { name: 'storage', network: undefined, addresses: [], state: 'waiting' },
     ]);
     expect(machine.addresses).toEqual([]);
   });
 
   it('reads the same with a condition the portal does not know', () => {
-    const extra = { type: 'PowerRequestFulfilled', status: 'False', reason: 'Waiting', message: 'never shown' };
+    const extra = { type: 'SomethingNew', status: 'False', reason: 'Waiting', message: 'never shown' };
     expect(read({ ...full.status, conditions: [extra, ...(full.status?.conditions ?? [])] })).toEqual(toMachineDetail(full));
     expect(read({ conditions: [extra] }).word).toBe('pending');
   });

@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="989" viewBox="0 0 1200 989" role="img" aria-labelledby="title description">
+<title id="title">A reinstall keeps the old OS until it succeeds</title><desc id="description">A customer reinstalls web-1 with a newer build. The Machine keeps showing the old OS while the new install waits and writes, and the earlier Installation reads Replaced only after the new one succeeds.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs>
+<style>text { font-family: Arial, Helvetica, sans-serif; fill: #172b4d; } .heading { font-size: 21px; font-weight: 700; } .label { font-size: 18px; } .detail { font-size: 17px; fill: #475569; } .line { fill: none; stroke: #475569; stroke-width: 2; marker-end: url(#arrow); }</style>
+<rect width="1200" height="989" fill="white"/>
+<rect x="15" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="120.0" y="53.0" class="heading" text-anchor="middle">Customer</text>
+<path d="M 120 74 L 120 889" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="255" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="360" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Project control plane</text>
+<text x="360" y="64" class="detail" text-anchor="middle">Machine, Installation</text>
+<path d="M 360 74 L 360 889" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="495" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="600" y="42" class="heading" text-anchor="middle" style="font-size: 18px">Custody coordinator</text>
+<text x="600" y="64" class="detail" text-anchor="middle">In the Fleet manager</text>
+<path d="M 600 74 L 600 889" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="735" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="840.0" y="53.0" class="heading" text-anchor="middle">Site process</text>
+<path d="M 840 74 L 840 889" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<rect x="975" y="20" width="210" height="54" rx="8" fill="#eff6ff" stroke="#93b4df" stroke-width="1.5"/>
+<text x="1080.0" y="53.0" class="heading" text-anchor="middle">Cloud portal</text>
+<path d="M 1080 74 L 1080 889" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 5"/>
+<text x="240.0" y="110" class="label" text-anchor="middle">Create web-1-os-2,</text>
+<text x="240.0" y="133" class="label" text-anchor="middle">replacing web-1-os-1</text>
+<path d="M 120 145 L 360 145" class="line"/>
+<text x="378.0" y="190" class="label">OS: Waiting,</text>
+<text x="378.0" y="213" class="label">old OS still current</text>
+<path d="M 360.0 225 L 372.0 225 L 372.0 247 L 364.0 247" class="line"/>
+<text x="480.0" y="287" class="label" text-anchor="middle">Create the install operation</text>
+<path d="M 360 299 L 600 299" class="line"/>
+<text x="720.0" y="344" class="label" text-anchor="middle">Admit at a higher fence,</text>
+<text x="720.0" y="367" class="label" text-anchor="middle">hand to the site</text>
+<path d="M 600 379 L 840 379" class="line"/>
+<text x="378.0" y="424" class="label">OS: Reinstalling,</text>
+<text x="378.0" y="447" class="label">1 Dec → 15 Dec build</text>
+<path d="M 360.0 459 L 372.0 459 L 372.0 481 L 364.0 481" class="line"/>
+<text x="720.0" y="521" class="label" text-anchor="middle">Succeeded, disk written</text>
+<path d="M 840 533 L 600 533" class="line" stroke-dasharray="5 4"/>
+<text x="480.0" y="578" class="label" text-anchor="middle">Provider change wakes</text>
+<text x="480.0" y="601" class="label" text-anchor="middle">Machine and Installations</text>
+<path d="M 600 613 L 360 613" class="line" stroke-dasharray="5 4"/>
+<text x="378.0" y="658" class="label">Name web-1-os-2</text>
+<text x="378.0" y="681" class="label">current, then Ready</text>
+<path d="M 360.0 693 L 372.0 693 L 372.0 715 L 364.0 715" class="line"/>
+<text x="378.0" y="755" class="label">OS: Installed;</text>
+<text x="378.0" y="778" class="label">web-1-os-1 Replaced</text>
+<path d="M 360.0 790 L 372.0 790 L 372.0 812 L 364.0 812" class="line"/>
+<text x="720.0" y="852" class="label" text-anchor="middle">Read one OS status</text>
+<path d="M 360 864 L 1080 864" class="line" stroke-dasharray="5 4"/>
+<rect x="28" y="914" width="1144" height="52" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="600.0" y="946.0" class="label" text-anchor="middle">An Installation reads Replaced only after the install that replaces it succeeds.</text>
+</svg>

@@ -214,11 +214,12 @@ func TestARefusedInstallationNamesNoOtherCustomersServer(t *testing.T) {
 			})
 			ended := i.current(installation)
 			ready := apiMeta.FindStatusCondition(ended.Status.Conditions, "Ready")
-			if ready == nil || ready.Reason != custody.ReasonTargetDisks || !strings.Contains(ready.Message, test.reason) {
-				t.Fatalf("Ready = %+v, want %s saying %q", ready, custody.ReasonTargetDisks, test.reason)
+			// The customer reads the cause; only the operation says why, for staff.
+			if ready == nil || ready.Reason != string(ops.CauseDiskNotReady) || ready.Message != custody.CustomerWords(ops.CauseDiskNotReady) || !untouched(ended) {
+				t.Fatalf("Ready = %+v, disk %q", ready, diskOf(ended))
 			}
-			if message := operation().Status.Message; !strings.Contains(message, test.reason) || !strings.Contains(ready.Message, "Nothing was installed.") {
-				t.Errorf("the operation says %q and the Installation %q", message, ready.Message)
+			if message := operation().Status.Message; !strings.Contains(message, test.reason) {
+				t.Errorf("the operation says %q", message)
 			}
 			secret(&ops.DeviceInstallation{Status: ops.OperationStatus{Reason: operation().Status.Reason, Message: operation().Status.Message}})
 			secret(ended)
@@ -257,7 +258,7 @@ func (i *installer) publishHTTPSImage(name string) {
 	i.t.Helper()
 	i.create(&fleetv1.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: providerNamespace}, Spec: fleetv1.MachineImageSpec{
 		Availability: fleetv1.ImageAvailable,
-		Definition: &fleetv1.ImageDefinition{Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
+		Definition: &fleetv1.ImageDefinition{DisplayName: imageDisplayName, BuildDate: imageBuildDate, Family: "example-linux", Version: "1.2", Architecture: "amd64", FirmwareModes: []string{fleetv1.FirmwareUEFI}, Digest: imageDigest,
 			HTTPSInstall: &fleetv1.HTTPSInstallArtifacts{OSReference: "https://images.example/os.raw@sha256:" + strings.Repeat("b", 64)}},
 	}})
 	if err := i.handler.Images.Publish(i.ctx, i.admin, manager.ProjectConsumer(consumerProject, i.public), "default", name); err != nil {

@@ -64,7 +64,7 @@ func Seed(ctx context.Context, c Config) error {
 	}
 	imageName := artifact.Name
 	image := &fleet.MachineImage{ObjectMeta: metav1.ObjectMeta{Name: imageName, Namespace: DeviceNamespace}, Spec: fleet.MachineImageSpec{
-		Definition:   &fleet.ImageDefinition{Family: "fleet-local-linux", Version: "1", Architecture: "amd64", FirmwareModes: artifact.FirmwareModes, Digest: artifact.Digest},
+		Definition:   &fleet.ImageDefinition{DisplayName: "Fleet local Linux 1", BuildDate: "2026-12-15", Family: "fleet-local-linux", Version: "1", Architecture: "amd64", FirmwareModes: artifact.FirmwareModes, Digest: artifact.Digest},
 		Availability: fleet.ImageAvailable,
 	}}
 	if err := ensure(ctx, provider, image); err != nil {

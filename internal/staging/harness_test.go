@@ -32,6 +32,7 @@ import (
 	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/delivery"
+	"go.datum.net/fleet/internal/envteststart"
 	"go.datum.net/fleet/internal/manager"
 	"go.datum.net/fleet/internal/site"
 	"go.datum.net/fleet/internal/site/fixture"
@@ -105,7 +106,7 @@ func startStack(t *testing.T) *stack {
 		filepath.Join(root, "config", "components", "inventory", "crds"),
 		filepath.Join(root, "config", "components", "device-operations", "crds"),
 	}, ErrorIfCRDPathMissing: true}
-	config, err := environment.Start()
+	config, err := envteststart.Start(environment)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +351,7 @@ func (s *stack) handler() Handler {
 // handlerFor is the staging handler for one consumer project; the provider
 // project's objects live on the stack's API server.
 func (s *stack) handlerFor(public client.Client, project controller.ProjectIdentity) Handler {
-	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now, waits: &sync.Map{}, siteAsks: &sync.Map{}, siteWaits: &sync.Map{}}
+	return Handler{Public: public, Live: public, Provider: s.admin, ProviderLive: s.admin, Allocator: s.allocator, Project: project, ProviderProject: providerProject, Now: time.Now, waits: &sync.Map{}, siteAsks: &sync.Map{}, siteWaits: &sync.Map{}, resultHolds: &sync.Map{}}
 }
 
 // claim creates a powered-off Machine in the default consumer's default
@@ -419,4 +420,47 @@ func examplePolicy(namespace string) *ops.CleaningPolicy {
 		Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD},
 			Methods: []ops.CleaningMethod{ops.MethodOverwrite}, Verify: ops.VerifySpec{Mode: ops.VerifyFull}, TimePerTiB: metav1.Duration{Duration: time.Hour}}},
 	}}
+}
+
+// What an ended Installation did to the disk, as status.outcome.diskEffect says.
+const (
+	diskWritten        = "Written"
+	diskMayHaveChanged = "MayHaveChanged"
+)
+
+// diskOf is an Installation's disk effect, or "" before an outcome.
+func diskOf(installation *fleetv1.Installation) string {
+	if outcome := installation.Status.Outcome; outcome != nil {
+		return outcome.DiskEffect
+	}
+	return ""
+}
+
+// untouched reports whether an ended Installation is proven to have left the
+// disk as it was: nothing was sent, or nothing was written.
+func untouched(installation *fleetv1.Installation) bool {
+	disk := diskOf(installation)
+	return disk == "NothingSent" || disk == "Unchanged"
+}
+
+// endedStatus is an ended install operation's status as the custody
+// coordinator writes it: the reason for staff, and the outcome it places that
+// reason in. An admitted operation may have changed the disk; one never
+// admitted sent nothing.
+func endedStatus(phase ops.Phase, reason string, admitted bool) ops.OperationStatus {
+	at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+	cause := custody.CauseForReason(custody.OutcomeInstall, reason)
+	rule, _ := custody.CauseRuleFor(cause)
+	outcome := &ops.Outcome{Result: ops.ResultFailed, Cause: &ops.OutcomeCause{Reason: cause, Side: rule.Side, Message: rule.StaffWords}, DiskEffect: ops.DiskMayHaveChanged,
+		Retry: &ops.OutcomeRetry{Safety: ops.RetryUnsafe}, Next: ops.NextReinstall, NextMessage: rule.StaffWords}
+	status := ops.OperationStatus{Phase: phase, Reason: reason, FinishedAt: &at, Outcome: outcome}
+	switch {
+	case !admitted:
+		outcome.Result, outcome.DiskEffect, outcome.DiskProof = ops.ResultRefused, ops.DiskNothingSent, ops.ProofNotAdmitted
+	case phase == ops.PhaseCancelled:
+		outcome.Result, status.AdmittedAt = ops.ResultInterrupted, &at
+	default:
+		status.AdmittedAt = &at
+	}
+	return status
 }

@@ -33,17 +33,18 @@ func newUnrepeatable() *unrepeatable {
 	return &unrepeatable{held: held{release: make(chan struct{})}}
 }
 
-// old is the assignment admitted hours ago with its deadline still ahead,
-// as one that waited out a long rollout.
+// old is the assignment admitted a minute ago with its deadline still ahead,
+// as one that waited out a rollout. The API server dates its handoff now, so
+// an older one would look like a handoff created again.
 func old(assignment site.Assignment) site.Assignment {
 	now := time.Now().UTC()
-	assignment.AdmittedAt, assignment.Deadline = now.Add(-3*time.Hour), now.Add(time.Hour)
+	assignment.AdmittedAt, assignment.Deadline = now.Add(-time.Minute), now.Add(time.Hour)
 	return assignment
 }
 
 // TestAnAssignmentDeliveredDuringADrainIsRunByTheNextSite: an operation
 // created while the site drains is not started by the draining process and
-// gets no begun record. The next site process finds it hours after its
+// gets no begun record. The next site process finds it a minute after its
 // admission with no record, so it knows nothing ran, and runs it: a kind
 // that must not run twice is run, not recovered, and succeeds.
 func TestAnAssignmentDeliveredDuringADrainIsRunByTheNextSite(t *testing.T) {
@@ -132,6 +133,22 @@ func TestAnAssignmentAnEarlierSiteBeganIsRecoveredNotRun(t *testing.T) {
 	}
 	if secondKind.starts.Load() != 0 || secondKind.recovers.Load() != 1 {
 		t.Fatalf("the next site started %d workers and recovered %d", secondKind.starts.Load(), secondKind.recovers.Load())
+	}
+}
+
+// TestAHandoffCreatedLongAfterItsAdmissionIsNotRun: the API server's own
+// creation time shows a handoff created hours after an admission from before
+// the site started. The site does not run it and reports the outcome unknown.
+func TestAHandoffCreatedLongAfterItsAdmissionIsNotRun(t *testing.T) {
+	kind := newUnrepeatable()
+	close(kind.release)
+	s := startSite(t, kind, nil)
+	assignment := old(s.wipe(3, "00000000-0000-4000-8000-000000000224"))
+	assignment.AdmittedAt = assignment.AdmittedAt.Add(-3 * time.Hour)
+	name := s.deliverAssignment(assignment)
+	requireUnknown(t, s.result(name), site.ReasonStep)
+	if kind.starts.Load() != 0 || kind.recovers.Load() != 0 || s.handoff(name).Status.Observation.Began != nil {
+		t.Fatalf("the site started %d workers and recovered %d", kind.starts.Load(), kind.recovers.Load())
 	}
 }
 

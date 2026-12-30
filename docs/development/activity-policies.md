@@ -23,23 +23,33 @@ appear. See
 | Change | Sentence |
 | --- | --- |
 | Staff power-cycle a server | `alice@example.com asked to power-cycle server node7-rack9-ex1: Clear a stuck PCIe device` |
-| The power cycle finishes | `Power cycle of server node7-rack9-ex1 succeeded` |
-| The BMC refuses it | `Power cycle of server node7-rack9-ex1 failed: the BMC presented a key that is not approved` |
+| The power cycle finishes | `Datum power-cycled node7-rack9-ex1` |
+| The BMC refuses it | `Datum started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved` |
+| A customer's install finishes | `Datum installed Debian 12 on node7-rack9-ex1` |
+| A customer's install is cut off | `Datum started a Debian 12 install on node7-rack9-ex1 · Install interrupted` |
+| A wipe fails | `Datum started a wipe of node7-rack9-ex1 · Wipe failed: An erase began and failed, or its read-back did not match.` |
+| A server qualifies | `Datum qualified node7-rack9-ex1 · Passed` |
+| A provider opens a BMC session | `metal-provider@example.com opened an observe-only BMC session on server node7-rack9-ex1 for allocation alloc-8f2c1` |
 | Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-ex1 eth0 and sw9-rack9-ex1 Ethernet12: Moved to a spare switch port after port 11 failed` |
 | Staff put a server up for sale | `alice@example.com put server node7-rack9-ex1 up for sale in pool ex1-general: Qualified after the PSU swap` |
 | Staff take it off sale | `alice@example.com took server node7-rack9-ex1 off sale` |
 | netbox-provider imports a record | `netbox-provider imported cable node7 eth0 from NetBox (dcim.cables #380, mapping full-10)` |
 | netbox-provider changes a record | `netbox-provider updated cable nb-cable-380 from NetBox (dcim.cables #380, mapping full-10)` |
 | netbox-provider gives up a record another writer created | `netbox-provider released its fields on device node7.rack9.ex1` |
-| Fleet allocates a server | `Fleet allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
+| Datum allocates a server | `Datum allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
 | Staff retire a Device | `alice@example.com retired device node7.rack9.ex1: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
-| A customer turns a machine off | `carol@example.com turned machine web-1 off` |
+| A customer turns a machine off | `carol@example.com set the power of web-1 to Off` |
+| A customer starts an install | `carol@example.com started a Debian 12 install on web-1` |
+| The install ends | `carol@example.com installed Debian 12 on web-1` |
+| A reinstall fails | `carol@example.com started a Debian 12 reinstall on web-1 · Install failed` |
+| Datum erases a released machine's disks | `Datum erased the disks of web-1` |
 | Staff add a note to a server | `alice@example.com added a note to device srv2-rk01-dfw3` |
 | A note admin deletes it | `admin@example.com deleted note note-x7k2p from device srv2-rk01-dfw3` |
 
 [`test/activity-policies/journeys.test.yaml`](../../test/activity-policies/journeys.test.yaml)
-holds these cases with their full audit events.
+holds most of these cases with their full audit events; the install, wipe,
+qualification and BMC session results are in the coverage tests.
 [`coverage.test.yaml`](../../test/activity-policies/coverage.test.yaml) holds
 one case for every rule, and the requests no rule may describe.
 
@@ -48,18 +58,21 @@ when the audit event carries no display name. Words follow
 the proposal's vocabulary: a MachineCapacity is a server's *sale
 settings*, a DeviceClaim a *planned slot*, a MachineOfferingAssignment an
 *access grant*, a DeviceCommissioning a *qualification*. Sentences in a
-customer's project (Machine, Installation) use customer words only.
+customer's project (Machine, Installation) use customer words only: no kind
+nouns, Installation names, locations or change reasons, and an image by its
+label. Their design is [Machine activity](../enhancements/machine-activity/README.md).
 
 ### Who
 
 Every sentence names the authenticated actor of the audit event, never text a
 caller put in the request. People appear by their username, linked. Fleet's
 controllers authenticate as `system:<name>@fleet.datumapis.com` and read as
-**Fleet**. netbox-provider authenticates with a client certificate whose CN is
+**Datum**. netbox-provider authenticates with a client certificate whose CN is
 `system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username; only that
 username reads as **netbox-provider**. A person who sends
 `fieldManager=netbox-provider` is still named as themselves. Any other identity
-appears by its username. The Activity record keeps the full identity in
+appears by its username. In a customer's project any `system:` identity reads
+as **Datum**, and a result names the person who asked for the install. The Activity record keeps the full identity in
 `spec.actor`.
 
 ### Why
@@ -89,11 +102,25 @@ annotation to null in a merge patch when it has none.
 
 - Requests that failed, were refused, or were dry runs: every rule matches only
   a 2xx response without `dryRun=` in the request URI.
-- Status writes, except an operation's final phase. The custody coordinator
-  writes an operation's status once per phase, so a power cycle reads as one
-  request and one result. Capacity, allocation, Machine and Installation status
-  is rewritten as controllers observe it and is not described; describing it
-  needs controller events (proposal §5, Activity).
+- Status writes, except the one that ends an operation. The custody
+  coordinator writes an operation's status once per phase, so a power cycle
+  reads as one request and one result. A result reads "Datum power-cycled
+  node7" when the operation succeeded, and "Datum started a power cycle of
+  node7 · Power cycle failed" otherwise. Installs, wipes, disk wipes,
+  qualifications and BMC resets take their ending from the outcome the
+  coordinator records (failed, refused, interrupted, result unknown, stopped or
+  cancelled), and only an outcome of succeeded reads as success. An outcome
+  without a result reads as result unknown. A qualification that succeeded
+  ends in "· Passed" on purpose, as the staff design asks. Every ending
+  except a cancellation is followed by the outcome's cause, as ": <cause>",
+  when it has one. The cause appears verbatim, as its fixed staff sentence,
+  so it starts with a capital letter. An operation
+  that ended before outcomes were recorded, and the kinds without one, read
+  from the phase, with the failure message after it. An install names the
+  label of the image Fleet admitted, recorded on the operation, or else the
+  image's name. Capacity, allocation, Machine and Installation status
+  is rewritten as controllers observe it and is not described. A Machine's
+  results come from Events instead: see [Result entries](#result-entries).
 - Fleet controllers' own writes to the main resource of a record, such as
   finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
   people's changes are described; Fleet's creates and deletes are described
@@ -114,6 +141,44 @@ annotation to null in a merge patch when it has none.
 - `MachineAssignment` (fleet#313), which is not merged; add its policy with
   slice R1. `SealedPayload`, `MachineImage` and `MachineImagePublication`
   have no policy.
+
+## Result entries
+
+How a customer's operation ended reaches History as an Event the manager
+records on the Machine in the customer's project. The Machine policy's event
+rules match only the reporter `metal.datumapis.com/platform` and a known
+reason; any other Event makes no entry.
+
+| Reason | When | Sentence |
+| --- | --- | --- |
+| `InstallSucceeded` | The Installation's `status.outcome.result` is written as `Installed` | `alice@example.com installed Debian 12 on web-1` |
+| `InstallFailed`, `InstallNotAccepted`, `InstallNotConfirmed`, `InstallInterrupted`, `InstallCancelled` | It is written as `Failed`, `NotAccepted`, `NotConfirmed`, `Interrupted` or `Cancelled` | `alice@example.com started a Debian 12 install on web-1 · Install failed` |
+| `InstallReplaced` | Its phase is written as `Replaced` | `alice@example.com installed Debian 12 on web-1 · Replaced` |
+| `DisksErased` | Custody accepted the release wipe's evidence | `Datum erased the disks of web-1` |
+| `Released` | The release ended, before the Machine's finalizer goes | `Datum released web-1` |
+| `PowerReapplied` | Datum returned the server to its power setting | `Datum set the power of web-1 back to Off` |
+
+An install result regards the Machine with its UID and relates the
+Installation, which the sentence links from the image's label, so the cloud
+portal can match a result to its request. Its annotations carry the
+requester from the Installation's `spec.creator`, the image's label from
+`status.resolvedImage.displayName` (else the image's name), whether it was a
+reinstall, and the customer steps. A reinstall reads "reinstalled". Without a
+requester the sentence names Datum.
+
+Each Event's name and UID derive from the Machine's UID, the reason and, for
+an install, the Installation's UID. The manager reads the name before it
+creates the Event, because Milo's Events API does not refuse a second Event of
+one name, so a retry, a restarted manager and a failed status write record one
+Event. It writes the Event before the status that records the result. While
+the Event cannot be written, the status waits, for up to 2 minutes from the
+first failure the manager saw; then the status is written without it and the
+loss is logged.
+
+An Installation that ended before this manager recorded outcomes gets its
+outcome without an Event. `ServerAssigned`, `ReleaseStopped`,
+`ServerTakenBack`, the restart results and `LoginsRemoved` are not recorded
+yet.
 
 ## How the History tab finds a server's changes
 
