@@ -17,7 +17,7 @@
 // its burn-in plus the method's overhead, not an estimate), so nothing here
 // says "taking longer than expected": that state waits for a recorded one.
 
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
 import type { DeviceOperationStatus } from '../../../shared/machine-status';
@@ -398,12 +398,12 @@ export interface OperationsRead {
   unreadable: OperationKind[];
 }
 
-async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
+async function listKind(kind: OperationKind, selector = ''): Promise<OperationRecord[]> {
   const items: RawOperation[] = [];
   const seen = new Set<string>();
   let continuation = '';
   do {
-    const page = await proxyFetch<{ items?: RawOperation[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL[kind]}?limit=500${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
+    const page = await proxyFetch<{ items?: RawOperation[]; metadata?: { continue?: string } }>(PROVIDER_PROJECT, `/apis/fleet.datumapis.com/v1alpha1/namespaces/${INVENTORY_NAMESPACE}/${PLURAL[kind]}?limit=500${selector}${continuation ? `&continue=${encodeURIComponent(continuation)}` : ''}`);
     items.push(...(page.items ?? []));
     continuation = page.metadata?.continue ?? '';
     if (continuation && seen.has(continuation)) throw new ApiError(502, 'Operation pagination repeated');
@@ -415,7 +415,7 @@ async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
 /** Every operation of the six kinds; a kind that cannot be read is named, never shown as empty. */
 export async function fetchOperations(): Promise<OperationsRead> {
   if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations(), unreadable: [] };
-  const results = await Promise.allSettled(OPERATION_KINDS.map(listKind));
+  const results = await Promise.allSettled(OPERATION_KINDS.map((kind) => listKind(kind)));
   return {
     records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
     unreadable: OPERATION_KINDS.filter((_, index) => results[index].status === 'rejected'),
@@ -423,6 +423,40 @@ export async function fetchOperations(): Promise<OperationsRead> {
 }
 
 export const OPERATIONS_QUERY_KEY = [PLUGIN_ID, 'operations', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
+
+/** The kinds a Server page reads for its operation banner: the ones custody admits on a server. */
+export const DEVICE_OPERATION_KINDS: OperationKind[] = ['DeviceInstallation', 'DeviceWipe', 'DeviceBMCReset', 'DeviceCommissioning'];
+
+/**
+ * One Device incarnation's operations of DEVICE_OPERATION_KINDS, by the
+ * device-uid label custody requires before it admits any operation
+ * (internal/custody coordinator.go), so the read is the size of this
+ * server's history. An operation created without the label is refused as
+ * another Device's, and is not this incarnation's.
+ */
+export async function fetchDeviceOperations(device: { name: string; uid: string }): Promise<OperationsRead> {
+  if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations().filter((record) => record.device === device.name && DEVICE_OPERATION_KINDS.includes(record.kind)), unreadable: [] };
+  const selector = `&labelSelector=${encodeURIComponent(`${LABEL_DEVICE_UID}=${device.uid}`)}`;
+  const results = await Promise.allSettled(DEVICE_OPERATION_KINDS.map((kind) => listKind(kind, selector)));
+  return {
+    records: results.flatMap((result) => (result.status === 'fulfilled' ? result.value.filter((record) => record.device === device.name) : [])),
+    unreadable: DEVICE_OPERATION_KINDS.filter((_, index) => results[index].status === 'rejected'),
+  };
+}
+
+export const deviceOperationsKey = (device: { metadata: { name: string; uid?: string } } | undefined) => [...OPERATIONS_QUERY_KEY, 'device', device?.metadata.name ?? '', device?.metadata.uid ?? ''] as const;
+
+/** This Device's operations, every 10 s; a Device with no UID reads none, and a failed read names every kind unreadable. */
+export function useDeviceOperations(device: Device | undefined) {
+  const uid = device?.metadata.uid;
+  const read = useQuery({
+    queryKey: deviceOperationsKey(device),
+    queryFn: device && uid ? () => fetchDeviceOperations({ name: device.metadata.name, uid }) : skipToken,
+    refetchInterval: 10_000,
+    retry: false,
+  });
+  return read;
+}
 
 /**
  * Every operation of the six kinds, for Servers › Operations only: it is

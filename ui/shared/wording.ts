@@ -997,6 +997,7 @@ export const SERVER_PAGE = {
       notYet: 'Not installed yet',
       unknown: 'Unknown',
       notRecorded: "The server's OS is not recorded yet.",
+      unreadable: "The server's OS could not be read.",
       /** After an outcome that may have changed the disk. */
       mayHaveChanged: (result?: string) => `${result ? `${result}. ` : ''}The disk may have changed.`,
     },
@@ -1934,6 +1935,8 @@ export const OPERATION_BANNER_WORDS = {
   } as Record<string, string>,
   next: 'Next:',
   open: 'Open detail',
+  unreadable: 'Operations could not be read',
+  unreadableTip: "Fleet could not list this server's operations, so one may be running. Reload to try again.",
 } as const;
 
 /** Server page › History (proposal slice P5): changes, operations and notes in one timeline, newest first. */

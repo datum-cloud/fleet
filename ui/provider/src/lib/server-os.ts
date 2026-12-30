@@ -27,22 +27,42 @@ async function fetchMachine(machine: Required<Pick<HeldMachine, 'project'>> & He
 /** The read's key: one Machine, by project, namespace and name. */
 export const heldMachineKey = (machine: HeldMachine | undefined) => [PLUGIN_ID, 'held-machine', machine?.project ?? '', machine?.namespace ?? 'default', machine?.name ?? ''] as const;
 
-/** The holding Machine's OS status in staff words, or undefined while it cannot be read. */
-export function useHeldMachineOs(machine: HeldMachine | undefined): OsStatusView | undefined {
+/** The holding Machine's OS: loading, unreadable (any failed read), absent (no Machine, or no OS status on it) or ok. */
+export type HeldOsRead =
+  | { status: 'loading' }
+  | { status: 'unreadable' }
+  | { status: 'absent' }
+  | { status: 'ok'; os: OsStatusView };
+
+/** The holding Machine's OS status in staff words. A failed read never shows the data from before it. */
+export function useHeldMachineOs(machine: HeldMachine | undefined): HeldOsRead {
   const project = machine?.project;
+  const enabled = !!(project && machine);
   const read = useQuery({
     queryKey: heldMachineKey(machine),
-    queryFn: project && machine ? () => fetchMachine({ ...machine, project }) : skipToken,
+    queryFn: enabled ? () => fetchMachine({ ...machine!, project: project! }) : skipToken,
     refetchInterval: 30_000,
     retry: false,
   });
-  return read.data ? readOsStatus(read.data.status?.operatingSystem, 'staff') : undefined;
+  if (!enabled) return { status: 'absent' };
+  if (read.isError) return { status: 'unreadable' };
+  if (read.data === undefined) return { status: 'loading' };
+  const os = read.data ? readOsStatus(read.data.status?.operatingSystem, 'staff') : undefined;
+  return os ? { status: 'ok', os } : { status: 'absent' };
 }
 
 /** What the OS row reads: the installed image, or words with a reason in the tooltip. */
 export type OsRow =
   | { kind: 'installed'; label: string; build?: string; installedAt?: string; name?: string }
-  | { kind: 'text'; text: string; tip?: string };
+  | { kind: 'text'; text: string; tip?: string }
+  | { kind: 'loading' };
+
+/** The row for a read: nothing while it loads, Unknown with why when it fails or finds no OS. */
+export function osRowOf(read: HeldOsRead): OsRow {
+  if (read.status === 'loading') return { kind: 'loading' };
+  if (read.status === 'unreadable') return { kind: 'text', text: W.unknown, tip: W.unreadable };
+  return osRow(read.status === 'ok' ? read.os : undefined);
+}
 
 /**
  * The row: the installed image, its build and when; the attempt's image while

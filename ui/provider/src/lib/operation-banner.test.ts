@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureDeviceOperations, type DeviceOperationFixture } from './operation-fixtures';
-import { bannerRecord, operationBanner, type BannerDetail } from './operation-banner';
+import { bannerRecord, ENDED_BANNER_MS, operationBanner, unreadableBanner, type BannerDetail } from './operation-banner';
 import { operationRecord, type OperationRecord, type RawOperation } from './operations';
 
-// Synthetic operations only (#1103's fixtureDeviceOperations), read at one fixed time.
+// Synthetic operations only (fixtureDeviceOperations), read at one fixed time.
 const NOW = Date.parse('2026-12-10T12:00:00Z');
 const MIN = 60_000;
 const fixtures = fixtureDeviceOperations(NOW);
@@ -28,6 +28,13 @@ describe('operationBanner: live operations', () => {
     expect(operationBanner(running, NOW, { image: 'Debian 12' })).toMatchObject({ state: 'running', lead: 'Installing Debian 12' });
     expect(operationBanner(running, NOW, { image: 'Debian 12', reinstall: true })?.lead).toBe('Reinstalling Debian 12');
     expect(operationBanner(running, NOW)?.lead).toBe('Installing');
+  });
+
+  it('never puts the raw image name in the lead: with no Machine label it reads Installing, the name in the tooltip', () => {
+    const running = { ...variant('stalled', (status) => ({ ...status, progress: { ...status.progress!, lastReportAt: ago(1) } })), image: 'debian-12-20261215' };
+    const view = operationBanner(running, NOW)!;
+    expect(view.lead).toBe('Installing');
+    expect(view.tip).toBe('debian-12-20261215');
   });
 
   it('reads one waiting for its site as waiting to start, with why', () => {
@@ -95,8 +102,19 @@ describe('operationBanner: ended operations', () => {
     expect(operationBanner(record(key), NOW)).toBeUndefined();
   });
 
-  it('shows no banner for an ended operation with no outcome, as nothing says what it did', () => {
-    expect(operationBanner({ kind: 'DeviceInstallation', name: 'old', device: 'node7', phase: 'Failed', finishedAt: ago(10) }, NOW)).toBeUndefined();
+  it('reads a Failed operation with no outcome as failed, with no disk, step or Next', () => {
+    const view = operationBanner({ kind: 'DeviceInstallation', name: 'old', device: 'node7', phase: 'Failed', finishedAt: ago(10) }, NOW)!;
+    expect(view).toMatchObject({ state: 'ended', tone: 'danger', lead: 'Install failed' });
+    expect(view.at).toBeUndefined();
+    expect(view.next).toBeUndefined();
+    expect(text(view.details)).toEqual([`@${ago(10)}`]);
+    expect(operationBanner({ kind: 'DeviceWipe', name: 'ok', device: 'node7', phase: 'Succeeded', finishedAt: ago(10) }, NOW)).toBeUndefined();
+    expect(operationBanner({ kind: 'DeviceWipe', name: 'gone', device: 'node7', phase: 'Cancelled', finishedAt: ago(10) }, NOW)).toBeUndefined();
+  });
+
+  it('reads a list it could not read as such, never as silence', () => {
+    expect(unreadableBanner()).toMatchObject({ state: 'unreadable', tone: 'warning', lead: 'Operations could not be read' });
+    expect(unreadableBanner().tip).toBeTruthy();
   });
 });
 
@@ -105,18 +123,31 @@ describe('bannerRecord: one operation per server', () => {
   it('takes custody\'s active operation as the list read it, else custody\'s own', () => {
     const records = [on('failed'), on('stalled')];
     const active: OperationRecord = { kind: 'DeviceInstallation', name: 'node7-install-stall1', device: 'node7', phase: 'Dispatched' };
-    expect(bannerRecord(records, 'node7', active)).toBe(records[1]);
-    expect(bannerRecord([], 'node7', active)).toBe(active);
+    expect(bannerRecord(records, 'node7', active, NOW)).toBe(records[1]);
+    expect(bannerRecord([], 'node7', active, NOW)).toBe(active);
   });
 
   it('prefers what runs to what ended, and the newest end otherwise', () => {
-    expect(bannerRecord([on('failed'), on('waiting')], 'node7')?.name).toBe('node7-install-wait1');
-    expect(bannerRecord([on('failed'), on('succeeded')], 'node7')?.name).toBe('node7-install-ok1');
-    expect(bannerRecord([on('failed'), on('succeeded', 'ex1')], 'node7')?.name).toBe('node7-install-fail1');
+    expect(bannerRecord([on('failed'), on('waiting')], 'node7', undefined, NOW)?.name).toBe('node7-install-wait1');
+    expect(bannerRecord([on('failed'), on('succeeded')], 'node7', undefined, NOW)?.name).toBe('node7-install-ok1');
+    expect(bannerRecord([on('failed'), on('succeeded', 'ex1')], 'node7', undefined, NOW)?.name).toBe('node7-install-fail1');
+  });
+
+  it('does not show a listed run as running once custody was read and names none, except one not admitted yet', () => {
+    expect(bannerRecord([on('failed'), on('stalled')], 'node7', null, NOW)?.name).toBe('node7-install-fail1');
+    const pending: OperationRecord = { kind: 'DeviceWipe', name: 'pending', device: 'node7', phase: 'Pending', createdAt: ago(1) };
+    expect(bannerRecord([on('failed'), pending], 'node7', null, NOW)).toBe(pending);
+  });
+
+  it('clears an ended banner after seven days', () => {
+    const failed = on('failed');
+    const ended = Date.parse(failed.finishedAt!);
+    expect(bannerRecord([failed], 'node7', null, ended + ENDED_BANNER_MS)).toBe(failed);
+    expect(bannerRecord([failed], 'node7', null, ended + ENDED_BANNER_MS + 1)).toBeUndefined();
   });
 
   it('ignores power operations, whatever custody says', () => {
     const power: OperationRecord = { kind: 'DevicePowerOperation', name: 'p', device: 'node7', phase: 'Dispatched' };
-    expect(bannerRecord([on('failed'), power], 'node7', power)?.name).toBe('node7-install-fail1');
+    expect(bannerRecord([on('failed'), power], 'node7', power, NOW)?.name).toBe('node7-install-fail1');
   });
 });

@@ -67,7 +67,8 @@ field or view.
    (always `default`), the UID and a per-record verification row are not
    shown. No page has a general History tab; it returns when an activity
    timeline exists. A server's live operation is a banner under its header,
-   and its History card links to all its operations. The breadcrumb is the way back; there is no separate back link.
+   and its History card links to all its operations. The breadcrumb is the
+   way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -1299,7 +1300,8 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
     speed. Host IP addresses are not recorded on the Device.
   - Lifecycle: stage and how long, held by, customer, project, allocation and
     the Device's own lifecycle, then the sale record as label and value rows:
-    the OS first (see [Server page: operation banner and OS row](#server-page-operation-banner-and-os-row)),
+    the OS first (see
+    [Server page: operation banner and OS row](#server-page-operation-banner-and-os-row)),
     then sale state, pool, Location with Change, Reserved for, Machine,
     offerings, or the register step.
   - Hardware: CPU, cores, memory, disks, NICs, GPUs and boot mode from the sale
@@ -1318,13 +1320,13 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   the header and cards) and `HOLDER_WORDS` in `ui/shared/wording.ts`.
 
 The fixture preview has no metrics, so switch traffic is left out there.
-`server-page.test.tsx` covers a healthy server, one needing action, one in
-use, one with no summary, a stale summary, Not recorded values, the
-operation banner and OS row, the header's actions, the collapsed cards, ports and feeds,
-and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
+`server-page.test.tsx` covers a healthy server, one needing action, one in use,
+one with no summary, a stale summary, Not recorded values, the operation banner
+and OS row, the header's actions, the collapsed cards, ports and feeds, and a
+non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
-`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
-and `server-page-history`.
+`server-page-needs-action`, `server-page-no-summary`, `server-page-hardware` and
+`server-page-history`.
 
 - **History (slice P5).** The Server page's History tab tells the server's
   changes and operations as Fleet's ActivityPolicy sentences (actor, reason,
@@ -1345,9 +1347,19 @@ and `server-page-history`.
   `lib/operation-banner.ts`). It shows while an install, wipe, BMC reset or
   qualification runs, or after one ended Failed, Refused, Result unknown,
   Interrupted or Stopped; Succeeded, Cancelled and no operation show none,
-  and there is at most one. The operation is custody's active one when it is
-  one of those kinds, else the newest of the Device's that runs, else the
-  newest that ended. A spinner or icon, a bold noun-first lead ("Install
+  and there is at most one. The page reads only this Device's operations of
+  those four kinds, by the device-uid label custody requires before it
+  admits one, every 10 s. When a kind cannot be read the banner reads
+  **Operations could not be read**, never nothing. The operation is
+  custody's active one when it is one of those kinds. When custody was read
+  and names none, a listed record that still looks running does not show as
+  running, unless custody has not admitted it yet (Pending). Else it is the
+  newest that runs, else the newest that ended.
+- **When an ended banner clears.** A Failed, Refused, Result unknown,
+  Interrupted or Stopped banner stands until a newer install, wipe, BMC
+  reset or qualification starts or ends, or for 7 days after it ended.
+  Custody records no time for a holder change, so a new holder does not
+  clear it. A spinner or icon, a bold noun-first lead ("Install
   stalled", "Wipe resuming"; only a running step leads with a verb,
   "Installing Debian 12"), muted details (the step, time so far, Must finish
   by, No report for, Was due, and for an ended one the step it stopped at,
@@ -1358,16 +1370,20 @@ and `server-page-history`.
   are UTC; a deadline is absolute and so far is a duration. Until an
   operation has a page of its own, Open detail opens the Operations page
   filtered to the server. Power operations and wipe requests have no banner.
-  An ended operation with no recorded outcome shows none, as nothing says
-  what it did.
+  A Failed operation with no recorded outcome reads "<kind> failed", with no
+  step, disk effect or Next, as nothing says what it did. An install's lead
+  names its image by the holding Machine's catalog label only; the raw image
+  name is the lead's tooltip.
 - **OS row.** The first row under Sale record (`lib/server-os.ts`). Its only
   source is the customer Machine that holds the server: its
   `status.operatingSystem`, read with the staff words of `readOsStatus`. It
   reads "Debian 12 · 15 Dec build · installed 3 hours ago", "Reinstalling
   Debian 12" while an install replaces an OS, "Not installed yet" before the
   first install finishes (the banner says what runs), and Unknown, with why
-  in its tooltip, once an outcome may have changed the disk. Without a
-  readable Machine it reads Unknown, as the server's OS is not recorded yet.
+  in its tooltip, once an outcome may have changed the disk. It shows no
+  value while the Machine loads. A failed read reads Unknown, as the OS could
+  not be read, and never the data from before it. Without a Machine, or an
+  OS status on it, it reads Unknown, as the server's OS is not recorded yet.
   The newest successful installation is never read as what is on the disk.
 - **Words.** `OPERATION_BANNER_WORDS` and `SERVER_PAGE.cards.os` in
   `ui/shared/wording.ts`.

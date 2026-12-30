@@ -6,7 +6,7 @@ import type { RawDevice } from '../../inventory';
 import { listedTypes } from '../../lib/hardware-catalog';
 import { projectHref } from '../../lib/links';
 import { whoFacts } from '../../lib/server-page';
-import { osRow, useHeldMachineOs, type HeldMachine } from '../../lib/server-os';
+import { osRowOf, useHeldMachineOs, type HeldMachine } from '../../lib/server-os';
 import { DeviceUsage, pluginBase } from '../device-usage';
 import { Pill, stageTone } from '../fleet-ui';
 import type { DetailHelpers } from '../inventory-record-detail';
@@ -46,9 +46,9 @@ export function LifecycleCard({ device, helpers }: { device: RawDevice; helpers:
 /** The OS row: the holding Machine's OS status, or Unknown with why. Never read from an installation. */
 function OsFact({ machine, now }: { machine?: HeldMachine; now: number }) {
   const O = W.os;
-  const row = osRow(useHeldMachineOs(machine));
-  const value = row.kind === 'installed'
+  const row = osRowOf(useHeldMachineOs(machine));
+  const value = row.kind === 'loading' ? null : row.kind === 'installed'
     ? <span title={row.name}>{[row.label, row.build].filter(Boolean).join(' · ')}{row.installedAt && <> · {O.installed} <StaffWhen at={row.installedAt} form="relative" now={now} /></>}</span>
     : row.tip ? <Tooltip message={row.tip}><span className="cursor-default" tabIndex={0}>{row.text}</span></Tooltip> : row.text;
-  return <dl className="inventory-fact-strip" data-testid="fleet-plugin-server-os"><div><dt>{O.label}</dt><dd>{value}</dd></div></dl>;
+  return <dl className="inventory-fact-strip" data-testid="fleet-plugin-server-os"><div><dt>{O.label}</dt><dd aria-busy={row.kind === 'loading' || undefined}>{value}</dd></div></dl>;
 }

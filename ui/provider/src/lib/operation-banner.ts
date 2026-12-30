@@ -15,8 +15,10 @@ import { deviceOperationStatus, isRunning, type OperationKind, type OperationRec
 export type BannerKind = keyof typeof W.kinds;
 export const BANNER_KINDS = Object.keys(W.kinds) as BannerKind[];
 const isBannerKind = (kind: OperationKind): kind is BannerKind => (BANNER_KINDS as string[]).includes(kind);
+/** Whether the banner reads this operation's kind. */
+export const isBannerKindRecord = (record: OperationRecord) => isBannerKind(record.kind);
 
-export type BannerState = 'waiting' | 'starting' | 'running' | 'resuming' | 'stopping' | 'stalled' | 'overdue' | 'ended';
+export type BannerState = 'waiting' | 'starting' | 'running' | 'resuming' | 'stopping' | 'stalled' | 'overdue' | 'ended' | 'unreadable';
 /** Info while it runs, warning when it needs a look, danger only for Failed. */
 export type BannerTone = 'info' | 'warning' | 'danger';
 /** A muted detail: words, or words before an absolute time. */
@@ -34,7 +36,8 @@ export interface OperationBannerView {
   next?: string;
   /** Why it ended, as the API wrote it: the lead's tooltip. */
   tip?: string;
-  record: OperationRecord;
+  /** Absent only for the unreadable banner. */
+  record?: OperationRecord;
 }
 
 /** A staff step label: the step's word, or its API name. */
@@ -44,17 +47,33 @@ const time = (value?: string) => { const at = value ? Date.parse(value) : NaN; r
 const startOf = (record: OperationRecord) => time(record.admittedAt) ?? time(record.createdAt);
 const endOf = (record: OperationRecord) => time(record.finishedAt) ?? startOf(record) ?? 0;
 
+/** An ended operation's banner stands this long at most. */
+export const ENDED_BANNER_MS = 7 * 24 * 3_600_000;
+
 /**
- * The operation the banner reads for a Device: custody's active one when it
- * is a banner kind (the authority on what runs), as the list read it when it
- * can; else the newest that runs; else the newest that ended.
+ * The operation the banner reads for a Device. Custody is the authority on
+ * what runs: its active operation, as the list read it when it can, when it
+ * is a banner kind. When custody was read and names none (`active` null), a
+ * listed record that still looks running is not shown as running; only one
+ * custody has not admitted yet (Pending) can be. Else the newest that runs;
+ * else the newest that ended, unless it ended more than ENDED_BANNER_MS ago.
+ * A newer operation of any banner kind, running or ended, replaces an older
+ * ending, so a Succeeded run after a failure clears the banner.
  */
-export function bannerRecord(records: OperationRecord[] | undefined, device: string, active?: OperationRecord): OperationRecord | undefined {
+export function bannerRecord(records: OperationRecord[] | undefined, device: string, active: OperationRecord | null | undefined, now: number): OperationRecord | undefined {
   const mine = (records ?? []).filter((record) => record.device === device && isBannerKind(record.kind));
   if (active && isBannerKind(active.kind)) return mine.find((record) => record.kind === active.kind && record.name === active.name) ?? active;
-  const running = mine.filter(isRunning).sort((a, b) => (startOf(b) ?? 0) - (startOf(a) ?? 0))[0];
+  // Custody names a power operation, or nothing: no admitted banner kind runs.
+  const custodyRead = active !== undefined;
+  const running = mine.filter((record) => isRunning(record) && (!custodyRead || record.phase === 'Pending')).sort((a, b) => (startOf(b) ?? 0) - (startOf(a) ?? 0))[0];
   if (running) return running;
-  return mine.sort((a, b) => endOf(b) - endOf(a))[0];
+  const ended = mine.filter((record) => !isRunning(record)).sort((a, b) => endOf(b) - endOf(a))[0];
+  return ended && now - endOf(ended) <= ENDED_BANNER_MS ? ended : undefined;
+}
+
+/** The banner for a read that could not list every kind: never silence. */
+export function unreadableBanner(): OperationBannerView {
+  return { state: 'unreadable', tone: 'warning', lead: W.unreadable, details: [], tip: W.unreadableTip };
 }
 
 /** What the installing lead names: the image's label, and whether it replaces an OS. */
@@ -67,6 +86,10 @@ export function operationBanner(record: OperationRecord | undefined, now: number
   const status = deviceOperationStatus(record);
   if (!isRunning(record) || record.outcome) {
     const outcome = readDeviceOperationOutcome(status, stepLabel);
+    // Failed with no recorded outcome: it failed, and nothing says what it did to the disk or what to do next.
+    if (!outcome && record.phase === 'Failed') {
+      return { state: 'ended', tone: 'danger', lead: `${words.noun} ${W.ended.Failed}`, details: record.finishedAt ? [{ at: record.finishedAt }] : [], ...(record.message && { tip: record.message }), record };
+    }
     if (!outcome || outcome.result === 'Succeeded' || outcome.result === 'Cancelled') return undefined;
     const disk = outcome.disk && W.disk[outcome.disk.effect];
     return {
@@ -102,7 +125,8 @@ export function operationBanner(record: OperationRecord | undefined, now: number
   if (progress || record.phase === 'Dispatched' || record.phase === 'Verifying') {
     const verb = context.reinstall ? words.rerun : words.running;
     const lead = record.kind === 'DeviceInstallation' && context.image ? `${verb} ${context.image}` : verb;
-    return { ...base, state: 'running', lead, details: [...step, ...soFar, ...due] };
+    // The lead names an image by its catalog label only; the raw image name is the tooltip.
+    return { ...base, state: 'running', lead, details: [...step, ...soFar, ...due], ...(record.kind === 'DeviceInstallation' && record.image && { tip: record.image }) };
   }
   if (record.waiting || record.phase === 'Pending') {
     const reason = record.waiting && (W.waitingFor[record.waiting.reason] ?? record.waiting.reason);

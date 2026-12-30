@@ -10,8 +10,9 @@ import { Fragment } from 'react';
 import { Link, useLocation } from 'react-router';
 import { OPERATION_BANNER_WORDS as W } from '../../../../shared/wording';
 import type { RawDevice } from '../../inventory';
-import { bannerRecord, operationBanner, type OperationBannerView } from '../../lib/operation-banner';
-import { useDeviceOperation, useOperations } from '../../lib/operations';
+import { bannerRecord, isBannerKindRecord, operationBanner, unreadableBanner, type OperationBannerView } from '../../lib/operation-banner';
+import { useCustody } from '../../lib/device-power';
+import { custodyOperation, useDeviceOperations } from '../../lib/operations';
 import { useHeldMachineOs } from '../../lib/server-os';
 import { useSummaryClock } from '../../lib/server-status';
 import { pluginBase } from '../device-usage';
@@ -23,14 +24,19 @@ export const serverOperationsHref = (base: string, device: string) => `${base}/o
 
 /** The banner for this Device's operation, or nothing. */
 export function OperationBanner({ device }: { device: RawDevice }) {
-  const read = useOperations(true);
-  const active = useDeviceOperation(device);
+  const read = useDeviceOperations(device);
+  const custody = useCustody(device);
   const { records } = useServerSummary(device);
-  const os = useHeldMachineOs(records.machine);
+  const held = useHeldMachineOs(records.machine);
+  const os = held.status === 'ok' ? held.os : undefined;
   const now = useSummaryClock();
-  const record = bannerRecord(read.data?.records, device.metadata.name, active);
-  const image = os?.attempt?.image?.label ?? record?.image;
-  const view = operationBanner(record, now, { image, reinstall: os?.state === 'Reinstalling' });
+  // null: custody was read and names nothing running; undefined: not known.
+  const active = custody.data === undefined || custody.isError ? undefined : custody.data ? custodyOperation(custody.data) ?? null : null;
+  const record = bannerRecord(read.data?.records, device.metadata.name, active, now);
+  // The image by its catalog label only, from the holding Machine; its raw name is the record's, for the tooltip.
+  const view = active && isBannerKindRecord(active) ? operationBanner(record, now, { image: os?.attempt?.image?.label, reinstall: os?.state === 'Reinstalling' })
+    : read.isError || read.data?.unreadable.length ? unreadableBanner()
+      : operationBanner(record, now, { image: os?.attempt?.image?.label, reinstall: os?.state === 'Reinstalling' });
   const href = serverOperationsHref(pluginBase(useLocation().pathname), device.metadata.name);
   return view ? <OperationBannerRow view={view} now={now} href={href} /> : null;
 }

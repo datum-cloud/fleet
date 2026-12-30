@@ -19,7 +19,8 @@ import { fixtureInventory } from '../lib/inventory-fixtures';
 import { SERVER_STATUS_QUERY_KEY, SUMMARY_MAX_AGE_MS, type RawServerStatus } from '../lib/server-status';
 import { fixtureServerStatuses } from '../lib/server-status-fixtures';
 import { toMachineCapacity, toMachineOffering } from '../types';
-import { OPERATIONS_QUERY_KEY, operationRecord, type OperationRecord } from '../lib/operations';
+import { deviceOperationsKey, OPERATIONS_QUERY_KEY, operationRecord, type OperationKind, type OperationRecord } from '../lib/operations';
+import { POWER_QUERY_KEY } from '../lib/device-power';
 import { fixtureDeviceOperations } from '../lib/operation-fixtures';
 import { heldMachineKey } from '../lib/server-os';
 import type { Machine } from '../../../shared/fleet-api';
@@ -33,7 +34,7 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory(), machine }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory>; machine?: Machine } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory(), machine, active, unreadable = [] }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory>; machine?: Machine; active?: OperationRecord; unreadable?: OperationKind[] } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], allocations);
@@ -41,6 +42,12 @@ function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), saleP
   client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
   client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
   if (operations) client.setQueryData(OPERATIONS_QUERY_KEY, { records: operations, unreadable: [] });
+  // The banner's reads: this Device's operations by its incarnation, and its custody, naming `active` when one runs.
+  const device = [...inventory.slots.flatMap(slot => slot.devices), ...inventory.unboundDevices].find(item => item.metadata.name === name);
+  if (device) {
+    client.setQueryData(deviceOperationsKey(device), { records: (operations ?? []).filter(record => record.device === name), unreadable });
+    client.setQueryData([...POWER_QUERY_KEY, 'custody', name, device.metadata.uid], active ? { metadata: { name }, spec: { deviceRef: { name }, holder: { type: 'Service' }, fence: 4, activeOperation: { kind: active.kind, name: active.name, fence: 4, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline, creator: { username: 'staff@example.com' } } } } : null);
+  }
   // The customer Machine that holds the server, as its project serves it.
   if (machine) client.setQueryData(heldMachineKey({ project: 'example-project-alpha', namespace: machine.metadata.namespace, name: machine.metadata.name }), machine);
   // The host labels a project "Organization / Project".
@@ -143,7 +150,7 @@ describe('Server page: header and cards', () => {
     const ops = fixtureDeviceOperations(Date.now());
     const stalled = { ...operationRecord(ops.stalled.kind, ops.stalled.raw), device: HEALTHY };
     const failed = { ...operationRecord(ops.failed.kind, ops.failed.raw), device: HEALTHY };
-    show(HEALTHY, { operations: [failed, stalled] });
+    show(HEALTHY, { operations: [failed, stalled], active: stalled });
     const header = within(screen.getByTestId('fleet-plugin-server-header'));
     const banner = header.getByTestId('fleet-plugin-operation-banner');
     expect(banner).toHaveAttribute('data-state', 'stalled');
@@ -165,6 +172,18 @@ describe('Server page: header and cards', () => {
     }
     show(HEALTHY, { operations: [] });
     expect(screen.queryByTestId('fleet-plugin-operation-banner')).toBeNull();
+  });
+
+  it('does not read a listed run as running when custody names none', () => {
+    const ops = fixtureDeviceOperations(Date.now());
+    show(HEALTHY, { operations: [{ ...operationRecord(ops.stalled.kind, ops.stalled.raw), device: HEALTHY }] });
+    expect(screen.queryByTestId('fleet-plugin-operation-banner')).toBeNull();
+  });
+
+  it('says the operations could not be read, rather than nothing', () => {
+    show(HEALTHY, { operations: [], unreadable: ['DeviceWipe'] });
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveAttribute('data-state', 'unreadable');
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveTextContent(OPERATION_BANNER_WORDS.unreadable);
   });
 
   it('ends the History card with All operations, filtered to this server', () => {
