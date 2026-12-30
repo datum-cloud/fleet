@@ -356,15 +356,10 @@ export const MACHINE_PAGE_WORDS = {
   },
   history: {
     title: 'History',
-    incomplete: "This may be incomplete. The machine's installs couldn't be read.",
-    loading: 'Loading installs',
-    created: 'Machine requested',
-    accepted: 'Request accepted',
-    assigned: 'Server assigned',
-    requested: (image: string) => `${image} requested`,
-    /** How the install ended, by its outcome's label. */
-    ended: (image: string, outcome: string) => `${image} · ${outcome}`,
-    released: 'Release requested',
+    /** The feed's accessible name. */
+    label: 'Machine history',
+    empty: 'Nothing recorded in the last 30 days.',
+    viewAll: 'View all activity',
   },
 } as const;
 

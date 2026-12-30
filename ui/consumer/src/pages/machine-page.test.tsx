@@ -1,5 +1,5 @@
 // The parts of the machine's page that read the fixtures as a whole: the
-// status chip, the server drawing, the readings and the history.
+// status chip, the server drawing and the readings.
 
 import MachineDetail from './machine-detail';
 import * as api from '../lib/api';
@@ -149,13 +149,12 @@ describe('a machine that lost its server', () => {
     expect(document.body).not.toHaveTextContent(/not installed|dedicated to you|disk/i);
   });
 
-  it('shows no OS of a server taken back, and records how its install ended', () => {
+  it('shows no OS of a server taken back', () => {
     open('os-server-taken-back');
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.server.none);
     expect(screen.getByTestId('fleet-plugin-machine-hold')).toHaveTextContent(PAGE.hold.reclaimed);
     expect(screen.queryByTestId('fleet-plugin-machine-elapsed')).toBeNull();
     expect(screen.queryByTestId('fleet-plugin-os-card')).toBeNull();
-    expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.NotAccepted.customer));
   });
 
   it('shows no login of an earlier install, also while it is released', () => {
@@ -163,7 +162,6 @@ describe('a machine that lost its server', () => {
     vi.mocked(api.useInstalls).mockReturnValue({ data: [{ ...install, machineUID: 'uid-lost' }], error: null } as never);
     for (const name of ['custody-lost', 'custody-lost-releasing']) {
       const { unmount } = open(name, { uid: 'uid-lost' });
-      expect(screen.getByTestId('fleet-plugin-machine-history')).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.Installed.customer));
       expect(document.body).not.toHaveTextContent(/ssh /);
       unmount();
     }
@@ -414,22 +412,5 @@ describe('the readings', () => {
     expect(raw?.status?.power?.state).toBe('On');
     expect(machineOf('os-taken-back').powerObserved).toBeUndefined();
     expect(machineOf('os-none').powerObserved).toBe('On');
-  });
-});
-
-describe('the history card', () => {
-  it('says it may be incomplete when the installs could not be read', () => {
-    vi.mocked(api.useInstalls).mockReturnValue({ data: undefined, error: new ApiError(500, 'x') } as never);
-    open('os-installed');
-    const history = screen.getByTestId('fleet-plugin-machine-history');
-    expect(within(history).getByRole('status')).toHaveTextContent('This may be incomplete.');
-    expect(history).toHaveTextContent('Machine requested');
-  });
-
-  it('lists the installs with their image, and no note once they are read', () => {
-    open('os-installed');
-    const history = screen.getByTestId('fleet-plugin-machine-history');
-    expect(within(history).queryByRole('status')).toBeNull();
-    expect(within(history).getAllByRole('listitem')[0]).toHaveTextContent(PAGE.history.ended('Debian 12', INSTALL_RESULT_WORDS.Installed.customer));
   });
 });

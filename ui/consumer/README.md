@@ -66,11 +66,15 @@ From the top:
    and drives only in their cards. Power is the
    shared power reading described under [Power](#power).
    Without a server no power state shows, here, in the server card or in the
-   list, even if Fleet still reports one. History lists only recorded times: the
-   Machine's creation, its Accepted and Bound conditions while True, each of its
-   installs when it was requested and how it ended, and its release. A
-   condition's time is only its last change. Nothing records who asked, so it
-   doesn't say. When the installs can't be read it says it may be incomplete.
+   list, even if Fleet still reports one. History is the platform's Activity
+   feed (datum-ui `Activity`, which the portal shares lazily), compact under day
+   headers, with the last 30 days of entries about the Machine or one of its
+   installs. The sentences are the ones Fleet's ActivityPolicies write. Each
+   operation is one row: an install's request folds into its result, which
+   already names the requester and adds an outcome other than success ("· Install
+   failed"), and a release reads "You released web-1". The customer's own entries
+   read "You", from the `currentUser` the portal passes. A Machine name opens its
+   page; a row and **View all activity** open the project's Activity page.
 
 The chip says **Running** only when a current power reading says on and the
 Machine's OS status is Installed, **Ready for an operating system** only when

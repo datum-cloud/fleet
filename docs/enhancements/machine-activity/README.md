@@ -58,12 +58,13 @@ who asked. Nothing about a released Machine stays readable. The
 [Activity policies](../../development/activity-policies.md) record what exists.
 
 Status: the request sentences of the Machine and Installation policies, the
-event rules, and the install, replace, erase and release result Events are
+event rules, the install, replace, erase and release result Events, and the
+cloud portal's History feed with the install and release fold are
 **implemented and tested**; see [result
 entries](../../development/activity-policies.md#result-entries). Proposed:
 the label stamp in admission (request sentences name the image until it
 lands), the remaining result reasons, "Datum" in the provider kinds' policies,
-and the portal's fold. Datum writes core/v1 Events, which the Activity service
+the restart fold, and the spinner on a row that still runs. Datum writes core/v1 Events, which the Activity service
 reads as it reads `events.k8s.io/v1` ones; the event rules match the reporter
 through `actor`, which both shapes set.
 
@@ -667,6 +668,8 @@ Compare the Installation's `outcome.result` time with its Event's
 - 2026-12-28: Drafted the Machine activity design for datum-cloud/fleet#940.
 - 2026-12-29: Implemented the Machine and Installation request sentences, the
   event rules, and the install, replace, erase and release result Events.
+- 2026-12-29: The cloud portal's Machine page shows History from the Activity
+  feed, folding each install and release into one row.
 
 ## Drawbacks
 

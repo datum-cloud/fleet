@@ -1,5 +1,6 @@
 import { InstallDialog, type InstallRequest } from '../components/install-dialog';
-import { Details, History } from '../components/machine-facts';
+import { Details } from '../components/machine-facts';
+import { MachineHistory, type PluginCurrentUser } from '../components/machine-history';
 import { MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
 import { OperatingSystemSlot } from '../components/operating-system-card';
@@ -10,7 +11,6 @@ import { NetworkCard } from '../components/network-card';
 import { ServerCard } from '../components/server-card';
 import { StorageCard } from '../components/storage-card';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
-import { machineHistory } from '../history';
 import { canInstall, hasRunningJob } from '../installs';
 import { osInstalling } from '../../../shared/machine-status';
 import { When } from '../../../shared/ui';
@@ -80,7 +80,8 @@ function canPower(machine: MachineDetailModel, offerings: CatalogOffering[] | un
   return !!offerings?.find((o) => o.className === machine.machineClass)?.powerControl;
 }
 
-export default function MachineDetail() {
+/** The host passes `currentUser`, so the customer's own History rows read "You". */
+export default function MachineDetail({ currentUser }: { currentUser?: PluginCurrentUser }) {
   const { projectId, machineName } = useParams<{ projectId: string; machineName: string }>();
   const base = usePluginBase();
   const { data, isLoading, error, refetch } = useMachine(projectId, machineName);
@@ -192,9 +193,12 @@ export default function MachineDetail() {
           {hasServer(machine) && <Readings />}
           <div className="grid items-start gap-4 lg:grid-cols-2">
             <Details machine={machine} />
-            <History
-              events={machineHistory(machine, installs, images)}
-              installs={installsRead.error ? 'failed' : installs ? 'read' : 'loading'}
+            <MachineHistory
+              projectId={projectId ?? ''}
+              machine={machine}
+              installs={installs}
+              installsRead={!!installs || !!installsRead.error}
+              currentUser={currentUser}
             />
           </div>
         </>

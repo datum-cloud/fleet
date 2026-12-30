@@ -76,6 +76,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
           '@datum-cloud/datum-ui/tooltip': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/typography': { singleton: true, requiredVersion: false },
           '@datum-cloud/datum-ui/utils': { singleton: true, requiredVersion: false },
+          // The host shares the Activity feed lazily (DATUM_UI_SHARED_LAZY): it
+          // loads the first time a plugin imports it, and is still the host's copy.
+          '@datum-cloud/datum-ui/activity': { singleton: true, requiredVersion: false },
         },
       }),
     ],
