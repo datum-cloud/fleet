@@ -519,8 +519,8 @@ The [acceptance inventory](acceptance-tests.md) covers policy sentences,
 admission, Event writes against a real API server, the fold and the portal.
 The policy sentences, the records that make no entry, the requests without
 bodies, customer words, one Event per fact, the Activity outage and the
-release order are implemented; the label stamp, the fold and the portal are
-not.
+release order are implemented, and so are the fold and the cloud portal's
+History. The label stamp is not.
 
 ## Production readiness review questionnaire
 

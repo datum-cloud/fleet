@@ -63,9 +63,9 @@ controller or real provider effects yet. The implemented subset and gaps are rec
 Each Machine reports its power with the time it was read, and keeps its
 power setting. Each Machine reports one OS status. Each ended Installation
 says how it ended, whose side the problem is on, what it did to the disk, and
-whether trying again is safe. Still proposed: the Machine's drive bays and
-health, and the cloud portal, the staff portal and `datumctl metal` reading
-these answers and keeping no rules of their own.
+whether trying again is safe. The cloud portal reads these answers and keeps
+no rules of its own. Still proposed: the Machine's drive bays and health, and
+the staff portal and `datumctl metal` reading these answers the same way.
 
 ## Motivation
 
@@ -819,8 +819,8 @@ contract](#galactic-vpc-api-integration) defines how Fleet uses those results.
 ##### OS status
 
 Implemented. `status.operatingSystem` is the one OS status every reader uses.
-Proposed: the cloud portal's Machine page and list, `datumctl metal` and the
-staff portal read it, and none of them derives the OS from Installations. The
+The cloud portal's Machine page and list read it and derive nothing from
+Installations. Proposed: `datumctl metal` and the staff portal do the same. The
 block holds no IDs, digests, sites or provider names, and every time in it is a
 whole second.
 
@@ -1250,8 +1250,8 @@ records preserve identities and revision history through deletion and name reuse
 
 ##### How an Installation ended
 
-Implemented, except that the command line and cloud portal still keep their
-own lists of reasons and advice. Before, unrelated install failures shared one
+Implemented, except that the command line still keeps its own list of reasons
+and advice. Before, unrelated install failures shared one
 reason and message, and the disk read unchanged only when the install was never
 sent, was withdrawn, or the installer failed before writing. This design gives an ended Installation one
 `outcome` block in customer words and removes `status.disk`, with its `Installed`
@@ -2379,6 +2379,10 @@ correctness violations.
   `completedAt` on every final result, the customer install steps, waiting
   reasons on `Ready`, and the `Replaced` phase. `Installation.status.disk` is
   removed. The portals and the command line keeping no rules of their own
+  remain proposed.
+- 2026-12-30: The cloud portal reads the OS status, the outcome, the power
+  reading and setting, the drive summary and erase progress, and keeps no
+  rules of its own. The staff portal and the command line doing the same
   remain proposed.
 
 ## Drawbacks

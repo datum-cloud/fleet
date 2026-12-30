@@ -48,8 +48,8 @@ datum-cloud/fleet#931 and datum-cloud/fleet#932, the operation also:
 - reports, for a wipe, each drive's erase as well as its step.
 
 A customer's Installation shows five steps, from Waiting for the site to
-First boot, with each step's state and duration. Still proposed: the portals
-read the new fields.
+First boot, with each step's state and duration. The cloud portal shows them.
+Still proposed: the staff portal reads them.
 
 Progress is shown, never trusted. Only the checked result decides how an
 operation ended. Sections below mark what is proposed.
@@ -818,3 +818,5 @@ reorder and repeat handoff reads, and lose reads between steps.
 - 2026-12-29: Implemented the customer block: the five customer steps on the
   Installation, `outcome.stoppedAt`, and the waiting reasons on its `Ready`
   condition. The portals reading them remains proposed.
+- 2026-12-30: The cloud portal shows the customer steps, the waiting reasons
+  and each drive's erase. The staff portal reading them remains proposed.
