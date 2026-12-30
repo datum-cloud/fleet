@@ -28,8 +28,11 @@ export default function MachineList() {
   const [releasing, setReleasing] = useState<string>();
   // The statuses read the installs, as each Machine's page does; so does the Release dialog.
   const installsRead = useProjectInstalls(projectId);
-  const installs = installsRead.data;
-  const rows = useMemo(() => machines && machineRows(machines, installs, !installsRead.error), [machines, installs, installsRead.error]);
+  // A 403 is an answer: no installs, as on a Machine's page. Another failure keeps the last read, which is not current.
+  const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
+  const installs = installsRefused ? undefined : installsRead.data;
+  const installsCurrent = !installsRead.error;
+  const rows = useMemo(() => machines && machineRows(machines, installs, installsCurrent), [machines, installs, installsCurrent]);
   const releasingMachine = machines?.find((machine) => machine.name === releasing);
   const [deploy, setDeploy] = useState<DeployState>();
   const startRelease = useCallback((machine: MachineRow) => setReleasing(machine.name), []);

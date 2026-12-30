@@ -7,7 +7,7 @@ import { fixtureInstallList } from '../lib/install-fixtures';
 import { toInstall } from '../installs';
 import { FILTER_FNS, machineRows, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachineDetail as toMachine } from '../types';
-import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -287,6 +287,13 @@ describe('MachineList', () => {
     expect(within(table).getByText('web-1')).toBeInTheDocument();
   });
 
+  it('keeps the Status choices in one order, whatever the row order', () => {
+    const rows = machineRows(fixtureMachines.list().map(toMachine), fixtureInstallList().map(toInstall), true);
+    const labels = statusOptions(rows).map((o) => o.label);
+    expect(statusOptions([...rows].reverse()).map((o) => o.label)).toEqual(labels);
+    expect(labels).toContain(PAGE.running);
+  });
+
   it('filters by the status the row shows', () => {
     expect(FILTER_FNS.status('Running', 'Running')).toBe(true);
     expect(FILTER_FNS.status('Assigned', 'Running')).toBe(false);
@@ -470,6 +477,20 @@ describe('MachineList', () => {
     expect(api.useReleaseMachine).toHaveBeenCalledWith('demo-project');
     await waitFor(() => expect(releaseMock).toHaveBeenCalledWith('example'));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it.each([
+    ['read', { data: fixtureInstallList().map(toInstall), error: null }, true],
+    ['refused', { data: fixtureInstallList().map(toInstall), error: new ApiError(403, 'x') }, false],
+  ])('warns on Release that an install is running when the installs are %s: %s', async (_, read, warns) => {
+    vi.mocked(api.useProjectInstalls).mockReturnValue(read as never);
+    const raw = fixtureMachines.list().find(({ metadata }) => metadata.name === 'os-starting');
+    mockResult({ data: [toMachine(raw as never)] });
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: 'Release os-starting' }));
+    const dialog = await screen.findByRole('dialog');
+    if (warns) expect(dialog).toHaveTextContent(INSTALL_WORDS.releaseNote);
+    else expect(dialog).not.toHaveTextContent(INSTALL_WORDS.releaseNote);
   });
 
   it('offers no release for a machine that is already releasing', () => {

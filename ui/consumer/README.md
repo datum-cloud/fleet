@@ -133,8 +133,8 @@ whole list. Leaving the page cancels the read. A Machine whose status is only
 partly written stays in the list, with the missing parts blank.
 
 A list is read again every 10 seconds, or every 3 seconds while a Machine in it
-is still changing. The list's installs are read the same way, faster while one
-of them is active. Each page of 100 adds that much again, up to 60 seconds: 250
+is still changing. The list's installs are read every 10 seconds, by the same
+page rule, and no longer once the project refuses them. Each page of 100 adds that much again, up to 60 seconds: 250
 Machines are read every 30 seconds, or every 9 while one is changing. The
 catalog counts the longer of classes and profiles. A Machine's own page always
 uses 10 and 3 seconds. Coming back to the tab reads the Machines at once, and so

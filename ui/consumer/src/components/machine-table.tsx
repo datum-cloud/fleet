@@ -201,12 +201,16 @@ const sortedOptions = (values: Iterable<string>): FilterOption[] =>
 
 /**
  * Status choices are the statuses the listed machines show, in the order of
- * the machine words behind them. Two machines that read the same are one choice.
+ * the machine words behind them, then by name, so a poll never reorders them.
+ * Two machines that read the same are one choice.
  */
 export function statusOptions(machines: MachineRow[]): FilterOption[] {
   const order = Object.keys(MACHINE_WORDS);
-  const sorted = [...machines].sort((a, b) => order.indexOf(a.word) - order.indexOf(b.word));
-  return [...new Set(sorted.map((m) => m.status))].map((w) => ({ label: w, value: w }));
+  const rank = new Map<string, number>();
+  for (const m of machines) rank.set(m.status, Math.min(rank.get(m.status) ?? Infinity, order.indexOf(m.word)));
+  return [...rank.keys()]
+    .sort((a, b) => (rank.get(a) as number) - (rank.get(b) as number) || a.localeCompare(b))
+    .map((w) => ({ label: w, value: w }));
 }
 
 /** The Status filter compares the status the row shows. */

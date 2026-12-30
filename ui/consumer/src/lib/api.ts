@@ -1,5 +1,5 @@
 import { ApiError } from './api-error';
-import { installsChanging, isActive, toImage, toInstall, type Install, type OsImage } from '../installs';
+import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
 import {
   SSH_KEYS_BOOTSTRAP,
@@ -351,14 +351,21 @@ export function useInstalls(
   });
 }
 
-/** Every Installation in the project, for the Machines list. Read faster while one of them is active. */
+/** The list's installs keep the base interval, by page; a 403 stops them. */
+export const projectInstallsInterval = (data: Install[] | undefined, error: unknown): number | false =>
+  error instanceof ApiError && error.status === 403 ? false : pollInterval(REFETCH_INTERVAL_MS, pagesOf(data));
+
+/**
+ * Every Installation in the project, for the Machines list. Its own key, so it
+ * keeps its own interval beside a Machine page's read; an install's change
+ * invalidates both. A 403 is an answer, so the list stops asking.
+ */
 export function useProjectInstalls(projectId: string | undefined): UseQueryResult<Install[], ApiError> {
   return useQuery({
-    queryKey: installsKey(projectId),
+    queryKey: [...installsKey(projectId), 'list'],
     enabled: !!projectId,
     queryFn: ({ signal }) => fetchInstalls(projectId as string, signal),
-    refetchInterval: ({ state: { data } }) =>
-      pollInterval(data?.some(isActive) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data)),
+    refetchInterval: ({ state: { data, error } }) => projectInstallsInterval(data, error),
     ...MACHINE_QUERY,
   });
 }
