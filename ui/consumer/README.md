@@ -145,15 +145,14 @@ dialog closes without waiting for it. When a refresh fails, the page keeps what
 it last read and says it couldn't refresh it. A 403, or a 404 on a Machine's
 page, replaces it.
 
-Deploying creates a Machine in the `default` namespace for the chosen
-class, profile and location, with its power unmanaged. Every choice names its
-class, profile and location. Each class is offered in the Locations its
+Deploying creates a Machine in the `default` namespace for the chosen class,
+profile and location, with its power unmanaged. Every choice names its class,
+profile and location. Each class is offered in the Locations its
 `status.resolvedClass.locations` lists, where its offering has servers this
-project could get. A class that lists none offers nothing. It allocates
-hardware only;
-an operating system is installed afterwards, from the Machine's page. Creating a
-Machine reserves nothing: it lists as Waiting for capacity or Pending until
-Fleet assigns a server.
+project could get. A class that lists none offers nothing. It allocates hardware
+only; an operating system is installed afterwards, from the Machine's page.
+Creating a Machine reserves nothing: it lists as Waiting for capacity or Pending
+until Fleet assigns a server.
 
 **Deploy machine** (or a profile card, which picks the profile) opens a dialog
 that asks for a profile and location and a name, shows the profile's hardware
