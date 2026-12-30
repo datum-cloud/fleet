@@ -1912,8 +1912,14 @@ export const OPERATION_BANNER_WORDS = {
   stopping: (noun: string) => `${noun} stopping`,
   stalled: (noun: string) => `${noun} stalled`,
   overdue: (noun: string) => `${noun} overdue`,
-  /** An ended lead: "Install failed". */
+  /**
+   * An ended lead: "Install failed". An install's Unknown reads "not
+   * confirmed", the word INSTALL_RESULT_WORDS uses for the same outcome.
+   * Wipes, BMC resets and qualifications have no result table yet, so they
+   * keep "result unknown".
+   */
   ended: { Failed: 'failed', Refused: 'refused', Unknown: 'result unknown', Interrupted: 'interrupted', Stopped: 'stopped' } as Record<string, string>,
+  endedByKind: { DeviceInstallation: { Unknown: 'not confirmed' } } as Partial<Record<string, Record<string, string>>>,
   /** After an ended lead, muted: "at Writing image". */
   at: (step: string) => `at ${step}`,
   soFar: (duration: string) => `${duration} so far`,
@@ -1921,8 +1927,8 @@ export const OPERATION_BANNER_WORDS = {
   /** Before an absolute time. */
   mustFinishBy: 'Must finish by',
   wasDue: 'Was due',
-  /** An ended operation's disk effect. */
-  disk: { NothingSent: 'Nothing sent', Unchanged: 'Disk unchanged', MayHaveChanged: 'Disk may have changed', Written: 'Disk written' } as Record<string, string>,
+  /** An ended operation's disk effect, from DISK_EFFECT_WORDS's label: "Disk may have changed", "Nothing sent". */
+  disk: (effect: string, label: string) => (effect === 'NothingSent' ? label : `Disk ${label.charAt(0).toLowerCase()}${label.slice(1)}`),
   /** status.waiting.reason, as staff read it. */
   waitingFor: {
     PredecessorInstalling: 'Waiting for the install before it',

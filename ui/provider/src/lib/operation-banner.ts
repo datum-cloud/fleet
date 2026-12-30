@@ -91,11 +91,11 @@ export function operationBanner(record: OperationRecord | undefined, now: number
       return { state: 'ended', tone: 'danger', lead: `${words.noun} ${W.ended.Failed}`, details: record.finishedAt ? [{ at: record.finishedAt }] : [], ...(record.message && { tip: record.message }), record };
     }
     if (!outcome || outcome.result === 'Succeeded' || outcome.result === 'Cancelled') return undefined;
-    const disk = outcome.disk && W.disk[outcome.disk.effect];
+    const disk = outcome.disk && W.disk(outcome.disk.effect, outcome.disk.label);
     return {
       state: 'ended',
       tone: outcome.result === 'Failed' ? 'danger' : 'warning',
-      lead: `${words.noun} ${W.ended[outcome.result] ?? outcome.result.toLowerCase()}`,
+      lead: `${words.noun} ${W.endedByKind[record.kind]?.[outcome.result] ?? W.ended[outcome.result] ?? outcome.result.toLowerCase()}`,
       ...(outcome.stoppedAtLabel && { at: W.at(outcome.stoppedAtLabel) }),
       details: [...(disk ? [{ text: disk }] : []), ...(outcome.endedAt ? [{ at: outcome.endedAt }] : [])],
       ...(outcome.nextMessage && { next: outcome.nextMessage }),

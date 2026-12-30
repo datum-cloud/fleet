@@ -85,7 +85,7 @@ describe('operationBanner: ended operations', () => {
     ['failed', 'Install failed', 'at Writing image', ['Disk may have changed'], 'danger'],
     ['refused', 'Wipe refused', undefined, ['Nothing sent'], 'warning'],
     ['interrupted', 'Qualification interrupted', 'at Powering on', ['Disk unchanged'], 'warning'],
-    ['unknown', 'Install result unknown', 'at Writing image', ['Disk may have changed'], 'warning'],
+    ['unknown', 'Install not confirmed', 'at Writing image', ['Disk may have changed'], 'warning'],
     ['stopped', 'Wipe stopped', 'at Erasing', ['Disk may have changed'], 'warning'],
   ];
   it.each(ENDED)('reads %s as "%s", the step it stopped at, the disk and the end', (key, lead, at, disk, tone) => {
@@ -96,6 +96,11 @@ describe('operationBanner: ended operations', () => {
     expect(text(view.details)).toEqual([...disk, `@${raw.finishedAt}`]);
     // Next is the API's sentence as written, or none.
     expect(view.next).toBe(raw.outcome!.nextMessage);
+  });
+
+  it('keeps "result unknown" for a kind with no result table, such as a wipe', () => {
+    const unknown = record('unknown');
+    expect(operationBanner({ ...unknown, kind: 'DeviceWipe' }, NOW)).toMatchObject({ lead: 'Wipe result unknown' });
   });
 
   it.each(['succeeded', 'cancelled', 'bmcReset'] as const)('shows no banner for %s', (key) => {
