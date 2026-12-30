@@ -118,7 +118,7 @@ server's architecture and firmware mode. A new definition must carry an
 [image label](machine-images.md#image-labels), which the Installation keeps
 after the image is gone. The manager can install a customer's
 [SSH public keys](machine-images.md#ssh-public-keys) and report the login, but
-the customer portal does not offer keys yet. The CRD takes them only with
+the cloud portal asks for them when it installs. The CRD takes them only with
 `bootstrapConfigRef.name: ssh-authorized-keys`. The simulator uses the sealed
 bootstrap store. Federation and guest seed delivery are exercised only by
 isolated tests, not enabled in deployments.
