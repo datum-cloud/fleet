@@ -4,7 +4,7 @@ import { FLEET_SHARED_CSS } from '../../../shared/ui';
 // shared components (chips, amber and red text, steps, commands, drives). The plugin has no
 // CSS build, so they ship inline, as network-services-operator's NLB pages do.
 // Colours come from the host theme's variables, so dark mode follows.
-const FLEET_CSS = `
+export const FLEET_CSS = `
 .fleet-eyebrow { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .fleet-accent { color: var(--btn-primary); }
 .fleet-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; border-radius: 9999px; background: var(--muted-foreground); }
@@ -13,6 +13,8 @@ const FLEET_CSS = `
 .fleet-dot[data-tone="ok"] { background: var(--foreground); }
 .fleet-dot[data-tone="warning"] { background: var(--warning); }
 .fleet-dot[data-tone="danger"] { background: var(--destructive); }
+/* The OS column's cap in the Machines list; the host has no max-w-44 utility. */
+.fleet-os-cell { min-width: 0; max-width: 11rem; }
 .fleet-profile-grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); }
 /* A tinted card for the one step the page asks for. */
 .fleet-next { background: color-mix(in srgb, var(--btn-primary) 10%, var(--card)); border-color: color-mix(in srgb, var(--btn-primary) 35%, var(--border)); }
