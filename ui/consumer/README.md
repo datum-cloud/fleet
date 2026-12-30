@@ -69,12 +69,13 @@ From the top:
    list, even if Fleet still reports one. History is the platform's Activity
    feed (datum-ui `Activity`, which the portal shares lazily), compact under day
    headers, with the entries about the Machine or one of its installs since it
-   was created, at most 30 days back. The sentences are the ones Fleet's ActivityPolicies write. Each
-   operation is one row: an install's request folds into its result, which
-   already names the requester and adds an outcome other than success ("· Install
-   failed"), and a release reads "You released web-1". The customer's own entries
-   read "You", from the `currentUser` the portal passes. A Machine name opens its
-   page; a row and **View all activity** open the project's Activity page.
+   was created, at most 30 days back. The sentences are the ones Fleet's
+   ActivityPolicies write. Each operation is one row: an install's request folds
+   into its result, which already names the requester and adds an outcome other
+   than success ("· Install failed"), and a release reads "You released web-1".
+   The customer's own entries read "You", from the `currentUser` the portal
+   passes. A Machine name opens its page; a row and **View all activity** open
+   the project's Activity page.
 
 The chip says **Running** only when a current power reading says on and the
 Machine's OS status is Installed, **Ready for an operating system** only when
