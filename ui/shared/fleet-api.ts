@@ -317,6 +317,11 @@ export interface Machine {
     currentInstallationRef?: LocalReference;
     /** What is on the disk, and the install that waits or runs. Absent while the Machine holds no server. */
     operatingSystem?: MachineOperatingSystem;
+    /**
+     * The server's own addresses, from the provider's inventory: primary
+     * first, then IPv4 before IPv6. Absent while the Machine holds no server.
+     */
+    addresses?: MachineAddress[];
     network?: { revision?: string; interfaces?: NetworkInterfaceStatus[] };
     /**
      * The server's power. A reading older than ten minutes keeps its state but
@@ -331,6 +336,24 @@ export interface Machine {
     /** RequestResolved, Accepted, Bound, NetworkReady and Ready. */
     conditions?: Condition[];
   };
+}
+
+export type AddressFamily = 'IPv4' | 'IPv6';
+
+/** One Machine status.addresses entry: a bare IP and its prefix length. */
+export interface MachineAddress {
+  address: string;
+  prefixLength: number;
+  family: AddressFamily;
+  primary?: boolean;
+}
+
+/** One Device spec.addresses entry: an address in CIDR form, on an interface when recorded. */
+export interface DeviceAddress {
+  address: string;
+  family: AddressFamily;
+  interface?: string;
+  primary?: boolean;
 }
 
 /** An image as the catalog labelled it when the install was admitted. */
@@ -412,6 +435,8 @@ export interface Device {
     serviceAssociations?: { serviceRef: ExternalReference; componentID: string }[];
     bmc?: { endpoint: string };
     interfaces?: { name: string; macAddress?: string }[];
+    /** The server's addresses as the provider's inventory records them. */
+    addresses?: DeviceAddress[];
     unmappedMACAddresses?: string[];
     // lifecycle defaults to Active. Active and Decommissioning move between
     // each other, Decommissioning moves to Retired, and Retired is terminal.

@@ -955,6 +955,9 @@ export const SERVER_PAGE = {
       link: 'Link',
       speed: 'Speed',
       none: 'No interfaces recorded.',
+      addresses: 'Addresses',
+      address: 'Address',
+      primary: 'Primary',
     },
     hardware: {
       title: 'Hardware',
@@ -2186,6 +2189,10 @@ export const NETWORK_WORDS = {
   },
   details: (port: string) => `Details of ${port}`,
   none: 'No ports reported',
+  /** The server's own addresses, above its ports. */
+  addresses: 'Addresses',
+  /** A muted mark on the address to connect to, never a pill. */
+  primary: 'Primary',
 } as const;
 
 /** The Storage card: one row per drive, numbered as the bays of the server's front. */

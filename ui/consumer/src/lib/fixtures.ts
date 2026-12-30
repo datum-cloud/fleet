@@ -167,7 +167,15 @@ export const FIXTURE_MACHINES: RawMachine[] = [
       finalizers: [MACHINE_FINALIZER],
     },
     spec: { ...SPEC, powerState: 'On' },
-    status: { ...BOUND_STATUS, power: { state: 'On', observedAt: new Date(Date.now() - 30_000).toISOString() } },
+    status: {
+      ...BOUND_STATUS,
+      power: { state: 'On', observedAt: new Date(Date.now() - 30_000).toISOString() },
+      // The server's own addresses, from the provider's inventory.
+      addresses: [
+        { address: '203.0.113.30', prefixLength: 24, family: 'IPv4', primary: true },
+        { address: '2001:db8:30::30', prefixLength: 64, family: 'IPv6' },
+      ],
+    },
   },
 ];
 
