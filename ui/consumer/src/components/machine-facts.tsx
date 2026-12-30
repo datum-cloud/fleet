@@ -1,4 +1,3 @@
-import { driveSummary } from '../hardware';
 import type { HistoryEvent } from '../history';
 import { hasServer, machinePower, type MachineDetail } from '../types';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
@@ -7,7 +6,6 @@ import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import type { ReactNode } from 'react';
 
 const WORDS = MACHINE_PAGE_WORDS.details;
-const SERVER = MACHINE_PAGE_WORDS.server;
 const HISTORY = MACHINE_PAGE_WORDS.history;
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -24,12 +22,10 @@ const Note = ({ children, warn }: { children: ReactNode; warn?: boolean }) => (
 );
 
 export function Details({ machine }: { machine: MachineDetail }) {
-  const { acceptedProfile, machineProfile, createdAt, interfaces } = machine;
+  const { acceptedProfile, machineProfile, createdAt } = machine;
   // As on the server card, only a server the Machine has now is described.
   const held = hasServer(machine);
   const hardware = held ? machine.hardware : undefined;
-  // One with no address that is ready says nothing the customer can use.
-  const shown = interfaces.filter(({ addresses, ready }) => addresses.length > 0 || ready !== 'True');
   const now = useNow();
   const power = machinePower(machine, now);
   return (
@@ -43,21 +39,6 @@ export function Details({ machine }: { machine: MachineDetail }) {
           </Row>
           <Row label={WORDS.class}>{machine.machineClass}</Row>
           {!!hardware?.gpus.length && <Row label={WORDS.gpus}>{hardware.gpus.map((gpu) => <span key={gpu}>{gpu}</span>)}</Row>}
-          {!!hardware?.drives.length && <Row label={WORDS.drives}>{driveSummary(hardware.drives, SERVER.sizeNotReported)}</Row>}
-          {shown.length > 0 && (
-            <Row label={WORDS.interfaces}>
-              {shown.map(({ name, network, addresses, ready }, index) => (
-                <span key={index} className="flex min-w-0 flex-col items-start gap-1" data-testid={`fleet-plugin-interface-${name ?? index}`}>
-                  <span>{[name ?? WORDS.unnamedInterface, network].filter(Boolean).join(' · ')}</span>
-                  {addresses.map((address) => (
-                    <span key={address} className="font-mono text-xs break-all select-all">{address}</span>
-                  ))}
-                  {addresses.length === 0 && <Note>{WORDS.noAddress}</Note>}
-                  {ready !== 'True' && <Note warn>{WORDS.notReady}</Note>}
-                </span>
-              ))}
-            </Row>
-          )}
           {held && power && (
             <Row label={WORDS.power}>
               <PowerReading power={power} now={now} />

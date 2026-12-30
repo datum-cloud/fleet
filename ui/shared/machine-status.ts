@@ -8,7 +8,7 @@
 // The components in ./ui render what these return.
 
 import { findCondition, type Condition } from './conditions';
-import type { MachineDrive, MachineOperatingSystem, MachineOSImage, Machine, PowerState } from './fleet-api';
+import type { Hardware, MachineDrive, MachineOperatingSystem, MachineOSImage, Machine, NetworkInterfaceStatus, PowerState } from './fleet-api';
 import type { Installation, InstallationProgress } from './installation-api';
 import {
   CAUSE_SIDE_WORDS,
@@ -17,9 +17,11 @@ import {
   ERASE_STEP_WORDS,
   INSTALL_RESULT_WORDS,
   INSTALL_STEP_WORDS,
+  NETWORK_ATTACH_STEPS,
   OPERATION_RESULT_WORDS,
   OS_STATE_WORDS,
   type DiskEffectKey,
+  type EraseStepKey,
   type InstallResultKey,
   type InstallStepKey,
   type OperationResultKey,
@@ -540,8 +542,114 @@ export function readDrive(drive: MachineDrive, audience: Audience = 'customer'):
   };
 }
 
-/** The release erase's customer step, as a label. */
-export function readEraseStep(machine: Pick<Machine, 'status'>, audience: Audience = 'customer'): string | undefined {
+// ---- Release erase (Machine status.release.erase and each drive's erase) ----
+
+/** The four customer steps of a release erase, in order. */
+export const ERASE_STEPS: readonly EraseStepKey[] = ['Preparing', 'StartingEraser', 'Erasing', 'Verifying'];
+
+export interface EraseView {
+  /** The four customer steps: those before the reported one done, it running, the rest pending. All done once proven. */
+  steps: StepsView;
+  /**
+   * The wipe's checked result proved the erase: the step is gone and every
+   * drive reads Erased. Per-drive progress alone never proves it.
+   */
+  proven: boolean;
+}
+
+/**
+ * A release erase as its customer steps. Undefined until the erase reports a
+ * step, and after one that ended without proof. Fleet reports only the
+ * current step, so the steps carry no times.
+ */
+export function readErase(machine: Pick<Machine, 'status'>, audience: Audience = 'customer'): EraseView | undefined {
   const step = machine.status?.release?.erase?.step;
-  return has(ERASE_STEP_WORDS, step) ? ERASE_STEP_WORDS[step][audience] : undefined;
+  const drives = machine.status?.storage?.drives ?? [];
+  const proven = !step && drives.length > 0 && drives.every((drive) => drive.erase?.state === 'Erased');
+  const at = has(ERASE_STEP_WORDS, step) ? ERASE_STEPS.indexOf(step) : -1;
+  if (!proven && at < 0) return undefined;
+  const steps = ERASE_STEPS.map((name, index) => ({
+    name,
+    label: ERASE_STEP_WORDS[name][audience],
+    state: (proven || index < at ? 'Done' : index === at ? 'Running' : 'Pending') as StepStateKey,
+  }));
+  return { steps: { steps, current: proven ? -1 : at, reportExpected: false, stalled: false, overdue: false, omitted: 0 }, proven };
+}
+
+// ---- Network ports (allocated hardware interfaces and Machine status.network) ----
+
+/** Where a port stands: attached and ready, attaching, failed to attach, or with nothing attached. */
+export type PortState = 'connected' | 'waiting' | 'failing' | 'none';
+
+export interface PortAddressView {
+  address: string;
+  family?: string;
+  /** An external address: reachable from the internet. */
+  public: boolean;
+  primary: boolean;
+}
+
+export interface PortView {
+  /** The interface name, the same on the hardware and the network. */
+  name: string;
+  /** As the server's controller reported it; absent when not reported. */
+  speed?: string;
+  /** The attached network's name. Absent when nothing is attached. */
+  network?: string;
+  addresses: PortAddressView[];
+  mac?: string;
+  mtu?: number;
+  gateways: string[];
+  routes: { destination: string; gateway?: string }[];
+  dns: string[];
+  searchDomains: string[];
+  state: PortState;
+  /** The first attach step that is not done, while waiting or failing, and since when. */
+  step?: { type: string; since?: string };
+}
+
+const unique = (values: (string | undefined)[]) => [...new Set(values.filter((value): value is string => !!value))];
+
+function attachState(status: NetworkInterfaceStatus): Pick<PortView, 'state' | 'step'> {
+  const conditions = status.conditions ?? [];
+  // Fleet copies the network's three attach conditions; a missing one is not reported yet.
+  const steps = NETWORK_ATTACH_STEPS.map((type) => ({ type, condition: findCondition(conditions, type) }));
+  const failed = steps.find(({ condition }) => condition?.status === 'False');
+  const open = failed ?? steps.find(({ condition }) => condition?.status !== 'True');
+  if (!open) return { state: 'connected' };
+  return { state: failed ? 'failing' : 'waiting', step: { type: open.type, since: open.condition?.lastTransitionTime } };
+}
+
+function toPort(name: string, speed: string | undefined, status: NetworkInterfaceStatus | undefined): PortView {
+  const addresses: PortAddressView[] = [
+    ...(status?.externalAddresses ?? []).map((a) => ({ address: a.address, family: a.family, public: true, primary: false })),
+    ...(status?.addresses ?? []).map((a) => ({ address: a.address, family: a.family, public: false, primary: !!a.primary })),
+  ].filter((a) => !!a.address);
+  return {
+    name,
+    speed: speed || undefined,
+    network: status?.network?.name || undefined,
+    addresses,
+    mac: status?.macAddress || undefined,
+    mtu: status?.mtu || undefined,
+    gateways: unique((status?.addresses ?? []).map((a) => a.gateway)),
+    routes: (status?.routes ?? []).filter((r) => !!r.destination),
+    dns: unique(status?.dns?.servers ?? []),
+    searchDomains: unique(status?.dns?.searchDomains ?? []),
+    ...(status ? attachState(status) : { state: 'none' as const }),
+  };
+}
+
+/**
+ * Each port of the server, in the order its controller reported them, with
+ * the network attached to it by the same name. A port with no attachment is
+ * `none`; an attachment on a port the hardware did not report comes last.
+ */
+export function readPorts(machine: { status?: { allocatedHardware?: { hardware?: Hardware }; network?: { interfaces?: NetworkInterfaceStatus[] } } }): PortView[] {
+  const reported = machine.status?.allocatedHardware?.hardware?.interfaces ?? [];
+  const attached = machine.status?.network?.interfaces ?? [];
+  const byName = new Map(attached.filter((i) => !!i.name).map((i) => [i.name, i]));
+  const ports = reported.filter((i) => !!i.name).map((i) => toPort(i.name, i.speed, byName.get(i.name)));
+  const known = new Set(ports.map((p) => p.name));
+  return [...ports, ...attached.filter((i) => !!i.name && !known.has(i.name)).map((i) => toPort(i.name, undefined, i))];
 }

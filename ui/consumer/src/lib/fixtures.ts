@@ -135,12 +135,17 @@ export const FIXTURE_MACHINES: RawMachine[] = [
               { address: '192.0.2.10', family: 'IPv4', primary: true },
               { address: '2001:db8::10', family: 'IPv6' },
             ],
-            conditions: [{ type: 'Ready', status: 'True' }],
+            conditions: ['Allocated', 'Prepared', 'Programmed'].map((type) => ({ type, status: 'True' as const, reason: 'Reported' })),
           },
           {
             name: 'storage',
             network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'storage' },
-            conditions: [{ type: 'Ready', status: 'False', reason: 'NetworkPending' }],
+            // The network's three attach conditions, as Fleet copies them: no address yet.
+            conditions: [
+              { type: 'Allocated', status: 'Unknown', reason: 'NotReported', lastTransitionTime: '2026-11-05T12:00:00Z' },
+              { type: 'Prepared', status: 'Unknown', reason: 'NotReported' },
+              { type: 'Programmed', status: 'Unknown', reason: 'NotReported' },
+            ],
           },
         ],
       },

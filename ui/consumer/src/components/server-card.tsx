@@ -69,12 +69,12 @@ function Figure({ label, value, note }: { label: string; value?: string; note?: 
   );
 }
 
-function Figures({ hardware, requested, address, addressComing }: {
+function Figures({ hardware, requested, connected }: {
   hardware?: ServerHardware;
   /** The hardware is what was asked for, not a server's own. */
   requested: boolean;
-  address?: string;
-  addressComing: boolean;
+  /** Ports with a network attached; absent before any is. */
+  connected?: number;
 }) {
   const note = requested ? WORDS.requested : undefined;
   const drives = hardware?.drives ?? [];
@@ -92,11 +92,7 @@ function Figures({ hardware, requested, address, addressComing }: {
         note={hardware?.memory && (requested ? WORDS.requested : WORDS.dedicated)}
       />
       <Figure label={WORDS.storage} value={total ?? count} note={total ? count : count && note} />
-      <Figure
-        label={WORDS.network}
-        value={ports ?? address}
-        note={ports && address ? address : !address && addressComing ? WORDS.addressAtFirstBoot : undefined}
-      />
+      <Figure label={WORDS.network} value={ports} note={ports && connected ? WORDS.connected(connected) : undefined} />
     </dl>
   );
 }
@@ -138,19 +134,13 @@ function Hold({ machine }: { machine: MachineDetail }) {
   );
 }
 
-/** The machine's server: its front, and what is in it. */
-export function ServerCard({ machine, login, addressComing }: {
-  machine: MachineDetail;
-  /** The login address, when the operating system slot shows one. */
-  login?: string;
-  /** An install can happen, or runs, and sets the address. */
-  addressComing: boolean;
-}) {
+/** The machine's server: its front, and what is in it. The Network and Storage cards list its ports and drives. */
+export function ServerCard({ machine }: { machine: MachineDetail }) {
   // Hardware read before the server was taken back is no longer this machine's.
   const held = hasServer(machine);
   const coming = serverComing(machine);
   const hardware = held ? machine.hardware : undefined;
-  const address = held || coming ? (login ?? machine.addresses[0]) : undefined;
+  const connected = held ? machine.ports.filter((port) => port.state !== 'none').length : 0;
   return (
     <Card className="gap-0 overflow-hidden p-0" data-testid="fleet-plugin-machine-server" aria-label={WORDS.title} role="region">
       <CardContent className="p-0">
@@ -165,7 +155,7 @@ export function ServerCard({ machine, login, addressComing }: {
             {WORDS.hardwarePending}
           </p>
         )}
-        <Figures hardware={hardware ?? machine.requested} requested={!hardware} address={address} addressComing={addressComing} />
+        <Figures hardware={hardware ?? machine.requested} requested={!hardware} connected={connected || undefined} />
       </CardContent>
     </Card>
   );

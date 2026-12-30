@@ -14,6 +14,7 @@ export const FLEET_SHARED_CSS = `
 .fleet-warn { color: color-mix(in srgb, var(--warning) 60%, var(--foreground)); }
 .fleet-bad { color: color-mix(in srgb, var(--destructive) 80%, var(--foreground)); }
 .fleet-tip-time { color: var(--muted-foreground); }
+.fleet-ok { color: var(--success); }
 /* The step checklist. */
 .fleet-steps { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .fleet-step { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; min-height: 2rem; padding: 0.25rem 0.5rem; border-radius: 0.375rem; font-size: 0.875rem; }
@@ -21,7 +22,8 @@ export const FLEET_SHARED_CSS = `
 .fleet-step[data-state="Running"] .fleet-step-name, .fleet-step[data-state="Stalled"] .fleet-step-name, .fleet-step[data-state="Failed"] .fleet-step-name { font-weight: 600; }
 .fleet-step[data-state="Stalled"] { background: color-mix(in srgb, var(--warning) 12%, transparent); }
 .fleet-step[data-state="Stalled"] .fleet-step-mark, .fleet-step[data-state="Stalled"] .fleet-step-note { color: color-mix(in srgb, var(--warning) 60%, var(--foreground)); }
-.fleet-step[data-state="Failed"] .fleet-step-mark, .fleet-step[data-state="Failed"] .fleet-step-note { color: color-mix(in srgb, var(--destructive) 80%, var(--foreground)); }
+.fleet-step[data-state="Failed"] { background: color-mix(in srgb, var(--destructive) 10%, transparent); color: color-mix(in srgb, var(--destructive) 80%, var(--foreground)); }
+.fleet-step[data-state="Failed"] .fleet-step-time, .fleet-step[data-state="Failed"] .fleet-step-note { color: inherit; }
 .fleet-step[data-state="Done"] .fleet-step-mark { color: var(--success); }
 .fleet-step-mark { display: inline-flex; justify-content: center; }
 .fleet-step-name { display: flex; flex-wrap: wrap; gap: 0 0.5rem; min-width: 0; }
@@ -31,6 +33,29 @@ export const FLEET_SHARED_CSS = `
 .fleet-step-meta > * { display: inline-flex; align-items: center; gap: 0.375rem; }
 /* The command block. */
 .fleet-command { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 0.75rem; border-radius: 0.375rem; padding: 0.5rem 0.75rem; background: var(--background); }
+/* How an attempt ended: rows under the ending, then the steps. */
+.fleet-outcome { container-type: inline-size; display: flex; flex-direction: column; gap: 0.75rem; min-width: 0; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 0.5rem; }
+.fleet-outcome[data-tone="danger"] { border-color: color-mix(in srgb, var(--destructive) 45%, var(--border)); }
+.fleet-facts { display: flex; flex-direction: column; margin: 0; font-size: 0.875rem; }
+.fleet-facts > * + * { border-top: 1px solid var(--border); }
+.fleet-fact { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: 0 0.75rem; min-height: 2.25rem; padding: 0.375rem 0; }
+/* On a narrow card each row's label sits above its value, so a command keeps the width. */
+@container (max-width: 34rem) {
+  .fleet-fact { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; padding: 0.5rem 0; }
+  .fleet-fact > dt { font-size: 0.75rem; }
+}
+/* A network port. */
+.fleet-port { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem 0; }
+.fleet-port-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: 2.75rem; }
+.fleet-port-toggle { display: inline-flex; align-items: center; gap: 0.375rem; min-height: 2.75rem; padding: 0 0.25rem 0 0; font-size: 0.875rem; background: none; border: 0; color: inherit; cursor: pointer; }
+span.fleet-port-toggle { cursor: default; }
+.fleet-port-chevron { display: inline-block; width: 14px; flex-shrink: 0; color: var(--muted-foreground); transition: transform 0.15s; }
+.fleet-port-toggle[aria-expanded="true"] .fleet-port-chevron { transform: rotate(90deg); }
+.fleet-port-addresses { display: flex; flex-direction: column; gap: 0.25rem; margin: 0; padding: 0 0 0 1.25rem; list-style: none; }
+.fleet-port-addresses > li { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.25rem; }
+.fleet-port-facts { display: flex; flex-direction: column; margin: 0.25rem 0 0; padding: 0.5rem 0 0 1.25rem; font-size: 0.875rem; border-top: 1px dashed var(--border); }
+.fleet-port-facts[hidden] { display: none; }
+.fleet-port-fact { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); gap: 0 0.75rem; padding: 0.25rem 0; }
 /* A drive row. */
 .fleet-drive { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 0.75rem; min-height: 2.75rem; font-size: 0.875rem; }
 .fleet-drive-erase { display: inline-flex; align-items: center; gap: 0.375rem; white-space: nowrap; }

@@ -7,7 +7,6 @@ import { findCondition } from '../../shared/conditions';
 import { BOOTSTRAP_NOCLOUD, type ExpectedPredecessor, type Installation, type MachineImage } from '../../shared/installation-api';
 import { readInstallationOutcome, type OsStatusView } from '../../shared/machine-status';
 import { ALLOCATION_ONLY_REASON, RELEASE_BLOCKED_REASON, RELEASE_REASONS } from '../../shared/wording';
-import { INSTALLS_OFFERED } from './install-switch';
 import { isExistingSystem, serverGone, type Machine, type MachineDetail } from './types';
 
 export interface Login {
@@ -129,13 +128,15 @@ export const canInstall = (machine: Pick<MachineDetail, 'conditions' | 'deleting
   !isExistingSystem(machine);
 
 /**
- * The one install the page offers now, if any. Try again only when the failed
- * install's outcome says a retry is safe and the OS is not unknown; otherwise
- * a failure is replaced by a reinstall, or a first install.
+ * The one install the page offers now, if any: as a button once installs are
+ * offered in the portal (INSTALLS_OFFERED), as a command until then. Try
+ * again only when the failed install's outcome says a retry is safe and the
+ * OS is not unknown; otherwise a failure is replaced by a reinstall, or a
+ * first install.
  */
 export function installAction(machine: MachineDetail, installs: Install[] | undefined): 'install' | 'reinstall' | 'retry' | undefined {
   const os = machine.os;
-  if (!INSTALLS_OFFERED || !os || !canInstall(machine)) return undefined;
+  if (!os || !canInstall(machine)) return undefined;
   if (os.state === 'Waiting' || os.state === 'Installing' || os.state === 'Reinstalling' || os.state === 'Erasing') return undefined;
   // OS unknown: some attempt since the last success may have changed the disk,
   // not only the newest one, so only a reinstall replaces what is there.
@@ -176,6 +177,8 @@ export interface OsImage {
   label: string;
   /** Published now, and able to take SSH keys. Fleet refuses any other. */
   offered: boolean;
+  /** Takes SSH keys for a login user, so an install of it needs --ssh-key. */
+  takesKeys: boolean;
 }
 
 const familyName = (family: string) =>
@@ -186,7 +189,9 @@ const familyName = (family: string) =>
 
 export function toImage(raw: MachineImage): OsImage {
   const definition = raw.status?.resolved;
+  const takesKeys = !!definition?.bootstrapFormats?.includes(BOOTSTRAP_NOCLOUD) && !!definition.loginUser;
   return {
+    takesKeys,
     name: raw.metadata.name,
     label: definition ? definition.displayName || `${familyName(definition.family)} ${definition.version}` : raw.metadata.name,
     offered:

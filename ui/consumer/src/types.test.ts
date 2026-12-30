@@ -194,7 +194,7 @@ describe('toMachineDetail', () => {
     expect(JSON.stringify(detail)).not.toContain('another consumer');
   });
 
-  it('summarizes network interfaces', () => {
+  it('reads each port with its network, and a port Fleet attached nothing to yet as waiting', () => {
     const detail = toMachineDetail({
       ...FIXTURE_MACHINES[0],
       status: {
@@ -204,15 +204,12 @@ describe('toMachineDetail', () => {
               name: 'primary',
               network: { apiGroup: 'networking.datumapis.com', kind: 'Network', namespace: 'default', name: 'production' },
               addresses: [{ address: '2001:db8::10', family: 'IPv6', primary: true }],
-              conditions: [{ type: 'Ready', status: 'True' }],
             },
           ],
         },
       },
     });
-    expect(detail.interfaces).toEqual([
-      { name: 'primary', network: 'production', addresses: ['2001:db8::10'], ready: 'True' },
-    ]);
+    expect(detail.ports).toMatchObject([{ name: 'primary', network: 'production', addresses: [{ address: '2001:db8::10', public: false, primary: true }], state: 'waiting', step: { type: 'Allocated' } }]);
   });
 });
 
@@ -347,7 +344,7 @@ describe('a Machine whose status is partly written', () => {
   it('reads Pending with no status at all, and with an empty one', () => {
     for (const status of [undefined, {}]) {
       const machine = read(status);
-      expect(machine).toMatchObject({ name: 'web-1', word: 'pending', addresses: [], interfaces: [] });
+      expect(machine).toMatchObject({ name: 'web-1', word: 'pending', addresses: [], ports: [], drives: [] });
       expect(machine.conditions.every((c) => c.status === 'Unknown')).toBe(true);
     }
   });
@@ -395,16 +392,16 @@ describe('a Machine whose status is partly written', () => {
     expect(read({ ...full.status, power: undefined }).powerObserved).toBeUndefined();
   });
 
-  it('has no interfaces when the network has none', () => {
-    expect(read({ ...full.status, network: {} }).interfaces).toEqual([]);
+  it('has no attached ports when the network has none', () => {
+    expect(read({ ...full.status, network: {} }).ports.every((port) => port.state === 'none')).toBe(true);
     expect(read({ ...full.status, network: undefined }).addresses).toEqual([]);
   });
 
   it('keeps an interface that has no network, addresses or conditions yet', () => {
     const machine = read({ ...full.status, network: { interfaces: [{ name: 'primary' }, { name: 'storage', addresses: [{ family: 'IPv4' }] }] } });
-    expect(machine.interfaces).toEqual([
-      { name: 'primary', network: undefined, addresses: [], ready: undefined },
-      { name: 'storage', network: undefined, addresses: [], ready: undefined },
+    expect(machine.ports.filter((port) => port.state !== 'none').map(({ name, network, addresses, state }) => ({ name, network, addresses, state }))).toEqual([
+      { name: 'primary', network: undefined, addresses: [], state: 'waiting' },
+      { name: 'storage', network: undefined, addresses: [], state: 'waiting' },
     ]);
     expect(machine.addresses).toEqual([]);
   });

@@ -9,7 +9,21 @@ import type {
   NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
 import { toServerHardware, type ServerHardware } from './hardware';
-import { currentPower, powerSource, readEraseStep, readOsStatus, readPower, type OsStatusView, type PowerSource, type PowerView } from '../../shared/machine-status';
+import {
+  currentPower,
+  powerSource,
+  readDrive,
+  readErase,
+  readOsStatus,
+  readPorts,
+  readPower,
+  type DriveView,
+  type EraseView,
+  type OsStatusView,
+  type PortView,
+  type PowerSource,
+  type PowerView,
+} from '../../shared/machine-status';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   ADOPTED_REASONS,
@@ -238,15 +252,6 @@ export interface MachineCondition {
   lastTransitionTime?: string;
 }
 
-export interface MachineInterface {
-  /** Absent until reported. */
-  name?: string;
-  /** The network's name; its namespace is internal. Absent until reported. */
-  network?: string;
-  addresses: string[];
-  ready?: 'True' | 'False' | 'Unknown';
-}
-
 export interface MachineDetail extends Machine {
   /** Set while Fleet releases the machine after deletion. */
   deletingSince?: string;
@@ -260,11 +265,14 @@ export interface MachineDetail extends Machine {
   /** What was asked for, shown until the server's own hardware is reported. */
   requested?: ServerHardware;
   hardwareObservedAt?: string;
-  interfaces: MachineInterface[];
+  /** Each port of the server, with the network attached to it. */
+  ports: PortView[];
+  /** The Machine's drive summary, in bay order, with each drive's erase during a release. */
+  drives: DriveView[];
   /** The name of the Installation the server runs. Fleet sets it on success only. */
   currentInstallation?: string;
-  /** The release erase's customer step, while a release erases the disks. */
-  eraseStep?: string;
+  /** The release erase's customer steps, once it reports one, and whether its result proved it. */
+  erase?: EraseView;
   /** The four lifecycle conditions, in order; others are not shown. */
   conditions: MachineCondition[];
 }
@@ -281,14 +289,10 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
     hardware: toServerHardware(status.allocatedHardware?.hardware, status.storage?.drives),
     requested: toServerHardware(status.requestedHardware),
     hardwareObservedAt: status.allocatedHardware?.observedAt,
-    interfaces: (status.network?.interfaces ?? []).map((i) => ({
-      name: i.name || undefined,
-      network: i.network?.name,
-      addresses: interfaceAddresses(i),
-      ready: findCondition(i.conditions ?? [], 'Ready')?.status,
-    })),
+    ports: readPorts(raw),
+    drives: (status.storage?.drives ?? []).map((drive) => readDrive(drive)),
     currentInstallation: status.currentInstallationRef?.name,
-    eraseStep: readEraseStep(raw),
+    erase: readErase(raw),
     // An absent condition is Unknown. The message is dropped here so no
     // component can render it.
     conditions: MACHINE_CONDITIONS.map((type) => {
