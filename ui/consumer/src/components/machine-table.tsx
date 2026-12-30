@@ -1,8 +1,10 @@
 import { MachineStatus } from './machine-status';
 import { usePluginBase } from './machines-page';
 import { ReleaseButton } from './release-dialog';
-import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
-import { machinePower, machineStatus, type Machine } from '../types';
+import type { Install } from '../installs';
+import { machineChip, type MachineChip } from '../machine-chip';
+import { MACHINE_WORDS } from '../../../shared/wording';
+import { machinePower, type MachineDetail } from '../types';
 import { LastInstall, OsStatus, osStatusText, PowerReading, TipContent, useNow, When } from '../../../shared/ui';
 import { DataTable, type DataTableFeatures, type FilterOption } from '@datum-cloud/datum-ui/data-table';
 import { DateTime } from '@datum-cloud/datum-ui/date-time';
@@ -12,7 +14,17 @@ import type { ColumnDef } from '@tanstack/react-table';
 import { useMemo } from 'react';
 import { Link } from 'react-router';
 
-type MachineColumn = ColumnDef<DataTableFeatures, Machine, unknown>;
+/** A listed Machine with the status its own page shows, so both read the same. */
+export type MachineRow = MachineDetail & { chip: MachineChip; status: string };
+
+export function machineRows(machines: MachineDetail[], installs: Install[] | undefined, current: boolean): MachineRow[] {
+  return machines.map((machine) => {
+    const chip = machineChip(machine, installs, current, true);
+    return { ...machine, chip, status: chip.label };
+  });
+}
+
+type MachineColumn = ColumnDef<DataTableFeatures, MachineRow, unknown>;
 
 function Muted({ children }: { children: React.ReactNode }) {
   return <Text textColor="muted">{children}</Text>;
@@ -23,12 +35,12 @@ function Mono({ children }: { children: React.ReactNode }) {
 }
 
 // Search matches what the row shows: the status label, not the phase behind it.
-export function matchesSearch(machine: Machine, search: string): boolean {
+export function matchesSearch(machine: MachineRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   if (!needle) return true;
   return [
     machine.name,
-    machineStatus(machine).label,
+    machine.status,
     machine.os ? osStatusText(machine.os) : '',
     machine.machineClass,
     machine.machineProfile,
@@ -81,7 +93,7 @@ const nameColumn: MachineColumn = {
 const statusColumn: MachineColumn = {
   id: 'status',
   header: 'Status',
-  cell: ({ row }) => <MachineStatus machine={row.original} />,
+  cell: ({ row }) => <MachineStatus chip={row.original.chip} />,
 };
 
 // The profile name already says the cores and memory; the exact values pinned
@@ -114,7 +126,7 @@ const locationColumn: MachineColumn = {
   cell: ({ row }) => <Muted>{row.original.location}</Muted>,
 };
 
-function PowerCell({ machine }: { machine: Machine }) {
+function PowerCell({ machine }: { machine: MachineRow }) {
   const now = useNow();
   const power = machinePower(machine, now);
   return power ? <PowerReading power={power} now={now} variant="value" /> : <Muted>—</Muted>;
@@ -128,7 +140,7 @@ const powerColumn: MachineColumn = {
 
 // The OS status, the same words as on the Machine's page. A settled OS is
 // plain text; the exact image is in its tooltip.
-function OsCell({ machine }: { machine: Machine }) {
+function OsCell({ machine }: { machine: MachineRow }) {
   const { os } = machine;
   if (!os) return <Muted>—</Muted>;
   const failure = os.lastFailure;
@@ -169,7 +181,7 @@ const createdColumn: MachineColumn = {
 };
 
 // Address shows only when some machine has one.
-export function machineColumns(machines: Machine[]): MachineColumn[] {
+export function machineColumns(machines: MachineRow[]): MachineColumn[] {
   return [
     nameColumn,
     statusColumn,
@@ -188,27 +200,29 @@ const sortedOptions = (values: Iterable<string>): FilterOption[] =>
   [...new Set(values)].sort((a, b) => a.localeCompare(b)).map((v) => ({ label: v, value: v }));
 
 /**
- * Status choices are the customer words the listed machines show, in the
- * wording table's order. Two machine words that read the same to a customer
- * (Ready and an allocation-only Ready) are one choice.
+ * Status choices are the statuses the listed machines show, in the order of
+ * the machine words behind them, then by name, so a poll never reorders them.
+ * Two machines that read the same are one choice.
  */
-export function statusOptions(machines: Machine[]): FilterOption[] {
-  const shown = new Set(machines.map((m) => MACHINE_WORDS[m.word].customer));
-  const words = [...new Set(Object.values(MACHINE_WORDS).map((w) => w.customer))];
-  return words.filter((w) => shown.has(w)).map((w) => ({ label: w, value: w }));
+export function statusOptions(machines: MachineRow[]): FilterOption[] {
+  const order = Object.keys(MACHINE_WORDS);
+  const rank = new Map<string, number>();
+  for (const m of machines) rank.set(m.status, Math.min(rank.get(m.status) ?? Infinity, order.indexOf(m.word)));
+  return [...rank.keys()]
+    .sort((a, b) => (rank.get(a) as number) - (rank.get(b) as number) || a.localeCompare(b))
+    .map((w) => ({ label: w, value: w }));
 }
 
-/** The Status filter compares the customer word, not the machine word behind it. */
+/** The Status filter compares the status the row shows. */
 export const FILTER_FNS = {
-  word: (cell: unknown, value: unknown) =>
-    value == null || value === '' || MACHINE_WORDS[cell as MachineWordKey]?.customer === value,
+  status: (cell: unknown, value: unknown) => value == null || value === '' || cell === value,
 };
 
-function Filters({ machines }: { machines: Machine[] }) {
+function Filters({ machines }: { machines: MachineRow[] }) {
   return (
     <>
       <DataTable.SelectFilter
-        column="word"
+        column="status"
         label="Status"
         placeholder="Status: All"
         className="w-auto"
@@ -243,8 +257,8 @@ export function MachineTable({
   machines,
   onRelease,
 }: {
-  machines: Machine[];
-  onRelease: (machine: Machine) => void;
+  machines: MachineRow[];
+  onRelease: (machine: MachineRow) => void;
 }) {
   const withActions = useMemo<MachineColumn[]>(
     () => [
@@ -277,7 +291,7 @@ export function MachineTable({
         <DataTable.Search placeholder="Search machines" className="w-full sm:max-w-xs" />
         <Filters machines={machines} />
       </div>
-      <div className="overflow-hidden rounded-lg border" data-testid="fleet-plugin-machine-table">
+      <div className="overflow-x-auto rounded-lg border" data-testid="fleet-plugin-machine-table">
         <DataTable.Content
           emptyMessage={
             <Text as="p" textColor="muted" className="py-8 text-center">

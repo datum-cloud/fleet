@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { INSTALL_WORDS } from '../../../shared/wording';
-import { ApiError, createInstall, restartRequest, toRawInstallation, toRawMachine } from './api';
+import { ApiError, createInstall, projectInstallsInterval, restartRequest, toRawInstallation, toRawMachine } from './api';
 import { FIXTURE_KEY } from './install-fixtures';
 
 describe('toRawMachine', () => {
@@ -84,5 +84,17 @@ describe('a refused install', () => {
     expect(error).toMatchObject({ status: 422, message: ERRORS.refused });
     expect(error?.cause).toBeUndefined();
     expect(`${error?.stack} ${JSON.stringify(error, Object.getOwnPropertyNames(error))}`).not.toContain('FAKE-SECRET');
+  });
+});
+
+describe("the Machines list's installs", () => {
+  it('are read at the base interval, longer for more pages', () => {
+    expect(projectInstallsInterval([], null)).toBe(10_000);
+    expect(projectInstallsInterval(Array.from({ length: 250 }) as never, null)).toBe(30_000);
+  });
+
+  it('are not read again once refused, and are after another failure', () => {
+    expect(projectInstallsInterval(undefined, new ApiError(403, 'x'))).toBe(false);
+    expect(projectInstallsInterval(undefined, new ApiError(500, 'x'))).toBe(10_000);
   });
 });

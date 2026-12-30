@@ -1,17 +1,16 @@
 import { DeployDialog } from '../components/deploy-dialog';
 import { AvailableProfiles, deployOptions, optionKey, type DeployOption } from '../components/deploy-options';
-import { MachineTable } from '../components/machine-table';
+import { MachineTable, machineRows, type MachineRow } from '../components/machine-table';
 import { MachinesEmptyState } from '../components/machines-empty-state';
 import { MachinesPage } from '../components/machines-page';
 import { ReleaseDialog } from '../components/release-dialog';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
 import { hasRunningJob } from '../installs';
-import { ApiError, useCatalog, useInstalls, useMachines } from '../lib/api';
-import type { Machine } from '../types';
+import { ApiError, useCatalog, useMachines, useProjectInstalls } from '../lib/api';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
 import { PlusIcon } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useParams } from 'react-router';
 
 // The dialog is closed, open with no profile chosen, or open on a profile card's.
@@ -27,11 +26,16 @@ export default function MachineList() {
   const options = deployOptions(offerings);
   const isEmpty = !isLoading && (machines ? machines.length === 0 : !error);
   const [releasing, setReleasing] = useState<string>();
-  // Read only while the Release dialog is open, which says when an install is running.
-  const { data: installs } = useInstalls(projectId, releasing);
+  // The statuses read the installs, as each Machine's page does; so does the Release dialog.
+  const installsRead = useProjectInstalls(projectId);
+  // A 403 is an answer: no installs, as on a Machine's page. Another failure keeps the last read, which is not current.
+  const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
+  const installs = installsRefused ? undefined : installsRead.data;
+  const installsCurrent = !installsRead.error;
+  const rows = useMemo(() => machines && machineRows(machines, installs, installsCurrent), [machines, installs, installsCurrent]);
   const releasingMachine = machines?.find((machine) => machine.name === releasing);
   const [deploy, setDeploy] = useState<DeployState>();
-  const startRelease = useCallback((machine: Machine) => setReleasing(machine.name), []);
+  const startRelease = useCallback((machine: MachineRow) => setReleasing(machine.name), []);
   const startDeploy = (option?: DeployOption) => setDeploy({ preset: option && optionKey(option) });
 
   return (
@@ -72,7 +76,7 @@ export default function MachineList() {
 
       {machines && machines.length > 0 && (
         <>
-          <MachineTable machines={machines} onRelease={startRelease} />
+          <MachineTable machines={rows ?? []} onRelease={startRelease} />
           {offerings && <AvailableProfiles offerings={offerings} onDeploy={startDeploy} />}
         </>
       )}

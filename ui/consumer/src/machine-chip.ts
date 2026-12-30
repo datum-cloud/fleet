@@ -22,8 +22,9 @@ export interface MachineChip {
  *
  * The shared word for a bound machine is Ready, also when nothing can run on
  * it. Here such a machine is only Assigned: to the customer, with its power.
+ * The list has a Power column, so with `inList` the chip leaves the power out.
  */
-export function machineChip(machine: MachineDetail, installs: Install[] | undefined, current: boolean): MachineChip {
+export function machineChip(machine: MachineDetail, installs: Install[] | undefined, current: boolean, inList = false): MachineChip {
   const { label, tone } = machineStatus(machine);
   const reason = machineHold(machine);
   const why = reason && reason.word !== label ? reason.word : reason?.tooltip;
@@ -38,5 +39,5 @@ export function machineChip(machine: MachineDetail, installs: Install[] | undefi
   // Fleet prepares nothing on a server it took over as it was.
   if (machine.word === 'preparing' && !isExistingSystem(machine)) return { label, tone, moving: true, reason: why };
   if (installs && current && installAction(machine, installs) === 'install') return { label: PAGE.readyForSystem, tone: 'next', moving: false };
-  return { label: PAGE.assigned[machine.powerObserved ?? 'Unknown'], tone: 'ok', moving: false, reason: why };
+  return { label: PAGE.assigned[inList ? 'Unknown' : (machine.powerObserved ?? 'Unknown')], tone: 'ok', moving: false, reason: why };
 }

@@ -14,7 +14,6 @@ import {
   isSettling,
   toCatalog,
   toMachineDetail,
-  toMachine,
   type MachineDetail,
   type CatalogOffering,
   type Machine,
@@ -125,14 +124,15 @@ async function listAll<T>(projectId: string, path: string, signal?: AbortSignal)
   );
 }
 
-export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<Machine[]> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachine);
-  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachine);
+// The list shows the same status as each Machine's page, which reads its conditions.
+export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<MachineDetail[]> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachineDetail);
+  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachineDetail);
 }
 
 export function useMachines(
   projectId: string | undefined
-): UseQueryResult<Machine[], ApiError> {
+): UseQueryResult<MachineDetail[], ApiError> {
   return useQuery({
     queryKey: [PLUGIN_ID, 'machines', projectId],
     enabled: !!projectId,
@@ -347,6 +347,25 @@ export function useInstalls(
       const changing = !!machine && !!data && installsChanging(machine, data);
       return pollInterval(changing ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data));
     },
+    ...MACHINE_QUERY,
+  });
+}
+
+/** The list's installs keep the base interval, by page; a 403 stops them. */
+export const projectInstallsInterval = (data: Install[] | undefined, error: unknown): number | false =>
+  error instanceof ApiError && error.status === 403 ? false : pollInterval(REFETCH_INTERVAL_MS, pagesOf(data));
+
+/**
+ * Every Installation in the project, for the Machines list. Its own key, so it
+ * keeps its own interval beside a Machine page's read; an install's change
+ * invalidates both. A 403 is an answer, so the list stops asking.
+ */
+export function useProjectInstalls(projectId: string | undefined): UseQueryResult<Install[], ApiError> {
+  return useQuery({
+    queryKey: [...installsKey(projectId), 'list'],
+    enabled: !!projectId,
+    queryFn: ({ signal }) => fetchInstalls(projectId as string, signal),
+    refetchInterval: ({ state: { data, error } }) => projectInstallsInterval(data, error),
     ...MACHINE_QUERY,
   });
 }
