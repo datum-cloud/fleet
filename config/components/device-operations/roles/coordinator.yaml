@@ -94,5 +94,7 @@ spec:
     - core.miloapis.com/secrets.get
     # The coordinator records an Event on a wipe and its Device at each
     # step the site reports and when the wipe ends. It names each Event
-    # itself, so it only creates them.
+    # itself and reads it by name first, because Milo's Events API does not
+    # refuse a second Event of one name. It gets no list or watch on Events.
     - core.miloapis.com/events.create
+    - core.miloapis.com/events.get

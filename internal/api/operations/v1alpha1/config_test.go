@@ -331,8 +331,9 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 	const namespaceRead = "core.miloapis.com/namespaces.get"
 	permissions[namespaceRead] = true
 	// Milo declares Events. The coordinator records one at each step of a
-	// wipe and when it ends.
+	// wipe and when it ends, and reads it by name first.
 	permissions["core.miloapis.com/events.create"] = true
+	permissions["core.miloapis.com/events.get"] = true
 	roles := map[string]role{}
 	for _, r := range decodeDir[role](t, filepath.Join(componentRoot, "roles")) {
 		roles[r.Metadata.Name] = r
@@ -386,7 +387,7 @@ func TestRolesKeepOneWriterAndKeepStaffFromCustomerSecrets(t *testing.T) {
 		"fleet.datumapis.com-discovery-refresh-reader":         p(group+"deviceinstallations", read...),
 		"fleet.datumapis.com-discovery-power-refresh-reader":   p(group+"devicecustodies", read...),
 	}
-	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead, "core.miloapis.com/events.create"}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
+	coordinator := slices.Concat(p(group+"sealedpayloads", "get", "list", "watch", "delete", "create"), []string{secretRead, "core.miloapis.com/events.create", "core.miloapis.com/events.get"}, p(group+"devicecustodies", "get", "list", "watch", "create", "update", "delete"), p(group+"devices", read...), p("metal.datumapis.com/machineallocations", read...), p("metal.datumapis.com/machinecapacities", read...))
 	for _, plural := range []string{"deviceinstallations", "devicewipes", "devicepoweroperations", "devicecommissionings", "devicediskwipes", "devicebmcresets", "devicemanagementsessions"} {
 		coordinator = slices.Concat(coordinator, p(group+plural, "get", "list", "watch", "updateStatus"), []string{group + plural + "/status.update"})
 	}

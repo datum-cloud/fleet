@@ -609,9 +609,13 @@ func (c *Coordinator) endEventAt(ctx context.Context, operation ops.Operation, s
 }
 
 // events writes one Event on the operation and one on its Device. Each
-// Event's name is derived from the operation, the regarded object and key,
-// so a second write of the same Event finds it and changes nothing. An
-// Event that cannot be written is logged and does not hold back the caller.
+// Event's name and UID are derived from the operation, the regarded object
+// and key. The name is read first through the coordinator's client, which
+// reads past any cache, because Milo's Events API does not refuse a second
+// Event of one name: a retried pass or a restarted coordinator finds the
+// Event and records none. A create that finds the name taken is done too.
+// An Event that cannot be read or written is logged and does not hold back
+// the caller; one whose read fails is skipped, since it may exist.
 // All Events under one WithEventBudget share defaultEventTimeout. Once it is
 // spent, the rest are skipped, which is logged once.
 func (c *Coordinator) events(ctx context.Context, operation ops.Operation, state *ops.DeviceCustody, key, eventType, reason, message string, at time.Time) {
@@ -646,8 +650,17 @@ func (c *Coordinator) events(ctx context.Context, operation ops.Operation, state
 	ctx, cancel := context.WithTimeout(ctx, remaining)
 	defer cancel()
 	for _, object := range regarding {
+		name, uid := eventIdentity(gvk.Kind, operation.GetName(), object.Kind, key)
+		err := c.Client.Get(ctx, client.ObjectKey{Namespace: operation.GetNamespace(), Name: name}, &corev1.Event{})
+		if err == nil {
+			continue
+		}
+		if !apierrors.IsNotFound(err) {
+			log.FromContext(ctx).Info("the operation's Event could not be read, so it is not recorded", "kind", gvk.Kind, "operation", operation.GetName(), "regarding", object.Kind, "reason", reason, "error", err.Error())
+			continue
+		}
 		event := &corev1.Event{
-			ObjectMeta:          metav1.ObjectMeta{Namespace: operation.GetNamespace(), Name: eventName(gvk.Kind, operation.GetName(), object.Kind, key)},
+			ObjectMeta:          metav1.ObjectMeta{Namespace: operation.GetNamespace(), Name: name, UID: uid},
 			InvolvedObject:      object,
 			Reason:              reason,
 			Message:             message,
@@ -679,15 +692,21 @@ func (c *Coordinator) gvkOf(operation ops.Operation) schema.GroupVersionKind {
 	return schema.GroupVersionKind{}
 }
 
-// eventName is a valid object name for one Event: the operation's name, cut
-// to fit, and a digest of everything that tells the Event apart.
-func eventName(kind, name, regarding, key string) string {
+// eventIdentity is one Event's object name and UID. The name is the
+// operation's name, cut to fit, and a digest of everything that tells the
+// Event apart. The UID is a UUID made from the same digest, so a store that
+// keeps a client-set UID drops a copy written again.
+func eventIdentity(kind, name, regarding, key string) (string, types.UID) {
 	sum := sha256.Sum256([]byte(kind + "/" + name + "/" + regarding + "/" + key))
 	prefix := name
 	if len(prefix) > 200 {
 		prefix = prefix[:200]
 	}
-	return strings.TrimRight(prefix, ".-") + "." + hex.EncodeToString(sum[:])[:16]
+	uuid := sum
+	uuid[6] = uuid[6]&0x0f | 0x50
+	uuid[8] = uuid[8]&0x3f | 0x80
+	return strings.TrimRight(prefix, ".-") + "." + hex.EncodeToString(sum[:])[:16],
+		types.UID(fmt.Sprintf("%x-%x-%x-%x-%x", uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:16]))
 }
 
 // stepWords says a step in a sentence.

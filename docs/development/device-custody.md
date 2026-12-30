@@ -3473,15 +3473,18 @@ evidence, and the `Cleaning` gate opens only on that. Once the wipe ends,
 The coordinator records a Kubernetes Event on the wipe and on its Device at
 each step change and once when it accepts the site's final result:
 `Succeeded`, or a `Warning` with `Failed` or `Cancelled`. A wipe refused before
-a site ran it has none. Event names come from the wipe, the fence and the
-step's start, so a repeated write records nothing new. Events are best effort;
-a failed write is logged and does not hold the status. All the Events of one
+a site ran it has none. Event names and UIDs come from the wipe, the fence and
+the step's start. The coordinator reads each name before it creates the Event,
+because Milo's Events API does not refuse a second Event of one name, so a
+retried pass or a restarted coordinator records nothing new. Events are best
+effort; a failed read or write is logged and does not hold the status, and an
+Event whose read failed is skipped. All the Events of one
 delivery pass, for every wipe and for each retry of a status write that
 conflicted, share two seconds. Once they are spent, the pass skips its remaining
 Events, logs that once, and still writes the statuses, so a slow Events API adds
 at most two seconds to a pass. A skipped Event is recorded later only if its
 status write is retried in a later pass. The coordinator needs
-`core.miloapis.com/events.create`.
+`core.miloapis.com/events.create` and `core.miloapis.com/events.get`.
 
 The staff portal shows the step in place of the phase on the Servers row and
 the Server page, with the time since the last report, and the step's times in
