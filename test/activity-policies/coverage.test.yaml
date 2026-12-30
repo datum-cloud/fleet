@@ -56017,7 +56017,7 @@ tests:
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
     exp_no_match: true
-  - name: "Machine created by a customer"
+  - name: "Machine requested by a customer"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56039,9 +56039,9 @@ tests:
           machineProfileRef: {"name": "c3-large"}
           locationRef: {"name": "us-central-1"}
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "create-with-body"
-    exp_summary: "carol@example.com created machine web-1 in us-central-1"
-  - name: "Machine created by a customer, as a dry run"
+    exp_rule: "create"
+    exp_summary: "carol@example.com requested web-1"
+  - name: "Machine requested by a customer, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56063,7 +56063,7 @@ tests:
           machineProfileRef: {"name": "c3-large"}
           locationRef: {"name": "us-central-1"}
     exp_no_match: true
-  - name: "Machine created by a customer, refused"
+  - name: "Machine requested by a customer, refused"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56078,7 +56078,7 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
-  - name: "Machine created by a customer, by a person in Fleet's domain"
+  - name: "Machine requested by a customer, by a person in Fleet's domain"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56100,9 +56100,9 @@ tests:
           machineProfileRef: {"name": "c3-large"}
           locationRef: {"name": "us-central-1"}
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "create-with-body"
-    exp_summary: "eve@fleet.datumapis.com created machine web-1 in us-central-1"
-  - name: "Machine created, metadata level"
+    exp_rule: "create"
+    exp_summary: "eve@fleet.datumapis.com requested web-1"
+  - name: "Machine requested, metadata level"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56117,8 +56117,8 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "create"
-    exp_summary: "carol@example.com created machine web-1"
-  - name: "Machine created, metadata level, as a dry run"
+    exp_summary: "carol@example.com requested web-1"
+  - name: "Machine requested, metadata level, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56132,7 +56132,7 @@ tests:
         name: "web-1"
       responseStatus: {"code": 201}
     exp_no_match: true
-  - name: "Machine created, metadata level, refused"
+  - name: "Machine requested, metadata level, refused"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56147,7 +56147,7 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
-  - name: "Machine created, metadata level, by a person in Fleet's domain"
+  - name: "Machine requested, metadata level, by a person in Fleet's domain"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "create"
@@ -56162,7 +56162,126 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "create"
-    exp_summary: "eve@fleet.datumapis.com created machine web-1"
+    exp_summary: "eve@fleet.datumapis.com requested web-1"
+  - name: "Machine requested by Datum"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 201}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "create"
+    exp_summary: "Datum requested web-1"
+  - name: "Machine requested by Datum, as a dry run"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "Machine requested by Datum, refused"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Machine requested with generateName"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
+      user: {"username": "carol@example.com"}
+      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-x7k2p", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "create-generated"
+    exp_summary: "carol@example.com requested web-x7k2p"
+  - name: "Machine requested with generateName, as a dry run"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-x7k2p", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+    exp_no_match: true
+  - name: "Machine requested with generateName, refused"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
+      user: {"username": "carol@example.com"}
+      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Machine requested with generateName, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-x7k2p", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "create-generated"
+    exp_summary: "eve@fleet.datumapis.com requested web-x7k2p"
+  - name: "Machine requested with generateName, metadata level"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
+      user: {"username": "carol@example.com"}
+      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
+      responseStatus: {"code": 201}
+    exp_no_match: true
   - name: "Machine patch clears annotations"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56188,7 +56307,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
+    exp_summary: "carol@example.com changed web-1"
   - name: "Machine patch clears annotations, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56254,7 +56373,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
   - name: "Machine patch clears annotations, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56280,7 +56399,7 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_no_match: true
-  - name: "Machine patch clears reason"
+  - name: "Machine patch sets a change reason"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "patch"
@@ -56293,7 +56412,7 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": null}}}
+      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56305,8 +56424,8 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
-  - name: "Machine patch clears reason, as a dry run"
+    exp_summary: "carol@example.com changed web-1"
+  - name: "Machine patch sets a change reason, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "patch"
@@ -56319,7 +56438,7 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": null}}}
+      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56330,7 +56449,7 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_no_match: true
-  - name: "Machine patch clears reason, refused"
+  - name: "Machine patch sets a change reason, refused"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "patch"
@@ -56343,10 +56462,10 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 422}
-      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": null}}}
+      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
-  - name: "Machine patch clears reason, by a person in Fleet's domain"
+  - name: "Machine patch sets a change reason, by a person in Fleet's domain"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "patch"
@@ -56359,7 +56478,7 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": null}}}
+      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56371,8 +56490,8 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
-  - name: "Machine patch clears reason, sent to status"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
+  - name: "Machine patch sets a change reason, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "patch"
@@ -56386,7 +56505,7 @@ tests:
         name: "web-1"
         subresource: "status"
       responseStatus: {"code": 200}
-      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": null}}}
+      requestObject: {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56422,7 +56541,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
+    exp_summary: "carol@example.com changed web-1"
   - name: "Machine patch tests power, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56488,7 +56607,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
   - name: "Machine patch tests power, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56539,7 +56658,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
+    exp_summary: "carol@example.com changed web-1"
   - name: "Machine patch changes a sibling, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56605,7 +56724,7 @@ tests:
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
   - name: "Machine patch changes a sibling, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56655,7 +56774,7 @@ tests:
           locationRef: {"name": "us-central-1"}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
+    exp_summary: "carol@example.com changed web-1"
   - name: "Machine clears optional power state, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56719,7 +56838,7 @@ tests:
           locationRef: {"name": "us-central-1"}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
   - name: "Machine clears optional power state, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56770,8 +56889,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-off"
-    exp_summary: "carol@example.com turned machine web-1 off"
+    exp_rule: "power"
+    exp_summary: "carol@example.com set the power of web-1 to Off"
   - name: "Machine tested then turned off, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56842,8 +56961,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-off"
-    exp_summary: "eve@fleet.datumapis.com turned machine web-1 off"
+    exp_rule: "power"
+    exp_summary: "eve@fleet.datumapis.com set the power of web-1 to Off"
   - name: "Machine tested then turned off, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56884,7 +57003,9 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      requestObject:
+        spec: {"restartRequest": "restart-1"}
+        metadata: {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56896,7 +57017,7 @@ tests:
           restartRequest: "restart-1"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "restart"
-    exp_summary: "carol@example.com asked to restart machine web-1"
+    exp_summary: "carol@example.com started a restart of web-1"
   - name: "Machine restart asked, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56910,7 +57031,9 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      requestObject:
+        spec: {"restartRequest": "restart-1"}
+        metadata: {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56934,7 +57057,9 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 422}
-      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      requestObject:
+        spec: {"restartRequest": "restart-1"}
+        metadata: {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
   - name: "Machine restart asked, by a person in Fleet's domain"
@@ -56950,7 +57075,9 @@ tests:
         namespace: "default"
         name: "web-1"
       responseStatus: {"code": 200}
-      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      requestObject:
+        spec: {"restartRequest": "restart-1"}
+        metadata: {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -56962,7 +57089,7 @@ tests:
           restartRequest: "restart-1"
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "restart"
-    exp_summary: "eve@fleet.datumapis.com asked to restart machine web-1"
+    exp_summary: "eve@fleet.datumapis.com started a restart of web-1"
   - name: "Machine restart asked, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -56977,7 +57104,9 @@ tests:
         name: "web-1"
         subresource: "status"
       responseStatus: {"code": 200}
-      requestObject: {"spec": {"restartRequest": "restart-1"}}
+      requestObject:
+        spec: {"restartRequest": "restart-1"}
+        metadata: {"annotations": {"fleet.datumapis.com/change-reason": "Synthetic change for the test"}}
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Machine"
@@ -57012,8 +57141,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-off"
-    exp_summary: "carol@example.com turned machine web-1 off"
+    exp_rule: "power"
+    exp_summary: "carol@example.com set the power of web-1 to Off"
   - name: "Machine turned off, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57078,8 +57207,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "Off"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-off"
-    exp_summary: "eve@fleet.datumapis.com turned machine web-1 off"
+    exp_rule: "power"
+    exp_summary: "eve@fleet.datumapis.com set the power of web-1 to Off"
   - name: "Machine turned off, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57129,8 +57258,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "On"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-on"
-    exp_summary: "carol@example.com turned machine web-1 on"
+    exp_rule: "power"
+    exp_summary: "carol@example.com set the power of web-1 to On"
   - name: "Machine turned on, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57195,8 +57324,8 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "On"
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "turn-on"
-    exp_summary: "eve@fleet.datumapis.com turned machine web-1 on"
+    exp_rule: "power"
+    exp_summary: "eve@fleet.datumapis.com set the power of web-1 to On"
   - name: "Machine turned on, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57222,7 +57351,31 @@ tests:
           locationRef: {"name": "us-central-1"}
           powerState: "On"
     exp_no_match: true
-  - name: "Machine deleted"
+  - name: "Machine power set by Datum is not described"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      requestObject: {"spec": {"powerState": "On"}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
+          powerState: "On"
+    exp_no_match: true
+  - name: "Machine released"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "delete"
@@ -57236,9 +57389,9 @@ tests:
         name: "web-1"
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "delete"
-    exp_summary: "carol@example.com deleted machine web-1"
-  - name: "Machine deleted, as a dry run"
+    exp_rule: "release"
+    exp_summary: "carol@example.com started a release of web-1"
+  - name: "Machine released, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "delete"
@@ -57252,7 +57405,7 @@ tests:
         name: "web-1"
       responseStatus: {"code": 200}
     exp_no_match: true
-  - name: "Machine deleted, refused"
+  - name: "Machine released, refused"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "delete"
@@ -57267,7 +57420,7 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
-  - name: "Machine deleted, by a person in Fleet's domain"
+  - name: "Machine released, by a person in Fleet's domain"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "delete"
@@ -57281,8 +57434,53 @@ tests:
         name: "web-1"
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "delete"
-    exp_summary: "eve@fleet.datumapis.com deleted machine web-1"
+    exp_rule: "release"
+    exp_summary: "eve@fleet.datumapis.com started a release of web-1"
+  - name: "Machine released by Datum"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "release"
+    exp_summary: "Datum started a release of web-1"
+  - name: "Machine released by Datum, as a dry run"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "Machine released by Datum, refused"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
   - name: "Machine changed"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57298,7 +57496,7 @@ tests:
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "carol@example.com changed machine web-1"
+    exp_summary: "carol@example.com changed web-1"
   - name: "Machine changed, as a dry run"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57343,7 +57541,7 @@ tests:
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-machine"
     exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed machine web-1"
+    exp_summary: "eve@fleet.datumapis.com changed web-1"
   - name: "Machine changed, sent to status"
     policy: "metal.datumapis.com-machine"
     audit:
@@ -57359,7 +57557,7 @@ tests:
         subresource: "status"
       responseStatus: {"code": 200}
     exp_no_match: true
-  - name: "Machine status from Fleet is not described"
+  - name: "Machine status from Datum is not described"
     policy: "metal.datumapis.com-machine"
     audit:
       verb: "update"
@@ -57373,6 +57571,28 @@ tests:
         name: "web-1"
         subresource: "status"
       responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "Machine finalizer write by Datum is not described"
+    policy: "metal.datumapis.com-machine"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines/web-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "machines"
+        namespace: "default"
+        name: "web-1"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        metadata: {"name": "web-1", "namespace": "default"}
+        spec:
+          machineClassRef: {"name": "general-purpose"}
+          machineProfileRef: {"name": "c3-large"}
+          locationRef: {"name": "us-central-1"}
     exp_no_match: true
   - name: "Machine create refused with 422 is not a change"
     policy: "metal.datumapis.com-machine"
@@ -57558,11 +57778,17 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Installation"
-        metadata: {"name": "web-1-install-1", "namespace": "default"}
-        spec: {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "create-with-body"
-    exp_summary: "carol@example.com asked to install image debian-13 on machine web-1 (OS install web-1-install-1)"
+    exp_rule: "install"
+    exp_summary: "carol@example.com started a Debian 12 install on web-1"
   - name: "Installation requested by a customer, as a dry run"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57579,8 +57805,14 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Installation"
-        metadata: {"name": "web-1-install-1", "namespace": "default"}
-        spec: {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_no_match: true
   - name: "Installation requested by a customer, refused"
     policy: "metal.datumapis.com-installation"
@@ -57613,11 +57845,554 @@ tests:
       responseObject:
         apiVersion: "metal.datumapis.com/v1alpha1"
         kind: "Installation"
-        metadata: {"name": "web-1-install-1", "namespace": "default"}
-        spec: {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "create-with-body"
-    exp_summary: "eve@fleet.datumapis.com asked to install image debian-13 on machine web-1 (OS install web-1-install-1)"
+    exp_rule: "install"
+    exp_summary: "eve@fleet.datumapis.com started a Debian 12 install on web-1"
+  - name: "Installation requested before labels were stamped"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "carol@example.com started a debian-12-20261215 install on web-1"
+  - name: "Installation requested before labels were stamped, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_no_match: true
+  - name: "Installation requested before labels were stamped, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation requested before labels were stamped, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "eve@fleet.datumapis.com started a debian-12-20261215 install on web-1"
+  - name: "Installation of an image whose label starts with a vowel"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "carol@example.com started an Ubuntu 24.04 install on web-1"
+  - name: "Installation of an image whose label starts with a vowel, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_no_match: true
+  - name: "Installation of an image whose label starts with a vowel, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation of an image whose label starts with a vowel, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "eve@fleet.datumapis.com started an Ubuntu 24.04 install on web-1"
+  - name: "Installation reinstall"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "Installation", "name": "web-1-install-0"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "reinstall"
+    exp_summary: "carol@example.com started an Ubuntu 24.04 reinstall on web-1"
+  - name: "Installation reinstall, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "Installation", "name": "web-1-install-0"}
+    exp_no_match: true
+  - name: "Installation reinstall, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation reinstall, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Ubuntu 24.04"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "Installation", "name": "web-1-install-0"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "reinstall"
+    exp_summary: "eve@fleet.datumapis.com started an Ubuntu 24.04 reinstall on web-1"
+  - name: "Installation replacing an existing workload"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "ExistingWorkload"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "reinstall"
+    exp_summary: "carol@example.com started a Debian 12 reinstall on web-1"
+  - name: "Installation replacing an existing workload, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "ExistingWorkload"}
+    exp_no_match: true
+  - name: "Installation replacing an existing workload, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation replacing an existing workload, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "ExistingWorkload"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "reinstall"
+    exp_summary: "eve@fleet.datumapis.com started a Debian 12 reinstall on web-1"
+  - name: "Installation requested with generateName"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-x7k2p"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "carol@example.com started a Debian 12 install on web-1"
+  - name: "Installation requested with generateName, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-x7k2p"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_no_match: true
+  - name: "Installation requested with generateName, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation requested with generateName, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-x7k2p"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "eve@fleet.datumapis.com started a Debian 12 install on web-1"
+  - name: "Installation requested with generateName, metadata level"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+      responseStatus: {"code": 201}
+    exp_no_match: true
+  - name: "Installation requested by Datum"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "install"
+    exp_summary: "Datum started a Debian 12 install on web-1"
+  - name: "Installation requested by Datum, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_no_match: true
+  - name: "Installation requested by Datum, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
   - name: "Installation requested, metadata level"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57633,7 +58408,7 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-installation"
     exp_rule: "create"
-    exp_summary: "carol@example.com added OS install web-1-install-1"
+    exp_summary: "carol@example.com started an install"
   - name: "Installation requested, metadata level, as a dry run"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57678,8 +58453,84 @@ tests:
       responseStatus: {"code": 201}
     exp_policy: "metal.datumapis.com-installation"
     exp_rule: "create"
-    exp_summary: "eve@fleet.datumapis.com added OS install web-1-install-1"
-  - name: "Installation deleted"
+    exp_summary: "eve@fleet.datumapis.com started an install"
+  - name: "Installation response without references"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec: {}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "create"
+    exp_summary: "carol@example.com started an install"
+  - name: "Installation response without references, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec: {}
+    exp_no_match: true
+  - name: "Installation response without references, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation response without references, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "create"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 201}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata: {"name": "web-1-install-1", "namespace": "default"}
+        spec: {}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "create"
+    exp_summary: "eve@fleet.datumapis.com started an install"
+  - name: "Installation record deleted"
     policy: "metal.datumapis.com-installation"
     audit:
       verb: "delete"
@@ -57692,10 +58543,21 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "delete"
-    exp_summary: "carol@example.com deleted OS install web-1-install-1"
-  - name: "Installation deleted, as a dry run"
+    exp_rule: "delete-with-body"
+    exp_summary: "carol@example.com deleted the record of a Debian 12 install on web-1"
+  - name: "Installation record deleted, as a dry run"
     policy: "metal.datumapis.com-installation"
     audit:
       verb: "delete"
@@ -57708,8 +58570,19 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_no_match: true
-  - name: "Installation deleted, refused"
+  - name: "Installation record deleted, refused"
     policy: "metal.datumapis.com-installation"
     audit:
       verb: "delete"
@@ -57724,7 +58597,79 @@ tests:
       responseStatus: {"code": 422}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
-  - name: "Installation deleted, by a person in Fleet's domain"
+  - name: "Installation record deleted, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "delete-with-body"
+    exp_summary: "eve@fleet.datumapis.com deleted the record of a Debian 12 install on web-1"
+  - name: "Installation record deleted, metadata level"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "delete"
+    exp_summary: "carol@example.com deleted the record of an install"
+  - name: "Installation record deleted, metadata level, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "Installation record deleted, metadata level, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "delete"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation record deleted, metadata level, by a person in Fleet's domain"
     policy: "metal.datumapis.com-installation"
     audit:
       verb: "delete"
@@ -57739,7 +58684,7 @@ tests:
       responseStatus: {"code": 200}
     exp_policy: "metal.datumapis.com-installation"
     exp_rule: "delete"
-    exp_summary: "eve@fleet.datumapis.com deleted OS install web-1-install-1"
+    exp_summary: "eve@fleet.datumapis.com deleted the record of an install"
   - name: "Installation changed"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57753,9 +58698,21 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 200}
+      requestObject: {"metadata": {"labels": {"team": "web"}}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "update"
-    exp_summary: "carol@example.com changed OS install web-1-install-1"
+    exp_rule: "update-with-body"
+    exp_summary: "carol@example.com changed a Debian 12 install on web-1"
   - name: "Installation changed, as a dry run"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57769,6 +58726,18 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 200}
+      requestObject: {"metadata": {"labels": {"team": "web"}}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_no_match: true
   - name: "Installation changed, refused"
     policy: "metal.datumapis.com-installation"
@@ -57783,6 +58752,7 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 422}
+      requestObject: {"metadata": {"labels": {"team": "web"}}}
       responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
     exp_no_match: true
   - name: "Installation changed, by a person in Fleet's domain"
@@ -57798,9 +58768,21 @@ tests:
         namespace: "default"
         name: "web-1-install-1"
       responseStatus: {"code": 200}
+      requestObject: {"metadata": {"labels": {"team": "web"}}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "update"
-    exp_summary: "eve@fleet.datumapis.com changed OS install web-1-install-1"
+    exp_rule: "update-with-body"
+    exp_summary: "eve@fleet.datumapis.com changed a Debian 12 install on web-1"
   - name: "Installation changed, sent to status"
     policy: "metal.datumapis.com-installation"
     audit:
@@ -57815,6 +58797,120 @@ tests:
         name: "web-1-install-1"
         subresource: "status"
       responseStatus: {"code": 200}
+      requestObject: {"metadata": {"labels": {"team": "web"}}}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
+    exp_no_match: true
+  - name: "Installation changed, metadata level"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "update"
+    exp_summary: "carol@example.com changed an install"
+  - name: "Installation changed, metadata level, as a dry run"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1?dryRun=All"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "Installation changed, metadata level, refused"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 422}
+      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
+    exp_no_match: true
+  - name: "Installation changed, metadata level, by a person in Fleet's domain"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1"
+      user: {"username": "eve@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+      responseStatus: {"code": 200}
+    exp_policy: "metal.datumapis.com-installation"
+    exp_rule: "update"
+    exp_summary: "eve@fleet.datumapis.com changed an install"
+  - name: "Installation changed, metadata level, sent to status"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "patch"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1/status"
+      user: {"username": "carol@example.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+    exp_no_match: true
+  - name: "Installation status from Datum is not described"
+    policy: "metal.datumapis.com-installation"
+    audit:
+      verb: "update"
+      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations/web-1-install-1/status"
+      user: {"username": "system:control@fleet.datumapis.com"}
+      objectRef:
+        apiGroup: "metal.datumapis.com"
+        apiVersion: "v1alpha1"
+        resource: "installations"
+        namespace: "default"
+        name: "web-1-install-1"
+        subresource: "status"
+      responseStatus: {"code": 200}
+      responseObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        metadata:
+          name: "web-1-install-1"
+          namespace: "default"
+          annotations: {"metal.datumapis.com/image-display-name": "Debian 12"}
+        spec:
+          machineRef: {"name": "web-1"}
+          imageRef: {"name": "debian-12-20261215"}
+          expectedPredecessor: {"type": "None"}
     exp_no_match: true
   - name: "Installation create refused with 422 is not a change"
     policy: "metal.datumapis.com-installation"
@@ -57983,6 +59079,965 @@ tests:
           powerState: "Off"
           machineOfferingRef: {"name": "o"}
           audience: {"projectRef": {"name": "p"}}
+    exp_no_match: true
+  - name: "Install succeeded"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "alice@example.com installed Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+    exp_links:
+      - {"marker": "alice@example.com", "kind": "User", "name": "user-3f9a", "apiGroup": "iam.miloapis.com"}
+      - marker: "Debian 12"
+        kind: "Installation"
+        name: "web-1-x7k2p"
+        namespace: "default"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+      - marker: "web-1"
+        kind: "Machine"
+        name: "web-1"
+        namespace: "default"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+  - name: "Reinstall succeeded"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "true"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "alice@example.com reinstalled Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded for a service account"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "deployer@project-a.identity.miloapis.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "deployer@project-a.identity.miloapis.com installed Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded for a requester without a UID"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations: {"metal.datumapis.com/requester": "alice@example.com", "metal.datumapis.com/image-display-name": "Debian 12"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "alice@example.com installed Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded without annotations"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "Datum installed OS on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded with empty annotations"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default", "annotations": {}}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "Datum installed OS on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded without its Installation"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "alice@example.com installed Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+    exp_links:
+      - {"marker": "alice@example.com", "kind": "User", "name": "user-3f9a", "apiGroup": "iam.miloapis.com"}
+      - marker: "web-1"
+        kind: "Machine"
+        name: "web-1"
+        namespace: "default"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+  - name: "Install replaced"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallReplaced"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-replaced"
+    exp_summary: "alice@example.com installed Debian 12 on web-1 \u00b7 Replaced"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Reinstall replaced"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "true"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallReplaced"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-replaced"
+    exp_summary: "alice@example.com reinstalled Debian 12 on web-1 \u00b7 Replaced"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install failed"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallFailed"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-failed"
+    exp_summary: "alice@example.com started a Debian 12 install on web-1 \u00b7 Install failed"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install not accepted"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallNotAccepted"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-not-accepted"
+    exp_summary: "alice@example.com started a Debian 12 install on web-1 \u00b7 Install not accepted"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install not confirmed"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallNotConfirmed"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-not-confirmed"
+    exp_summary: "alice@example.com started a Debian 12 install on web-1 \u00b7 Install not confirmed"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install interrupted"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallInterrupted"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-interrupted"
+    exp_summary: "alice@example.com started a Debian 12 install on web-1 \u00b7 Install interrupted"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install cancelled"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallCancelled"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-cancelled"
+    exp_summary: "alice@example.com started a Debian 12 install on web-1 \u00b7 Install cancelled"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install of an image whose label starts with a vowel failed"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Ubuntu 24.04"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallFailed"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-failed"
+    exp_summary: "alice@example.com started an Ubuntu 24.04 install on web-1 \u00b7 Install failed"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Reinstall failed"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "true"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallFailed"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-failed"
+    exp_summary: "alice@example.com started a Debian 12 reinstall on web-1 \u00b7 Install failed"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install failed without annotations"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallFailed"
+      type: "Warning"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-failed"
+    exp_summary: "Datum started an OS install on web-1 \u00b7 Install failed"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Power set back"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations: {"metal.datumapis.com/power": "Off"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "PowerReapplied"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "power-reapplied"
+    exp_summary: "Datum set the power of web-1 back to Off"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Power set back without its setting"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "PowerReapplied"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "power-reapplied"
+    exp_summary: "Datum set the power of web-1 back to its setting"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Disks erased"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default", "annotations": {"metal.datumapis.com/steps": "[]"}}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "DisksErased"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "disks-erased"
+    exp_summary: "Datum erased the disks of web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+    exp_links:
+      - marker: "web-1"
+        kind: "Machine"
+        name: "web-1"
+        namespace: "default"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+  - name: "Released"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "Released"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "released"
+    exp_summary: "Datum released web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Install succeeded, events.k8s.io shape"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "events.k8s.io/v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      regarding:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      note: "A synthetic result."
+      reportingController: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      eventTime: "2026-12-24T14:43:12.000000Z"
+      action: "Install"
+    exp_policy: "metal.datumapis.com-machine"
+    exp_rule: "install-succeeded"
+    exp_summary: "alice@example.com installed Debian 12 on web-1"
+    exp_actor: {"type": "controller", "name": "metal.datumapis.com/platform"}
+  - name: "Result from another reporter makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "fleet.datumapis.com/coordinator"}
+      reportingComponent: "fleet.datumapis.com/coordinator"
+      reportingInstance: "fleet.datumapis.com/coordinator"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_no_match: true
+  - name: "Result without a reporter makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata:
+        name: "web-1.5d0c2e7a91b4f386"
+        namespace: "default"
+        annotations:
+          metal.datumapis.com/requester: "alice@example.com"
+          metal.datumapis.com/requester-uid: "user-3f9a"
+          metal.datumapis.com/image-display-name: "Debian 12"
+          metal.datumapis.com/reinstall: "false"
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "InstallSucceeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {}
+      reportingComponent: ""
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+      related:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Installation"
+        namespace: "default"
+        name: "web-1-x7k2p"
+        uid: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+    exp_no_match: true
+  - name: "PowerApplied makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "PowerApplied"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_no_match: true
+  - name: "PowerPending makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "PowerPending"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_no_match: true
+  - name: "LoginsRemoved makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "LoginsRemoved"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_no_match: true
+  - name: "Erasing makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "Erasing"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
+    exp_no_match: true
+  - name: "Succeeded makes no entry"
+    policy: "metal.datumapis.com-machine"
+    event:
+      apiVersion: "v1"
+      kind: "Event"
+      metadata: {"name": "web-1.5d0c2e7a91b4f386", "namespace": "default"}
+      involvedObject:
+        apiVersion: "metal.datumapis.com/v1alpha1"
+        kind: "Machine"
+        namespace: "default"
+        name: "web-1"
+        uid: "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f"
+      reason: "Succeeded"
+      type: "Normal"
+      message: "A synthetic result."
+      source: {"component": "metal.datumapis.com/platform"}
+      reportingComponent: "metal.datumapis.com/platform"
+      reportingInstance: "metal.datumapis.com/platform"
+      firstTimestamp: "2026-12-24T14:43:12Z"
+      lastTimestamp: "2026-12-24T14:43:12Z"
+      count: 1
     exp_no_match: true
   - name: "MachineManagementSession opened with generateName"
     policy: "metal.datumapis.com-machinemanagementsession"
@@ -59718,156 +61773,6 @@ tests:
       requestURI: "/apis/metal.datumapis.com/v1alpha1/machineclasses"
       user: {"username": "alice@example.com"}
       objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machineclasses"}
-      responseStatus: {"code": 201}
-    exp_no_match: true
-  - name: "Machine created with generateName"
-    policy: "metal.datumapis.com-machine"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
-      user: {"username": "alice@example.com"}
-      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Machine"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "create-generated"
-    exp_summary: "alice@example.com added machine generated-x7k2p"
-  - name: "Machine created with generateName, as a dry run"
-    policy: "metal.datumapis.com-machine"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines?dryRun=All"
-      user: {"username": "alice@example.com"}
-      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Machine"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_no_match: true
-  - name: "Machine created with generateName, refused"
-    policy: "metal.datumapis.com-machine"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
-      user: {"username": "alice@example.com"}
-      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
-      responseStatus: {"code": 422}
-      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
-    exp_no_match: true
-  - name: "Machine created with generateName, by a person in Fleet's domain"
-    policy: "metal.datumapis.com-machine"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
-      user: {"username": "eve@fleet.datumapis.com"}
-      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Machine"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_policy: "metal.datumapis.com-machine"
-    exp_rule: "create-generated"
-    exp_summary: "eve@fleet.datumapis.com added machine generated-x7k2p"
-  - name: "Machine created with generateName, metadata level"
-    policy: "metal.datumapis.com-machine"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/machines"
-      user: {"username": "alice@example.com"}
-      objectRef: {"apiGroup": "metal.datumapis.com", "apiVersion": "v1alpha1", "resource": "machines", "namespace": "default"}
-      responseStatus: {"code": 201}
-    exp_no_match: true
-  - name: "Installation created with generateName"
-    policy: "metal.datumapis.com-installation"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
-      user: {"username": "alice@example.com"}
-      objectRef:
-        apiGroup: "metal.datumapis.com"
-        apiVersion: "v1alpha1"
-        resource: "installations"
-        namespace: "default"
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Installation"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "create-generated"
-    exp_summary: "alice@example.com added OS install generated-x7k2p"
-  - name: "Installation created with generateName, as a dry run"
-    policy: "metal.datumapis.com-installation"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations?dryRun=All"
-      user: {"username": "alice@example.com"}
-      objectRef:
-        apiGroup: "metal.datumapis.com"
-        apiVersion: "v1alpha1"
-        resource: "installations"
-        namespace: "default"
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Installation"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_no_match: true
-  - name: "Installation created with generateName, refused"
-    policy: "metal.datumapis.com-installation"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
-      user: {"username": "alice@example.com"}
-      objectRef:
-        apiGroup: "metal.datumapis.com"
-        apiVersion: "v1alpha1"
-        resource: "installations"
-        namespace: "default"
-      responseStatus: {"code": 422}
-      responseObject: {"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Failure", "code": 422}
-    exp_no_match: true
-  - name: "Installation created with generateName, by a person in Fleet's domain"
-    policy: "metal.datumapis.com-installation"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
-      user: {"username": "eve@fleet.datumapis.com"}
-      objectRef:
-        apiGroup: "metal.datumapis.com"
-        apiVersion: "v1alpha1"
-        resource: "installations"
-        namespace: "default"
-      responseStatus: {"code": 201}
-      responseObject:
-        apiVersion: "metal.datumapis.com/v1alpha1"
-        kind: "Installation"
-        metadata: {"name": "generated-x7k2p", "namespace": "default"}
-        spec: {}
-    exp_policy: "metal.datumapis.com-installation"
-    exp_rule: "create-generated"
-    exp_summary: "eve@fleet.datumapis.com added OS install generated-x7k2p"
-  - name: "Installation created with generateName, metadata level"
-    policy: "metal.datumapis.com-installation"
-    audit:
-      verb: "create"
-      requestURI: "/apis/metal.datumapis.com/v1alpha1/namespaces/default/installations"
-      user: {"username": "alice@example.com"}
-      objectRef:
-        apiGroup: "metal.datumapis.com"
-        apiVersion: "v1alpha1"
-        resource: "installations"
-        namespace: "default"
       responseStatus: {"code": 201}
     exp_no_match: true
   - name: "MachineManagementSession created with generateName"

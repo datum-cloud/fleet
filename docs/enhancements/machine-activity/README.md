@@ -57,6 +57,16 @@ who asked. Nothing about a released Machine stays readable. The
 [implementation status](../../development/README.md) and
 [Activity policies](../../development/activity-policies.md) record what exists.
 
+Status: the request sentences of the Machine and Installation policies, the
+event rules, and the install, replace, erase and release result Events are
+**implemented and tested**; see [result
+entries](../../development/activity-policies.md#result-entries). Proposed:
+the label stamp in admission (request sentences name the image until it
+lands), the remaining result reasons, "Datum" in the provider kinds' policies,
+and the portal's fold. Datum writes core/v1 Events, which the Activity service
+reads as it reads `events.k8s.io/v1` ones; the event rules match the reporter
+through `actor`, which both shapes set.
+
 ## Motivation
 
 After a few install attempts, a customer cannot tell which History line belongs
@@ -504,7 +514,10 @@ Events.
 
 The [acceptance inventory](acceptance-tests.md) covers policy sentences,
 admission, Event writes against a real API server, the fold and the portal.
-None exist yet.
+The policy sentences, the records that make no entry, the requests without
+bodies, customer words, one Event per fact, the Activity outage and the
+release order are implemented; the label stamp, the fold and the portal are
+not.
 
 ## Production readiness review questionnaire
 
@@ -649,6 +662,8 @@ Compare the Installation's `outcome.result` time with its Event's
 ## Implementation history
 
 - 2026-12-28: Drafted the Machine activity design for datum-cloud/fleet#940.
+- 2026-12-29: Implemented the Machine and Installation request sentences, the
+  event rules, and the install, replace, erase and release result Events.
 
 ## Drawbacks
 

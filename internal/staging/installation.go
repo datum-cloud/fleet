@@ -755,6 +755,16 @@ func (h InstallationHandler) write(ctx context.Context, installation *fleetv1.In
 	if reflect.DeepEqual(installation.Status, status) {
 		return nil
 	}
+	// The write that records how the Installation ended records it in the
+	// customer's History first. Outcome is written once, so this runs once
+	// per Installation, and a retry derives the same Event.
+	if installation.Status.Outcome == nil {
+		if event, ok := manager.InstallResult(installation, &status); ok {
+			if err := h.recordResult(ctx, event); err != nil {
+				return err
+			}
+		}
+	}
 	installation.Status = status
 	return h.Public.Status().Update(ctx, installation)
 }

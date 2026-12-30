@@ -3,7 +3,9 @@
 # Written by hack/activity-policies/policies.py; do not edit by hand.
 #
 # A Machine is the customer's handle on one server, in the customer's project, so
-# these sentences use customer words only.
+# these sentences use customer words only, and any system identity reads as
+# "Datum". Its event rules describe the result Events Datum records on the
+# Machine; the portal folds each with its request into one row.
 #
 # Rules are tried in order and the first match wins. The activity processor
 # sees failed and dry-run requests too, so every rule requires no dryRun, and a
@@ -45,19 +47,10 @@ spec:
         && has(audit.responseObject.spec.restartRequest)
         && has(audit.objectRef.name)
       summary: >-
-        {{ link(actor, actorRef) }} asked to restart machine {{
-        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
-        map && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
+        {{ link(actor, actorRef) }} started a restart of
+        {{ link(audit.objectRef.name, audit.objectRef) }}
 
-    - name: turn-off
+    - name: power
       match: >-
         !actor.startsWith('system:')
         && audit.verb == 'patch'
@@ -69,68 +62,11 @@ spec:
         && (op.path == '/spec/powerState' || op.path.startsWith('/spec/powerState/'))))
         && has(audit.responseObject.spec)
         && has(audit.responseObject.spec.powerState)
-        && audit.responseObject.spec.powerState == 'Off'
         && has(audit.objectRef.name)
       summary: >-
-        {{ link(actor, actorRef) }} turned machine
-        {{ link(audit.objectRef.name, audit.objectRef) }}
-        off{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
-
-    - name: turn-on
-      match: >-
-        !actor.startsWith('system:')
-        && audit.verb == 'patch'
-        && !has(audit.objectRef.subresource)
-        && !audit.requestURI.contains('dryRun=')
-        && (type(audit.requestObject) == map ? has(audit.requestObject.spec)
-        && has(audit.requestObject.spec.powerState) : type(audit.requestObject) == list
-        && audit.requestObject.exists(op, op.op != 'test'
-        && (op.path == '/spec/powerState' || op.path.startsWith('/spec/powerState/'))))
-        && has(audit.responseObject.spec)
-        && has(audit.responseObject.spec.powerState)
-        && audit.responseObject.spec.powerState == 'On'
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ link(actor, actorRef) }} turned machine
-        {{ link(audit.objectRef.name, audit.objectRef) }}
-        on{{ type(audit.requestObject) == map && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
-
-    - name: create-with-body
-      match: >-
-        audit.verb == 'create'
-        && !audit.requestURI.contains('dryRun=')
-        && has(audit.responseObject.spec)
-        && has(audit.objectRef.name)
-      summary: >-
-        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} created machine
-        {{ link(audit.objectRef.name, audit.objectRef) }} in {{
-        audit.responseObject.spec.locationRef.name }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
+        {{ link(actor, actorRef) }} set the power of
+        {{ link(audit.objectRef.name, audit.objectRef) }} to
+        {{ audit.responseObject.spec.powerState }}
 
     - name: create
       match: >-
@@ -139,18 +75,8 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
       summary: >-
-        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} created machine {{
-        link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
-        map && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
+        {{ actor.startsWith('system:') ? 'Datum' : link(actor, actorRef) }} requested
+        {{ link(audit.objectRef.name, audit.objectRef) }}
 
     # A create with generateName is named only in the response.
     - name: create-generated
@@ -161,30 +87,20 @@ spec:
         && has(audit.responseObject.metadata)
         && has(audit.responseObject.metadata.name)
       summary: >-
-        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added machine {{
-        link(audit.responseObject.metadata.name, audit.responseObject) }}{{
-        type(audit.requestObject) == map && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
+        {{ actor.startsWith('system:') ? 'Datum' : link(actor, actorRef) }} requested
+        {{ link(audit.responseObject.metadata.name, audit.responseObject) }}
 
-    - name: delete
+    - name: release
       match: >-
         audit.verb == 'delete'
         && audit.responseStatus.code < 300
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
       summary: >-
-        {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted machine {{ audit.objectRef.name }}
+        {{ actor.startsWith('system:') ? 'Datum' : link(actor, actorRef) }} started a
+        release of {{ link(audit.objectRef.name, audit.objectRef) }}
 
-    # Fleet's own writes, such as finalizers, are not described.
+    # Datum's own writes, such as finalizers, are not described.
     - name: update
       match: >-
         !actor.startsWith('system:')
@@ -194,14 +110,235 @@ spec:
         && !audit.requestURI.contains('dryRun=')
         && has(audit.objectRef.name)
       summary: >-
-        {{ link(actor, actorRef) }} changed machine {{ link(audit.objectRef.name,
-        audit.objectRef) }}{{ type(audit.requestObject) == map
-        && has(audit.requestObject.metadata)
-        && has(audit.requestObject.metadata.annotations)
-        && type(audit.requestObject.metadata.annotations) == map
-        && 'fleet.datumapis.com/change-reason'
-        in audit.requestObject.metadata.annotations &&
-        type(audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason'])
-        == string ? ': ' +
-        audit.requestObject.metadata.annotations['fleet.datumapis.com/change-reason']
-        : '' }}
+        {{ link(actor, actorRef) }} changed
+        {{ link(audit.objectRef.name, audit.objectRef) }}
+  eventRules:
+    # Install results name the requester from the Installation's creator.
+    - name: install-succeeded
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallSucceeded'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstalled' : 'installed' }} {{ (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} on {{ link(event.regarding.name, event.regarding) }}
+
+    - name: install-replaced
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallReplaced'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstalled' : 'installed' }} {{ (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} on {{ link(event.regarding.name, event.regarding) }} · Replaced
+
+    - name: install-failed
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallFailed'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        started {{ (((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS').matches('^[AEIOUaeiou]') ? 'an ' : 'a ') + (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstall' : 'install' }} on
+        {{ link(event.regarding.name, event.regarding) }} · Install failed
+
+    - name: install-not-accepted
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallNotAccepted'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        started {{ (((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS').matches('^[AEIOUaeiou]') ? 'an ' : 'a ') + (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstall' : 'install' }} on
+        {{ link(event.regarding.name, event.regarding) }} · Install not accepted
+
+    - name: install-not-confirmed
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallNotConfirmed'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        started {{ (((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS').matches('^[AEIOUaeiou]') ? 'an ' : 'a ') + (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstall' : 'install' }} on
+        {{ link(event.regarding.name, event.regarding) }} · Install not confirmed
+
+    - name: install-interrupted
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallInterrupted'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        started {{ (((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS').matches('^[AEIOUaeiou]') ? 'an ' : 'a ') + (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstall' : 'install' }} on
+        {{ link(event.regarding.name, event.regarding) }} · Install interrupted
+
+    - name: install-cancelled
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'InstallCancelled'
+      summary: >-
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester' in event.metadata.annotations)
+        ? ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/requester-uid' in event.metadata.annotations) &&
+        !event.metadata.annotations['metal.datumapis.com/requester'].endsWith('.identity.miloapis.com')
+        ? link(event.metadata.annotations['metal.datumapis.com/requester'], {'apiGroup':
+        'iam.miloapis.com', 'kind': 'User', 'name':
+        event.metadata.annotations['metal.datumapis.com/requester-uid']})
+        : event.metadata.annotations['metal.datumapis.com/requester']) : 'Datum' }}
+        started {{ (((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS').matches('^[AEIOUaeiou]') ? 'an ' : 'a ') + (has(event.related)
+        ? link(((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/image-display-name' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS'), event.related) : ((has(event.metadata)
+        && has(event.metadata.annotations) && 'metal.datumapis.com/image-display-name'
+        in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/image-display-name']
+        : 'OS')) }} {{ ((has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/reinstall' in event.metadata.annotations)
+        && event.metadata.annotations['metal.datumapis.com/reinstall'] == 'true')
+        ? 'reinstall' : 'install' }} on
+        {{ link(event.regarding.name, event.regarding) }} · Install cancelled
+
+    - name: power-reapplied
+      match: >-
+        actor == 'metal.datumapis.com/platform'
+        && event.reason == 'PowerReapplied'
+      summary: >-
+        Datum set the power of {{ link(event.regarding.name, event.regarding) }} back to
+        {{ (has(event.metadata) && has(event.metadata.annotations)
+        && 'metal.datumapis.com/power' in event.metadata.annotations)
+        ? event.metadata.annotations['metal.datumapis.com/power'] : 'its setting' }}
+
+    # Recorded only once custody accepted the wipe's evidence.
+    - name: disks-erased
+      match: "actor == 'metal.datumapis.com/platform' && event.reason == 'DisksErased'"
+      summary: >-
+        Datum erased the disks of {{ link(event.regarding.name, event.regarding) }}
+
+    - name: released
+      match: "actor == 'metal.datumapis.com/platform' && event.reason == 'Released'"
+      summary: "Datum released {{ link(event.regarding.name, event.regarding) }}"

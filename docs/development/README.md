@@ -1171,6 +1171,10 @@ format with an example.
 offline**: one ActivityPolicy per Fleet kind in `config/milo/activity/policies`,
 so each change reads as a sentence with actor and reason. Deployments that
 record only audit metadata get shorter sentences without request details.
+A Machine's install results, replaced installs, proven erase and release end
+are **implemented and tested against an API server** as Events in the
+customer's project, each recorded once; see [result
+entries](activity-policies.md#result-entries).
 
 ## Boot endpoint windows
 

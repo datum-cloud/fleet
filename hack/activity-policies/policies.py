@@ -475,28 +475,116 @@ policies.append(policy(METAL, "MachineClass",
     "A machine class is the customer's view of an offering, published into each project.", crud("machine class")))
 
 # ---- consumer kinds --------------------------------------------------------
+# Customer sentences use customer words only: no kind nouns, Installation
+# names, locations or change reasons. Datum's controllers, and any other
+# system identity, read as "Datum", and their own writes stay undescribed.
+WHO_DATUM = "{{ actor.startsWith('system:') ? 'Datum' : link(actor, actorRef) }}"
+# Admission copies the image's label into this annotation, so a request
+# sentence names "Debian 12" while the install runs. An Installation made
+# before it names its image.
+IMAGE_LABEL = "metal.datumapis.com/image-display-name"
+LABEL = (f"(has({R}.metadata) && has({R}.metadata.annotations) && '{IMAGE_LABEL}' in {R}.metadata.annotations"
+         f" ? {R}.metadata.annotations['{IMAGE_LABEL}'] : {R}.spec.imageRef.name)")
+
+
+def article(label):
+    """"a" or "an" before the label."""
+    return f"({label}.matches('^[AEIOUaeiou]') ? 'an ' : 'a ')"
+
+
+# The schema requires both references, and the guards keep a summary from
+# erroring on a response that lacks them.
+INSTALL_BODY = [BODY, f"has({R}.spec.imageRef)", f"has({R}.spec.machineRef)"]
+# The label links the Installation with its UID, so a row finds its result.
+A_LABEL = f"{{{{ {article(LABEL)} + link({LABEL}, {R}) }}}}"
+ON_MACHINE_LINK = (f" on {{{{ link({R}.spec.machineRef.name, {{'apiGroup': '{METAL}', 'kind': 'Machine',"
+                   f" 'namespace': audit.objectRef.namespace, 'name': {R}.spec.machineRef.name}}) }}}}")
 policies.append(policy(METAL, "Machine",
     "A Machine is the customer's handle on one server, in the customer's project, so\n"
-    "these sentences use customer words only.",
-    crud("machine",
-         specific=[
-             rule("restart", [HUMAN, PATCH, MAIN, *OK, touches("restartRequest"), BODY, f"has({R}.spec.restartRequest)"],
-                  f"{WHO} asked to restart machine {NAME}{REASON}"),
-             rule("turn-off", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
-                               f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'Off'"],
-                  f"{WHO} turned machine {NAME} off{REASON}"),
-             rule("turn-on", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY,
-                              f"has({R}.spec.powerState)", f"{R}.spec.powerState == 'On'"],
-                  f"{WHO} turned machine {NAME} on{REASON}"),
-         ],
-         before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
-                             f"{WHO_ANY} created machine {NAME} in {{{{ {R}.spec.locationRef.name }}}}{REASON}")],
-         create_summary=f"{WHO_ANY} created machine {NAME}{REASON}")))
-policies.append(policy(METAL, "Installation", "An Installation is a customer's OS install on a Machine.",
-    crud("OS install",
-         before_create=[rule("create-with-body", [CREATE, MAIN, *OK, BODY],
-                             f"{WHO_ANY} asked to install image {{{{ {R}.spec.imageRef.name }}}} on machine"
-                             f" {{{{ {R}.spec.machineRef.name }}}} (OS install {NAME})")])))
+    "these sentences use customer words only, and any system identity reads as\n"
+    "\"Datum\". Its event rules describe the result Events Datum records on the\n"
+    "Machine; the portal folds each with its request into one row.",
+    [
+        rule("restart", [HUMAN, PATCH, MAIN, *OK, touches("restartRequest"), BODY, f"has({R}.spec.restartRequest)"],
+             f"{WHO} started a restart of {NAME}"),
+        rule("power", [HUMAN, PATCH, MAIN, *OK, touches("powerState"), BODY, f"has({R}.spec.powerState)"],
+             f"{WHO} set the power of {NAME} to {{{{ {R}.spec.powerState }}}}"),
+        rule("create", [CREATE, MAIN, *OK, NAMED], f"{WHO_DATUM} requested {NAME}"),
+        rule("create-generated", [CREATE, MAIN, *OK, f"has({R}.metadata)", f"has({R}.metadata.name)"],
+             f"{WHO_DATUM} requested {{{{ link({R}.metadata.name, {R}) }}}}",
+             "A create with generateName is named only in the response."),
+        rule("release", [DELETE, MAIN, *OK], f"{WHO_DATUM} started a release of {NAME}"),
+        rule("update", [HUMAN, WRITE, MAIN, *OK], f"{WHO} changed {NAME}",
+             "Datum's own writes, such as finalizers, are not described."),
+    ]))
+policies.append(policy(METAL, "Installation",
+    "An Installation is a customer's OS install on a Machine. Its sentences use\n"
+    "customer words only, and any system identity reads as \"Datum\". Its results\n"
+    "are Events on the Machine.",
+    [
+        rule("install", [CREATE, MAIN, *OK, *INSTALL_BODY, f"has({R}.spec.expectedPredecessor)", f"{R}.spec.expectedPredecessor.type == 'None'"],
+             f"{WHO_DATUM} started {A_LABEL} install{ON_MACHINE_LINK}",
+             "An install with no predecessor reads \"install\", any other \"reinstall\"."),
+        rule("reinstall", [CREATE, MAIN, *OK, *INSTALL_BODY], f"{WHO_DATUM} started {A_LABEL} reinstall{ON_MACHINE_LINK}"),
+        rule("create", [CREATE, MAIN, *OK, NAMED], f"{WHO_DATUM} started an install"),
+        rule("delete-with-body", [DELETE, MAIN, *OK, *INSTALL_BODY], f"{WHO_DATUM} deleted the record of {A_LABEL} install{ON_MACHINE_LINK}"),
+        rule("delete", [DELETE, MAIN, *OK], f"{WHO_DATUM} deleted the record of an install"),
+        rule("update-with-body", [HUMAN, WRITE, MAIN, *OK, *INSTALL_BODY], f"{WHO} changed {A_LABEL} install{ON_MACHINE_LINK}",
+             "Datum's own writes, such as finalizers, are not described."),
+        rule("update", [HUMAN, WRITE, MAIN, *OK], f"{WHO} changed an install"),
+    ]))
+
+# ---- result events ---------------------------------------------------------
+# Datum records each result as an Event on the Machine in the customer's
+# project, reported by metal.datumapis.com/platform. Only that reporter and
+# a known reason make an entry. Every annotation is read behind a check,
+# because a summary that errors sends the Event to the dead-letter queue.
+PLATFORM = "metal.datumapis.com/platform"
+EV = "event.metadata.annotations"
+
+
+def annotated(key):
+    return f"(has(event.metadata) && has({EV}) && '{key}' in {EV})"
+
+
+REQUESTER, REQUESTER_UID = "metal.datumapis.com/requester", "metal.datumapis.com/requester-uid"
+# A person links as a User by UID; a Milo service account reads as its name;
+# an install nobody asked for reads as Datum.
+EV_REQUESTER = (f"{{{{ {annotated(REQUESTER)} ? ({annotated(REQUESTER_UID)}"
+                f" && !{EV}['{REQUESTER}'].endsWith('.identity.miloapis.com')"
+                f" ? link({EV}['{REQUESTER}'], {{'apiGroup': 'iam.miloapis.com', 'kind': 'User', 'name': {EV}['{REQUESTER_UID}']}})"
+                f" : {EV}['{REQUESTER}']) : 'Datum' }}}}")
+EV_LABEL = f"({annotated(IMAGE_LABEL)} ? {EV}['{IMAGE_LABEL}'] : 'OS')"
+# The label links the Installation, which keys the row's fold.
+EV_LABEL_LINK = f"(has(event.related) ? link({EV_LABEL}, event.related) : {EV_LABEL})"
+EV_REINSTALL = f"({annotated('metal.datumapis.com/reinstall')} && {EV}['metal.datumapis.com/reinstall'] == 'true')"
+EV_MACHINE = "{{ link(event.regarding.name, event.regarding) }}"
+EV_INSTALLED = f"{EV_REQUESTER} {{{{ {EV_REINSTALL} ? 'reinstalled' : 'installed' }}}} {{{{ {EV_LABEL_LINK} }}}} on {EV_MACHINE}"
+EV_STARTED = (f"{EV_REQUESTER} started {{{{ {article(EV_LABEL)} + {EV_LABEL_LINK} }}}}"
+              f" {{{{ {EV_REINSTALL} ? 'reinstall' : 'install' }}}} on {EV_MACHINE}")
+
+
+def event_rule(name, reason, summary, comment=None):
+    return {"name": name, "match": [f"actor == '{PLATFORM}'", f"event.reason == '{reason}'"], "summary": summary, "comment": comment}
+
+
+machine_events = [
+    event_rule("install-succeeded", "InstallSucceeded", EV_INSTALLED,
+               "Install results name the requester from the Installation's creator."),
+    event_rule("install-replaced", "InstallReplaced", f"{EV_INSTALLED} · Replaced"),
+    *[event_rule(f"install-{suffix}", f"Install{reason}", f"{EV_STARTED} · Install {words}")
+      for suffix, reason, words in (("failed", "Failed", "failed"), ("not-accepted", "NotAccepted", "not accepted"),
+                                    ("not-confirmed", "NotConfirmed", "not confirmed"), ("interrupted", "Interrupted", "interrupted"),
+                                    ("cancelled", "Cancelled", "cancelled"))],
+    event_rule("power-reapplied", "PowerReapplied",
+               f"Datum set the power of {EV_MACHINE} back to {{{{ {annotated('metal.datumapis.com/power')}"
+               f" ? {EV}['metal.datumapis.com/power'] : 'its setting' }}}}"),
+    event_rule("disks-erased", "DisksErased", f"Datum erased the disks of {EV_MACHINE}",
+               "Recorded only once custody accepted the wipe's evidence."),
+    event_rule("released", "Released", f"Datum released {EV_MACHINE}"),
+]
+next(p for p in policies if p["kind"] == "Machine")["events"] = machine_events
+
 # A customer opens a BMC session, often with generateName, so the response
 # names it. Fleet writes its status as the session runs; only its start and
 # its end are described.
@@ -682,6 +770,16 @@ def render(p):
         out += f"    - name: {r['name']}\n"
         out += scalar("match", r["match"], 6)
         out += scalar("summary", r["summary"], 6)
+    if p.get("events"):
+        out += "  eventRules:\n"
+        for i, r in enumerate(p["events"]):
+            if i:
+                out += "\n"
+            if r["comment"]:
+                out += "".join(f"    # {line}\n" for line in r["comment"].split("\n"))
+            out += f"    - name: {r['name']}\n"
+            out += scalar("match", r["match"], 6)
+            out += scalar("summary", r["summary"], 6)
     return out
 
 
@@ -696,7 +794,7 @@ def main(out, expected=None):
         with open(os.path.join(out, name), "w") as f:
             f.write(render(p))
         values[f"{p['group']}-{p['kind'].lower()}"] = [
-            {"name": r["name"], "match": " && ".join(r["match"]), "summary": r["summary"]} for r in p["rules"]]
+            {"name": r["name"], "match": " && ".join(r["match"]), "summary": r["summary"]} for r in p["rules"] + p.get("events", [])]
     with open(os.path.join(out, "kustomization.yaml"), "w") as f:
         f.write(KUSTOMIZATION + "".join(f"  - {name}\n" for name in files))
     if expected:
