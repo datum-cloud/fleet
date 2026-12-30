@@ -158,11 +158,6 @@ func (c *Coordinator) VoidMovedProofs(ctx context.Context, devices []inventory.D
 			if !endProofs(&custody.Spec, drives, name) {
 				return errNoChange
 			}
-			// A drive of the server was in another server since, so the
-			// disks are not the ones anything proved.
-			if record := custody.Spec.OperatingSystem; record == nil || record.State != ops.DiskOSUnknown {
-				custody.Spec.OperatingSystem = diskDriveMoved(c.now())
-			}
 			before = custody.ResourceVersion
 			return nil
 		})
@@ -172,6 +167,23 @@ func (c *Coordinator) VoidMovedProofs(ctx context.Context, devices []inventory.D
 		if err == nil && (after.ResourceVersion == before || after.Spec.WipeProof == nil) {
 			err = fmt.Errorf("%s: %w", name, ErrHeldMarkDropped)
 		}
+		failed = errors.Join(failed, client.IgnoreNotFound(ignoreNoChange(err)))
+	}
+	// The boot disk record does not wait for a wipe proof: a drive of the
+	// server read in another server since the record means the disks are not
+	// the ones anything proved.
+	for index := range custodies {
+		name := custodies[index].Name
+		if !diskDrivesMoved(devices, custodies[index].Spec, name) {
+			continue
+		}
+		err := c.update(ctx, name, func(custody *ops.DeviceCustody) error {
+			if !diskDrivesMoved(devices, custody.Spec, name) {
+				return errNoChange
+			}
+			custody.Spec.OperatingSystem = diskDriveMoved(c.now())
+			return nil
+		})
 		failed = errors.Join(failed, client.IgnoreNotFound(ignoreNoChange(err)))
 	}
 	return failed

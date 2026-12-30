@@ -532,6 +532,40 @@ spec:
                   since:
                     type: string
                     format: date-time
+                  adoption:
+                    type: object
+                    required: [allocation]
+                    properties:
+                      allocation:
+                        type: string
+                        minLength: 1
+                        maxLength: 253
+                      replaced:
+                        type: object
+                        required: [reason]
+                        properties:
+                          reason:
+                            type: string
+                            enum: [NotRecorded, InstallNotCompleted, WipeNotCompleted, WipeNotProven, DisksWiped, ImageNotRecorded, DriveMoved, DeviceRecreated]
+                          operation:
+                            type: object
+                            required: [kind, name, fence]
+                            properties:
+                              kind:
+                                type: string
+                                minLength: 1
+                                maxLength: 63
+                              name:
+                                type: string
+                                minLength: 1
+                                maxLength: 253
+                              fence:
+                                type: integer
+                                format: int64
+                                minimum: 1
+                          since:
+                            type: string
+                            format: date-time
                 x-kubernetes-validations:
                 - rule: (self.state == 'Installed') == (has(self.image) && has(self.installedAt))
                   message: an image and its install time are recorded exactly when the state is Installed
@@ -541,6 +575,8 @@ spec:
                   message: a state an operation's end set names that operation
                 - rule: (has(self.reason) && self.reason == 'NotRecorded') != has(self.since)
                   message: every recorded state has a time
+                - rule: (self.state == 'ExistingSystem') == has(self.adoption)
+                  message: an adoption claim is recorded exactly when the state is ExistingSystem
             required:
             - deviceRef
             - holder

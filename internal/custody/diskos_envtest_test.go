@@ -44,6 +44,14 @@ func (e *env) predecessor(allocation string) string {
 	return PredecessorOf(LastRun(list.Items, allocation))
 }
 
+// sameDiskRecord compares records as stored, whatever time zone a time was
+// read back in.
+func sameDiskRecord(a, b *ops.DiskOperatingSystem) bool {
+	left, _ := json.Marshal(a)
+	right, _ := json.Marshal(b)
+	return string(left) == string(right)
+}
+
 // disk is custody's boot disk record now.
 func (e *env) disk(name string) *ops.DiskOperatingSystem {
 	e.t.Helper()
@@ -303,6 +311,129 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
 		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSInstalled {
 			t.Fatalf("record = %+v", record)
+		}
+	})
+
+	setRecord := func(e *env, name string, record *ops.DiskOperatingSystem) {
+		e.t.Helper()
+		state := e.custody(name)
+		state.Spec.OperatingSystem = record
+		if err := e.admin.Update(e.ctx, state); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	proven := func(e *env) *ops.DiskOperatingSystem {
+		at := metav1.NewTime(e.clock.Now().Add(-time.Hour))
+		return &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at,
+			Operation: &ops.FencedOperation{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-a"}, Fence: 1}, Since: &at}
+	}
+
+	t.Run("an adoption's claim keeps a record Fleet proved", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		want := proven(e)
+		setRecord(e, device.Name, want)
+		if err := e.coord.ClaimAdopted(e.ctx, device.Name, device.UID, "alloc-adopted-"+device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if record := e.disk(device.Name); !sameDiskRecord(record, want) {
+			t.Fatalf("record = %+v, want %+v", record, want)
+		}
+	})
+
+	t.Run("undoing an adoption's claim puts back the record it replaced", func(t *testing.T) {
+		for name, before := range map[string]func(*env) *ops.DiskOperatingSystem{
+			"none": func(*env) *ops.DiskOperatingSystem { return nil },
+			"an Unknown one": func(e *env) *ops.DiskOperatingSystem {
+				at := metav1.NewTime(e.clock.Now().Add(-time.Hour))
+				return &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSInstallNotCompleted, Since: &at,
+					Operation: &ops.FencedOperation{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-b"}, Fence: 2}}
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				device := fresh(e)
+				want := before(e)
+				if want != nil {
+					setRecord(e, device.Name, want)
+				}
+				allocation := "alloc-undone-" + device.Name
+				if err := e.coord.ClaimAdopted(e.ctx, device.Name, device.UID, allocation); err != nil {
+					t.Fatal(err)
+				}
+				if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSExistingSystem {
+					t.Fatalf("record after the claim = %+v", record)
+				}
+				// No allocation of that name exists, so the claim is over.
+				if err := e.coord.Unclaim(e.ctx, device.Name, allocation); err != nil {
+					t.Fatal(err)
+				}
+				state := e.custody(device.Name).Spec
+				if state.Holder.Type != ops.HolderNone || !sameDiskRecord(state.OperatingSystem, want) {
+					t.Fatalf("after undoing the claim: holder %s, record %+v, want %+v", state.Holder.Type, state.OperatingSystem, want)
+				}
+			})
+		}
+	})
+
+	t.Run("an adopted server's drive read in another server makes it Unknown", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		if err := e.coord.ClaimAdopted(e.ctx, device.Name, device.UID, "alloc-moved-"+device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if state := e.custody(device.Name).Spec; state.WipeProof != nil || state.Held == nil {
+			t.Fatalf("custody = %+v, want a claim mark and no wipe proof", state)
+		}
+		other := fresh(e)
+		e.discover(other, fmt.Sprintf("%064x", n), e.clock.Now().Add(time.Minute))
+		other = e.read(other.Name)
+		storage := other.Status.Discovery.Inventory.Systems[0].Storage
+		storage.Drives = append(storage.Drives, harnessStorage(device).Drives[0])
+		storage.Drives[1].ID = "Storage/1/Drives/1"
+		if err := e.admin.Status().Update(e.ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		var devices inventory.DeviceList
+		var custodies ops.DeviceCustodyList
+		if err := e.admin.List(e.ctx, &devices, client.InNamespace("default")); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.List(e.ctx, &custodies, client.InNamespace("default")); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.coord.VoidMovedProofs(e.ctx, devices.Items, custodies.Items); err != nil {
+			t.Fatal(err)
+		}
+		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSUnknown || record.Reason != ops.DiskOSDriveMoved {
+			t.Fatalf("record = %+v", record)
+		}
+		if record := e.disk(other.Name); record != nil {
+			t.Fatalf("the other server's record = %+v", record)
+		}
+	})
+
+	t.Run("an install withdrawn before delivery keeps the record", func(t *testing.T) {
+		e := e.sub(t)
+		device, allocation := claimed(e)
+		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
+		before := e.disk(device.Name)
+		withdrawn := install(e, device, allocation, "request-b", "talos-1")
+		// Its status ends before the admission was copied to it, so
+		// nothing was delivered.
+		finished := metav1.NewTime(e.clock.Now())
+		withdrawn.Status = ops.OperationStatus{Admission: withdrawn.Status.Admission, Phase: ops.PhaseFailed, Reason: ReasonHolderMismatch, FinishedAt: &finished}
+		if err := e.admin.Status().Update(e.ctx, withdrawn); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		state := e.custody(device.Name).Spec
+		if state.ActiveOperation != nil || state.LastResult == nil || state.LastResult.Name != withdrawn.Name || state.LastResult.Reason != ReasonWithdrawn ||
+			state.LastResult.Outcome == nil || state.LastResult.Outcome.DiskEffect != ops.DiskNothingSent {
+			t.Fatalf("custody = %+v, last %+v", state, state.LastResult)
+		}
+		if !reflect.DeepEqual(state.OperatingSystem, before) {
+			t.Fatalf("record = %+v, want %+v", state.OperatingSystem, before)
 		}
 	})
 

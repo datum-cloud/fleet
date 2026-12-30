@@ -109,6 +109,25 @@ type DiskOperatingSystem struct {
 	Reason DiskOSReason `json:"reason,omitempty"`
 	// Since is when the state was recorded. Only NotRecorded has none.
 	Since *metav1.Time `json:"since,omitempty"`
+	// Adoption is set only on ExistingSystem: the claim that recorded it,
+	// and the record it replaced, so undoing the claim puts that back.
+	Adoption *DiskAdoption `json:"adoption,omitempty"`
+}
+
+// DiskAdoption is the adoption claim that recorded ExistingSystem.
+type DiskAdoption struct {
+	// Allocation is the allocation whose claim recorded it.
+	Allocation string `json:"allocation"`
+	// Replaced is the Unknown record the claim replaced. Absent means
+	// there was none. A claim never replaces a proven record.
+	Replaced *DiskUnknown `json:"replaced,omitempty"`
+}
+
+// DiskUnknown is an Unknown record, kept while an adoption replaces it.
+type DiskUnknown struct {
+	Reason    DiskOSReason     `json:"reason"`
+	Operation *FencedOperation `json:"operation,omitempty"`
+	Since     *metav1.Time     `json:"since,omitempty"`
 }
 
 // DiskOSState is what a server's boot disk holds.

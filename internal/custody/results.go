@@ -393,7 +393,7 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		}
 		spec.Holder = holder
 		if mode == claimAdopted {
-			spec.OperatingSystem = diskAdopted(c.now())
+			spec.OperatingSystem = diskAdopted(spec.OperatingSystem, allocation, c.now())
 		}
 		if neverHeld || wipe != "" {
 			if err := c.keepsMark(ctx, custody); err != nil {
@@ -465,6 +465,9 @@ func (c *Coordinator) Unclaim(ctx context.Context, deviceName, allocation string
 			return fmt.Errorf("%w: custody does not show that nothing ran since the claim, so it stays held for allocation %s", ErrUnavailable, allocation)
 		}
 		spec.Holder = ops.Holder{Type: ops.HolderNone}
+		// Nothing ran since the claim, so an adoption it recorded is
+		// undone with it.
+		spec.OperatingSystem = diskUnadopted(spec.OperatingSystem, allocation)
 		return nil
 	})))
 }

@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 )
 
@@ -170,6 +171,91 @@ func TestTheInstalledImageKeepsOnlyValidLabels(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := installedImage(tc.operation); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("image = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAnAdoptionReplacesOnlyAnUnprovenRecord pins that an adoption's claim
+// keeps a record Fleet proved, and that undoing the claim puts back exactly
+// what it replaced.
+func TestAnAdoptionReplacesOnlyAnUnprovenRecord(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC))
+	claimed := at.Add(time.Hour)
+	operation := &ops.FencedOperation{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-a"}, Fence: 3}
+	installed := &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}
+	erased := &ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Operation: operation, Since: &at}
+	unknown := &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSInstallNotCompleted, Operation: operation, Since: &at}
+	for name, tc := range map[string]struct {
+		previous *ops.DiskOperatingSystem
+		adopted  bool
+	}{
+		"no record":        {nil, true},
+		"an Unknown one":   {unknown, true},
+		"an Installed one": {installed, false},
+		"a proven wipe":    {erased, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			record := diskAdopted(tc.previous, "alloc-a", claimed)
+			if !tc.adopted {
+				if record != tc.previous {
+					t.Fatalf("a claim replaced the proven record %+v with %+v", tc.previous, record)
+				}
+				if back := diskUnadopted(record, "alloc-a"); back != tc.previous {
+					t.Fatalf("undoing the claim changed the proven record to %+v", back)
+				}
+				return
+			}
+			if record.State != ops.DiskOSExistingSystem || record.Adoption == nil || record.Adoption.Allocation != "alloc-a" || !record.Since.Equal(&metav1.Time{Time: claimed}) {
+				t.Fatalf("record = %+v", record)
+			}
+			if other := diskUnadopted(record, "alloc-b"); other != record {
+				t.Fatalf("another allocation's undo changed the record to %+v", other)
+			}
+			if back := diskUnadopted(record, "alloc-a"); !reflect.DeepEqual(back, tc.previous) {
+				t.Fatalf("undone = %+v, want %+v", back, tc.previous)
+			}
+		})
+	}
+}
+
+// TestADriveReadElsewhereMakesTheRecordUnknown pins which reads of a drive
+// in another server end the boot disk record, with or without a wipe proof.
+func TestADriveReadElsewhereMakesTheRecordUnknown(t *testing.T) {
+	since := metav1.NewTime(time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC))
+	server := func(name, uuid string, read time.Time, serials ...string) inventory.Device {
+		device := inventory.Device{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "chassis-" + name, SystemUUID: uuid}}}
+		system := inventory.ObservedSystem{UUID: uuid, Storage: &inventory.ObservedStorage{}}
+		for _, serial := range serials {
+			system.Storage.Drives = append(system.Storage.Drives, inventory.ObservedDrive{SerialNumber: serial})
+		}
+		device.Status.Discovery = &inventory.DeviceDiscovery{Inventory: &inventory.ObservedInventory{ObservedAt: metav1.NewTime(read), Systems: []inventory.ObservedSystem{system}}}
+		return device
+	}
+	adopted := ops.DeviceCustodySpec{Held: &ops.HeldServer{Allocation: "alloc-a", DriveSerials: []string{"sn-moved-1"}},
+		OperatingSystem: &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: &since, Adoption: &ops.DiskAdoption{Allocation: "alloc-a"}}}
+	later, earlier := since.Add(time.Minute), since.Add(-time.Minute)
+	for name, tc := range map[string]struct {
+		spec    ops.DeviceCustodySpec
+		devices []inventory.Device
+		moved   bool
+	}{
+		"an adopted server's drive read in another server since": {adopted,
+			[]inventory.Device{server("node7", uid(7), later), server("node8", uid(8), later, "SN-MOVED-1")}, true},
+		"its own current drive read in another server since": {ops.DeviceCustodySpec{OperatingSystem: adopted.OperatingSystem},
+			[]inventory.Device{server("node7", uid(7), later, "sn-own-1"), server("node8", uid(8), later, "sn-own-1")}, true},
+		"a read before the record": {adopted,
+			[]inventory.Device{server("node7", uid(7), later), server("node8", uid(8), earlier, "sn-moved-1")}, false},
+		"another record of the same server": {adopted,
+			[]inventory.Device{server("node7", uid(7), later), server("node7-again", uid(7), later, "sn-moved-1")}, false},
+		"an Unknown record stays as it is": {ops.DeviceCustodySpec{Held: adopted.Held, OperatingSystem: &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSDisksWiped, Since: &since}},
+			[]inventory.Device{server("node7", uid(7), later), server("node8", uid(8), later, "sn-moved-1")}, false},
+		"no record": {ops.DeviceCustodySpec{Held: adopted.Held},
+			[]inventory.Device{server("node7", uid(7), later), server("node8", uid(8), later, "sn-moved-1")}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if moved := diskDrivesMoved(tc.devices, tc.spec, "node7"); moved != tc.moved {
+				t.Fatalf("moved = %v, want %v", moved, tc.moved)
 			}
 		})
 	}

@@ -7,8 +7,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/catalog"
+	"go.datum.net/fleet/internal/cleaning"
 )
 
 // DiskRole is what an operation of a kind does to the server's boot disk.
@@ -119,10 +121,83 @@ func (c *Coordinator) recordDisk(spec *ops.DeviceCustodySpec, result ops.Operati
 	spec.OperatingSystem = DiskAfter(spec.OperatingSystem, kind.Disk, result, image)
 }
 
-// diskAdopted is the record an adoption's claim writes: the server runs a
-// workload Fleet did not install.
-func diskAdopted(at time.Time) *ops.DiskOperatingSystem {
-	return &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: secondAt(at)}
+// diskAdopted is the record an adoption's claim for allocation writes over
+// previous: the server runs a workload Fleet did not install. Fleet's own
+// proof outranks the adoption's word, so a claim replaces only an absent or
+// Unknown record, and keeps that record to put back if the claim is undone.
+func diskAdopted(previous *ops.DiskOperatingSystem, allocation string, at time.Time) *ops.DiskOperatingSystem {
+	adoption := &ops.DiskAdoption{Allocation: allocation}
+	switch {
+	case previous == nil:
+	case previous.State == ops.DiskOSUnknown:
+		adoption.Replaced = &ops.DiskUnknown{Reason: previous.Reason, Operation: previous.Operation, Since: previous.Since}
+	default:
+		return previous
+	}
+	return &ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: secondAt(at), Adoption: adoption}
+}
+
+// diskUnadopted is the record once the claim for allocation is undone with
+// nothing run since: the record that claim replaced. Any other record stays.
+func diskUnadopted(record *ops.DiskOperatingSystem, allocation string) *ops.DiskOperatingSystem {
+	if record == nil || record.State != ops.DiskOSExistingSystem || record.Adoption == nil || record.Adoption.Allocation != allocation {
+		return record
+	}
+	replaced := record.Adoption.Replaced
+	if replaced == nil {
+		return nil
+	}
+	return &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: replaced.Reason, Operation: replaced.Operation, Since: replaced.Since}
+}
+
+// diskDrivesMoved reports whether a drive of the named server was read in
+// another server since its record was made: a drive its claim, its wipe
+// proof or its own last read lists, read by discovery at or after the
+// record's time in a Device that is not a record of the same server. An
+// absent or Unknown record has nothing to lose.
+func diskDrivesMoved(devices []inventory.Device, spec ops.DeviceCustodySpec, name string) bool {
+	record := spec.OperatingSystem
+	if record == nil || record.State == ops.DiskOSUnknown || record.Since == nil {
+		return false
+	}
+	var self *inventory.Device
+	for index := range devices {
+		if devices[index].Name == name {
+			self = &devices[index]
+		}
+	}
+	owned := map[string]bool{}
+	add := func(serials ...string) {
+		for _, serial := range serials {
+			if key := identityKey(serial); key != "" {
+				owned[key] = true
+			}
+		}
+	}
+	if spec.Held != nil {
+		add(spec.Held.DriveSerials...)
+	}
+	if spec.WipeProof != nil {
+		add(spec.WipeProof.DriveSerials...)
+	}
+	if storage := cleaning.StorageOf(self); storage != nil {
+		for _, drive := range storage.Drives {
+			add(drive.SerialNumber)
+		}
+	}
+	for index := range devices {
+		other := &devices[index]
+		storage := cleaning.StorageOf(other)
+		if other.Name == name || storage == nil || self != nil && sameChassis(self, other) || other.Status.Discovery.Inventory.ObservedAt.Before(record.Since) {
+			continue
+		}
+		for _, drive := range storage.Drives {
+			if key := identityKey(drive.SerialNumber); key != "" && owned[key] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // diskDriveMoved is the record once a drive of the server was read in
