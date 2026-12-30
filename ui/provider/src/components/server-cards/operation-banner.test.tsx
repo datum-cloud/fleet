@@ -25,7 +25,7 @@ describe('OperationBannerRow', () => {
     ['failed', 'danger', 'ended', /^Install failed at Writing image · Disk may have changed · 09:29/],
     ['refused', 'warning', 'ended', /^Wipe refused · Nothing sent · 07:00/],
     ['interrupted', 'warning', 'ended', /^Qualification interrupted at Powering on · Disk unchanged · 05:39/],
-    ['unknown', 'warning', 'ended', /^Install result unknown at Writing image · Disk may have changed · 05:09/],
+    ['unknown', 'warning', 'ended', /^Install not confirmed at Writing image · Disk may have changed · 05:09/],
     ['stopped', 'warning', 'ended', /^Wipe stopped at Erasing · Disk may have changed · 02:29/],
   ];
   it.each(CASES)('draws %s with its tint, lead and muted details, in UTC', (key, tone, state, text) => {
