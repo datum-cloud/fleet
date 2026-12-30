@@ -17,7 +17,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -240,7 +240,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} created the sale settings of server
+        ? 'Datum' : link(actor, actorRef) }} created the sale settings of server
         {{ has(audit.responseObject.spec.deviceRef)
         ? audit.responseObject.spec.deviceRef.name
         : 'in slot ' + audit.responseObject.spec.deviceClaimRef.name }},
@@ -264,7 +264,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} created sale settings
+        ? 'Datum' : link(actor, actorRef) }} created sale settings
         {{ link(audit.objectRef.name, audit.objectRef) }}
 
     # A create with generateName is named only in the response.
@@ -277,7 +277,7 @@ spec:
         && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added sale settings {{
+        ? 'Datum' : link(actor, actorRef) }} added sale settings {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -297,7 +297,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted sale settings
+        ? 'Datum' : link(actor, actorRef) }} deleted sale settings
         {{ audit.objectRef.name }}
 
     # Fleet's own writes, such as finalizers, are not described.

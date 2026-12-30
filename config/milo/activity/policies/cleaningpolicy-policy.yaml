@@ -14,7 +14,7 @@
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
@@ -37,7 +37,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added cleaning policy {{
+        ? 'Datum' : link(actor, actorRef) }} added cleaning policy {{
         link(audit.objectRef.name, audit.objectRef) }}{{ type(audit.requestObject) ==
         map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -59,7 +59,7 @@ spec:
         && has(audit.responseObject.metadata.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} added cleaning policy {{
+        ? 'Datum' : link(actor, actorRef) }} added cleaning policy {{
         link(audit.responseObject.metadata.name, audit.responseObject) }}{{
         type(audit.requestObject) == map && has(audit.requestObject.metadata)
         && has(audit.requestObject.metadata.annotations)
@@ -79,7 +79,7 @@ spec:
         && has(audit.objectRef.name)
       summary: >-
         {{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')
-        ? 'Fleet' : link(actor, actorRef) }} deleted cleaning policy
+        ? 'Datum' : link(actor, actorRef) }} deleted cleaning policy
         {{ audit.objectRef.name }}
 
     # Fleet's own writes, such as finalizers, are not described.

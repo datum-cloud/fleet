@@ -57,9 +57,10 @@ def touches(field):
 
 # ---- summary fragments ---------------------------------------------------
 WHO = "{{ link(actor, actorRef) }}"
-# Fleet's controllers authenticate as system:<name>@fleet.datumapis.com.
+# Fleet's controllers authenticate as system:<name>@fleet.datumapis.com and
+# read as "Datum", in both portals.
 WHO_ANY = ("{{ actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
-           " ? 'Fleet' : link(actor, actorRef) }}")
+           " ? 'Datum' : link(actor, actorRef) }}")
 NAME = "{{ link(audit.objectRef.name, audit.objectRef) }}"
 DELETED = "{{ audit.objectRef.name }}"
 REASON_KEY = "fleet.datumapis.com/change-reason"
@@ -273,72 +274,148 @@ policies.append(policy(METAL, "MachineAllocation",
 
 # ---- operations ------------------------------------------------------------
 OP_SERVER = device(f"{R}.spec.deviceRef.name", uid=True)
+PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 FAILURE = (f"{{{{ has({R}.status.message) ? ': ' + {R}.status.message"
            f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
 ACTION = f"{R}.spec.action"
 POWER_VERB = (f"{{'On': 'power on', 'ForceOff': 'force off', 'ForceRestart': 'force-restart',"
               f" 'GracefulRestart': 'gracefully restart', 'PowerCycle': 'power-cycle'}}[{ACTION}]")
-POWER_NOUN = (f"{{'On': 'Power on', 'ForceOff': 'Force off', 'ForceRestart': 'Force restart',"
+POWER_DONE = (f"{{'On': 'powered on', 'ForceOff': 'forced off', 'ForceRestart': 'force-restarted',"
+              f" 'GracefulRestart': 'gracefully restarted', 'PowerCycle': 'power-cycled'}}[{ACTION}]")
+POWER_RUN = (f"{{'On': 'power-on', 'ForceOff': 'force-off', 'ForceRestart': 'force restart',"
+             f" 'GracefulRestart': 'graceful restart', 'PowerCycle': 'power cycle'}}[{ACTION}]")
+POWER_NOUN = (f"{{'On': 'Power-on', 'ForceOff': 'Force-off', 'ForceRestart': 'Force restart',"
               f" 'GracefulRestart': 'Graceful restart', 'PowerCycle': 'Power cycle'}}[{ACTION}]")
 STAFF = f"has({R}.spec.authority.serviceRequest)"
 STAFF_REASON = f": {{{{ {R}.spec.authority.serviceRequest.reason }}}}"
 FOR_ALLOCATION = f" for allocation {{{{ {R}.spec.authority.allocationRef.name }}}}"
+# Allocation installs record the label of the image Fleet admitted on the
+# operation; a staff install, or one created before Fleet recorded it, names
+# its image.
+OP_IMAGE_LABEL = "fleet.datumapis.com/image-display-name"
+_op_ann = f"{R}.metadata.annotations"
+OP_LABEL = (f"(has({R}.metadata) && has({_op_ann}) && '{OP_IMAGE_LABEL}' in {_op_ann} && {_op_ann}['{OP_IMAGE_LABEL}'] != ''"
+            f" ? {_op_ann}['{OP_IMAGE_LABEL}'] : {R}.spec.image.name)")
+PROFILE_WORDS = "{'Observe': 'an observe-only', 'Power': 'a power-control', 'Boot': 'a boot-control'}"
+PROFILE = (f"{{{{ has({R}.spec.profile) && {R}.spec.profile in {PROFILE_WORDS}"
+           f" ? {PROFILE_WORDS}[{R}.spec.profile] : 'a' }}}}")
+
+
+def article(label):
+    """"a" or "an" before the label."""
+    return f"({label}.matches('^[AEIOUaeiou]') ? 'an ' : 'a ')"
+
+
+# Each result reads "<actor> <done>" when the operation succeeded, and
+# "<actor> started <run> · <noun> <how it ended>" otherwise. {s} is the server.
+# noun is a word, or a CEL expression in a tuple.
 ops = [
     ("DevicePowerOperation", "power operation",
      "A DevicePowerOperation sends one power command to a server's BMC. Staff create it\n"
      "with a reason; Fleet creates it from a Machine's power intent.",
      f"asked to {{{{ link({POWER_VERB}, {R}) }}}} server {OP_SERVER}",
-     f"{{{{ link({POWER_NOUN}, {R}) }}}} of server {OP_SERVER}"),
+     f"{{{{ {POWER_DONE} }}}} {{s}}", f"a {{{{ link({POWER_RUN}, {R}) }}}} of {{s}}", (POWER_NOUN,), False),
     ("DeviceWipe", "wipe", "A DeviceWipe erases a released server's disks, or a free server's, under its\ncleaning policy.",
      f"asked to {{{{ link('wipe', {R}) }}}} server {OP_SERVER} under cleaning policy {{{{ {R}.spec.policy.name }}}}",
-     f"{{{{ link('Wipe', {R}) }}}} of server {OP_SERVER}"),
+     "wiped {s}", f"a {{{{ link('wipe', {R}) }}}} of {{s}}", "Wipe", True),
     ("DeviceInstallation", "install run", "A DeviceInstallation is the install run behind a customer's OS install.",
      f"asked for {{{{ link('an install run', {R}) }}}} on server {OP_SERVER} with image {{{{ {R}.spec.image.name }}}}",
-     f"{{{{ link('Install run', {R}) }}}} on server {OP_SERVER}"),
+     f"installed {{{{ link({OP_LABEL}, {R}) }}}} on {{s}}",
+     f"{{{{ {article(OP_LABEL)} + link({OP_LABEL}, {R}) }}}} install on {{s}}", "Install", True),
     ("DeviceCommissioning", "qualification run",
      "A DeviceCommissioning qualifies a server under an approved plan. Staff say\n\"qualify\"; the API says \"commission\".",
      f"asked to {{{{ link('qualify', {R}) }}}} server {OP_SERVER} under plan {{{{ {R}.spec.plan.name }}}}",
-     f"{{{{ link('Qualification', {R}) }}}} of server {OP_SERVER}"),
+     "qualified {s} · Passed", f"a {{{{ link('qualification', {R}) }}}} of {{s}}", "Qualification", True),
     ("DeviceDiskWipe", "disk wipe",
      "A DeviceDiskWipe clears the signatures of named disks on a free server.",
      f"asked to {{{{ link('wipe disks', {R}) }}}} on server {OP_SERVER}",
-     f"{{{{ link('Disk wipe', {R}) }}}} of server {OP_SERVER}"),
+     "wiped disks on {s}", f"a {{{{ link('disk wipe', {R}) }}}} of {{s}}", "Disk wipe", True),
     ("DeviceBMCReset", "BMC reset",
      "A DeviceBMCReset restarts a server's management controller and leaves the\nserver running.",
      f"asked to {{{{ link('reset the BMC', {R}) }}}} of server {OP_SERVER}",
-     f"{{{{ link('BMC reset', {R}) }}}} of server {OP_SERVER}"),
+     "reset the BMC of {s}", f"a {{{{ link('BMC reset', {R}) }}}} of {{s}}", "BMC reset", True),
     ("DeviceReleaseRecovery", "release recovery",
      "A DeviceReleaseRecovery asks Fleet to wipe and release a server whose release\nstopped, or that nothing releases. Staff create it with a reason; the release\ncontroller writes its status.",
      f"asked to {{{{ link('recover', {R}) }}}} server {OP_SERVER}",
-     f"{{{{ link('Recovery', {R}) }}}} of server {OP_SERVER}"),
+     "recovered {s}", f"a {{{{ link('recovery', {R}) }}}} of {{s}}", "Recovery", False),
     ("DeviceWipeRequest", "wipe request",
      "A DeviceWipeRequest asks Fleet to give a free server a verified wipe. Staff\ncreate it with a reason; the release controller writes its status.",
      f"asked to {{{{ link('wipe', {R}) }}}} free server {OP_SERVER}",
-     f"{{{{ link('Wipe request', {R}) }}}} for server {OP_SERVER}"),
+     f"completed a {{{{ link('wipe request', {R}) }}}} for {{s}}", f"a {{{{ link('wipe request', {R}) }}}} for {{s}}", "Wipe request", False),
 ]
-PLAIN_SERVER = f"{{{{ {R}.spec.deviceRef.name }}}}"
 # What shows that an operation was let in. One that Failed without it was
 # refused, and nothing ran. Custody writes admission just before it admits and
 # admittedAt after, and custody.MayHaveRun reads either one as admitted.
 ADMITTED = [f"{R}.status.admittedAt", f"{R}.status.admission"]
 ACCEPTED = [f"{R}.status.acceptance"]
+# The custody coordinator decides an outcome once, in the write that ends the
+# operation. An operation that ended before it recorded outcomes has only its
+# phase. Any outcome without a result of Succeeded is not a success, and one
+# without a known result reads as unknown.
+OUTCOME = f"has({R}.status.outcome)"
+RESULT = f"{R}.status.outcome.result"
+OUTCOME_SUCCEEDED = f"has({RESULT}) && {RESULT} == 'Succeeded'"
+RESULT_WORDS = [("Failed", "failed"), ("Refused", "refused"), ("Interrupted", "interrupted"), ("Unknown", "result unknown"),
+                ("Stopped", "stopped"), ("Cancelled", "cancelled")]
+FINAL = [f"has({R}.status)", f"has({R}.status.phase)"]
 
 
-def refused(marks, result):
-    return rule("refused", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'",
-                            *[f"!has({mark})" for mark in marks]],
-                f"{result} was refused{FAILURE}",
-                "Fleet records when it lets an operation in. One that failed without that\n"
-                "record was refused, and nothing ran.")
+def ended_as(noun, words):
+    """The suffix "<noun> <words>" as CEL."""
+    return f"'{noun} {words}'" if isinstance(noun, str) else f"{noun[0]} + ' {words}'"
 
 
-def failed_word(marks):
-    return f"{' || '.join(f'has({mark})' for mark in marks)} ? 'failed' : 'was refused'"
+def suffix(noun, marks, outcome):
+    """How an operation that did not succeed ended: from its outcome, else
+    from its phase and whether it was let in."""
+    admitted = " || ".join(f"has({mark})" for mark in marks)
+    by_phase = (f"{R}.status.phase == 'Cancelled' ? {ended_as(noun, 'cancelled')}"
+                f" : {admitted} ? {ended_as(noun, 'failed')} : {ended_as(noun, 'refused')}")
+    if not outcome:
+        return f"{{{{ {by_phase} }}}}{FAILURE}"
+    # A missing or unexpected result reads as Unknown.
+    known = "[" + ", ".join(f"'{r}'" for r, _ in RESULT_WORDS) + "]"
+    key = f"[has({RESULT}) && {RESULT} in {known} ? {RESULT} : 'Unknown']"
+    if isinstance(noun, str):
+        by_result = "{" + ", ".join(f"'{r}': '{noun} {w}'" for r, w in RESULT_WORDS) + "}" + key
+    else:
+        by_result = f"{noun[0]} + {{" + ", ".join(f"'{r}': ' {w}'" for r, w in RESULT_WORDS) + "}" + key
+    detail = (f"{{{{ {OUTCOME} ? '' : has({R}.status.message) ? ': ' + {R}.status.message"
+              f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
+    return f"{{{{ {OUTCOME} ? {by_result} : {by_phase} }}}}{detail}"
 
 
-for kind, word, comment, request, result in ops:
-    result_plain = result.replace(OP_SERVER, PLAIN_SERVER)
-    article = "an" if word[0] in "aeiou" else "a"
+def result_rules(done, run, noun, marks, outcome, writer):
+    """The rules for how an operation ended. Success needs a Succeeded outcome,
+    or for an operation without one, the Succeeded phase."""
+    if outcome:
+        succeeded = [f"({OUTCOME} ? {OUTCOME_SUCCEEDED} : has({R}.status.phase) && {R}.status.phase == 'Succeeded')"]
+        ended = [f"({OUTCOME} ? !({OUTCOME_SUCCEEDED})"
+                 f" : has({R}.status.phase) && {R}.status.phase in ['Failed', 'Cancelled'])"]
+        base = [*STATUS, WRITE, *OK, BODY, f"has({R}.status)"]
+        how = ("The custody coordinator decides an outcome once, in the write that ends the\n"
+               "operation. Only an outcome of Succeeded, or the Succeeded phase of an\n"
+               "operation that ended before outcomes were recorded, reads as success.")
+    else:
+        succeeded = [f"{R}.status.phase == 'Succeeded'"]
+        ended = [f"{R}.status.phase in ['Failed', 'Cancelled']"]
+        base = [*STATUS, WRITE, *OK, BODY, *FINAL]
+        how = f"The {writer} writes status once per phase; only the final phase\nis described."
+    end = (" · " + suffix(noun, marks, outcome))
+    return [
+        rule("succeeded", [*base, *DEVICE_UID, *succeeded], f"{WHO_ANY} {done.replace('{s}', OP_SERVER)}", how),
+        rule("ended", [*base, *DEVICE_UID, *ended], f"{WHO_ANY} started {run.replace('{s}', OP_SERVER)}{end}",
+             "Fleet records when it lets an operation in. One that failed without that\n"
+             "record was refused, and nothing ran."),
+        rule("succeeded-without-device-uid", [*base, *succeeded], f"{WHO_ANY} {done.replace('{s}', PLAIN_SERVER)}",
+             "The coordinator fails an operation without the device-uid label, so these\n"
+             "name the server without a link."),
+        rule("ended-without-device-uid", [*base, *ended], f"{WHO_ANY} started {run.replace('{s}', PLAIN_SERVER)}{end}"),
+    ]
+
+
+for kind, word, comment, request, done, run, noun, outcome in ops:
+    article_word = "an" if word[0] in "aeiou" else "a"
     # Staff alone request a recovery, and the release controller writes its
     # status.
     staff_only = kind in ("DeviceReleaseRecovery", "DeviceWipeRequest")
@@ -347,54 +424,34 @@ for kind, word, comment, request, result in ops:
     rules = [
         rule("request-by-staff", [CREATE, MAIN, *OK, BODY, *DEVICE_UID, STAFF], f"{WHO_ANY} {request}{STAFF_REASON}",
              "The Device link carries the UID from the device-uid label. The coordinator\n"
-             "fails an operation without one; the last rule describes that result."),
+             "fails an operation without one; the without-device-uid rules describe that\n"
+             "result."),
         *([] if staff_only else [rule("request-for-allocation", [CREATE, MAIN, *OK, BODY, *DEVICE_UID], f"{WHO_ANY} {request}{FOR_ALLOCATION}")]),
         rule("request", [CREATE, MAIN, *OK],
-             f"{WHO_ANY} requested {article} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
+             f"{WHO_ANY} requested {article_word} {word}{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}",
              "A staff request uses generateName, so without bodies it has no name."),
         rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted {word} {DELETED}"),
-        rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
-             f"{result} succeeded",
-             f"The {writer} writes status once per phase; only the final phase\nis described."),
-        refused(marks, result),
-        rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
-             f"{result} failed{FAILURE}"),
-        rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
-             f"{result} was cancelled{FAILURE}"),
-        rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
-                                          f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
-             f"{result_plain} {{{{ {{'Succeeded': 'succeeded', 'Failed': {failed_word(marks)}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+        *result_rules(done, run, noun, marks, outcome, writer),
     ]
     policies.append(policy(FLEET, kind, comment + "\nAn operation's spec is immutable, so only its request and result are described.", rules))
 
 # A management session is opened only for an allocation, by the Metal
 # provider. Its one spec change is the creator's stop request.
-SESSION = f"{{{{ link('management session', {R}) }}}}"
-SESSION_PLAIN = f"Management session {{{{ audit.objectRef.name }}}} on server"
+SESSION = f"{PROFILE} {{{{ link('BMC session', {R}) }}}}"
 FLEET_ACTOR = "actor.startsWith('system:') && actor.endsWith('@fleet.datumapis.com')"
-session_result = f"{{{{ link('Management session', {R}) }}}} on server {OP_SERVER}"
 session_rules = [
     rule("open", [CREATE, MAIN, *OK, BODY, *DEVICE_UID],
-         f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} {SESSION} on server {OP_SERVER}{FOR_ALLOCATION}",
+         f"{WHO_ANY} opened {SESSION} on server {OP_SERVER}{FOR_ALLOCATION}",
          "The Device link carries the UID from the device-uid label. The coordinator\n"
-         "fails an operation without one; the last rule describes that result."),
+         "fails an operation without one; the without-device-uid rules describe that\n"
+         "result."),
     rule("request", [CREATE, MAIN, *OK],
          f"{WHO_ANY} requested a management session{{{{ has(audit.objectRef.name) ? ' ' + link(audit.objectRef.name, audit.objectRef) : '' }}}}"),
     rule("stop", [WRITE, MAIN, *OK, BODY, touches("stopRequested"), f"{R}.spec.stopRequested == true", f"!({FLEET_ACTOR})"],
          f"{WHO} asked to end management session {NAME}",
          "Only the creator may set the stop request, once. Fleet's own writes,\nsuch as finalizers, are not described."),
     rule("delete", [DELETE, MAIN, *OK], f"{WHO_ANY} deleted management session {DELETED}"),
-    rule("succeeded", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Succeeded'"],
-         f"{session_result} ended",
-         "The custody coordinator writes status once per phase; only the final phase\nis described."),
-    refused(ADMITTED, session_result),
-    rule("failed", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Failed'"],
-         f"{session_result} failed{FAILURE}"),
-    rule("cancelled", [*STATUS, WRITE, *OK, BODY, *DEVICE_UID, f"has({R}.status)", f"has({R}.status.phase)", f"{R}.status.phase == 'Cancelled'"],
-         f"{session_result} was cancelled{FAILURE}"),
-    rule("ended-without-device-uid", [*STATUS, WRITE, *OK, BODY, f"has({R}.status)", f"has({R}.status.phase)",
-                                      f"{R}.status.phase in ['Succeeded', 'Failed', 'Cancelled']"],
-         f"{SESSION_PLAIN} {PLAIN_SERVER} {{{{ {{'Succeeded': 'ended', 'Failed': {failed_word(ADMITTED)}, 'Cancelled': 'was cancelled'}}[{R}.status.phase] }}}}{FAILURE}"),
+    *result_rules(f"ended {SESSION} on {{s}}", f"{SESSION} on {{s}}", "BMC session", ADMITTED, False, "custody coordinator"),
 ]
 policies.append(policy(FLEET, "DeviceManagementSession",
     "A DeviceManagementSession lets a customer reach their server's BMC through Fleet\n"
@@ -485,11 +542,6 @@ WHO_DATUM = "{{ actor.startsWith('system:') ? 'Datum' : link(actor, actorRef) }}
 IMAGE_LABEL = "metal.datumapis.com/image-display-name"
 LABEL = (f"(has({R}.metadata) && has({R}.metadata.annotations) && '{IMAGE_LABEL}' in {R}.metadata.annotations"
          f" ? {R}.metadata.annotations['{IMAGE_LABEL}'] : {R}.spec.imageRef.name)")
-
-
-def article(label):
-    """"a" or "an" before the label."""
-    return f"({label}.matches('^[AEIOUaeiou]') ? 'an ' : 'a ')"
 
 
 # The schema requires both references, and the guards keep a summary from
@@ -597,7 +649,7 @@ policies.append(policy(METAL, "MachineManagementSession",
     crud("BMC session",
          specific=[
              rule("open", [CREATE, MAIN, *OK, BODY, f"has({R}.metadata)", f"has({R}.spec.profile)", f"has({R}.spec.machineRef)"],
-                  f"{WHO_ANY} opened a {{{{ {R}.spec.profile }}}} BMC session {BMC_SESSION}{ON_MACHINE}"),
+                  f"{WHO_ANY} opened {PROFILE} BMC session {BMC_SESSION}{ON_MACHINE}"),
              rule("ready", [*SESSION_STATUS, f"{R}.status.phase == 'Ready'", f"has({R}.status.expiresAt)"],
                   f"BMC session {NAME}{ON_MACHINE} is ready until {{{{ {R}.status.expiresAt }}}}",
                   "Fleet writes status as the session runs. It is Ready once and Ended once."),
@@ -747,7 +799,7 @@ HEADER = """\
 # A reason is read from the change-reason annotation in the request, so a
 # later write cannot inherit an old one; a JSON Patch request is a list, hence
 # its type check. Fleet's controllers authenticate as
-# system:<name>@fleet.datumapis.com and read as "Fleet".
+# system:<name>@fleet.datumapis.com and read as "Datum".
 #
 # Some summaries run past 400 characters. The reason suffix alone is lengthy,
 # because this CEL has no variables or optional fields to shorten it. Device
