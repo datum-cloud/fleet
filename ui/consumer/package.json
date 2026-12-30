@@ -15,7 +15,7 @@
   "dependencies": {
     "@conform-to/react": "^1.21.3",
     "@conform-to/zod": "^1.21.3",
-    "@datum-cloud/datum-ui": "^3.5.0",
+    "@datum-cloud/datum-ui": "3.17.0",
     "@tanstack/react-query": "5.101.4",
     "lucide-react": "^1.21.0",
     "react": "19.2.9",
