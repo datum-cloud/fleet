@@ -181,6 +181,8 @@ export interface OperationRecord {
   waiting?: OperationWaiting;
   /** An install's image, by its MachineImage name. */
   image?: string;
+  /** Its catalog label ("Debian 12"), as the install recorded it when it was admitted. */
+  imageLabel?: string;
 }
 
 const ENDED = new Set<RecordPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
@@ -195,6 +197,9 @@ export function goDurationMs(text: string | undefined): number | undefined {
   for (const part of text.matchAll(/(\d+(?:\.\d+)?)(ms|us|µs|ns|h|m|s)/g)) { total += Number(part[1]) * units[part[2]]; matched += part[0]; }
   return matched === text && total > 0 ? total : undefined;
 }
+
+// The label of the image an install writes, which Fleet records on the install when it admits it (AnnotationImageDisplayName).
+const IMAGE_LABEL = 'fleet.datumapis.com/image-display-name';
 
 const REQUEST = /\(request (r-[0-9a-f]{8})\)/;
 
@@ -223,6 +228,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.waiting && { waiting: raw.status.waiting }),
     ...(raw.spec.action && { action: raw.spec.action }),
     ...(kind === 'DeviceInstallation' && raw.spec.image?.name && { image: raw.spec.image.name }),
+    ...(kind === 'DeviceInstallation' && raw.metadata.annotations?.[IMAGE_LABEL]?.trim() && { imageLabel: raw.metadata.annotations[IMAGE_LABEL].trim() }),
     ...(requestId && { requestId }),
     ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
     ...((reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name }),

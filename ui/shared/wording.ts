@@ -992,17 +992,23 @@ export const SERVER_PAGE = {
       since: (age: string) => `for ${age}`,
       record: 'Record',
     },
-    /** The Lifecycle card's OS row, under Sale record. It reads the customer Machine's status.operatingSystem only. */
+    /**
+     * The Lifecycle card's OS row, under Sale record: what is on the boot
+     * disk, from the server summary's status.operatingSystem. The state words
+     * are OS_STATE_WORDS'; why a disk is Unknown is DISK_OS_REASON_WORDS.
+     */
     os: {
       label: 'OS',
       /** "Debian 12 · 15 Dec build · installed" before the relative time. */
       installed: 'installed',
-      notYet: 'Not installed yet',
       unknown: 'Unknown',
-      notRecorded: "The server's OS is not recorded yet.",
-      unreadable: "The server's OS could not be read.",
-      /** After an outcome that may have changed the disk. */
-      mayHaveChanged: (result?: string) => `${result ? `${result}. ` : ''}The disk may have changed.`,
+      /** The row for NotRecorded: nothing has recorded the disk yet. */
+      notRecorded: 'Not recorded yet',
+      /** ExistingSystem's tooltip. */
+      existing: 'Datum did not install it.',
+      /** The summary could not be read, or is missing or out of date. */
+      unreadable: "This server's details could not be read.",
+      notCurrent: "This server's details are out of date.",
     },
   },
   records: {
@@ -2018,6 +2024,26 @@ export const OS_STATE_WORDS: Record<OsStateKey, MachineWords> = {
   Installed: { staff: 'Installed', customer: 'Installed' },
   Unknown: { staff: 'OS unknown', customer: 'OS unknown' },
   Erasing: { staff: 'Erasing', customer: 'Erasing' },
+};
+
+/**
+ * Why a server's boot disk reads Unknown, by the API's reason code
+ * (status.operatingSystem.reason on a ServerStatus): one short staff
+ * sentence each, the OS row's tooltip. A code not here reads `other`.
+ */
+export const DISK_OS_REASON_WORDS = {
+  reasons: {
+    NotRecorded: 'No install or wipe has recorded this disk yet.',
+    InstallNotCompleted: 'An install ended without success and may have written the disk.',
+    ImageNotRecorded: 'An install succeeded, but its image was not recorded.',
+    WipeNotProven: 'The wipe finished, but it did not prove every drive was erased.',
+    WipeNotCompleted: 'A wipe ended without proof and may have changed the disk.',
+    DisksWiped: 'Only the other disks were wiped, so this one is unproven.',
+    DriveMoved: 'One of its drives was read in another server since.',
+    DeviceRecreated: "This server's record was deleted and created again, so it may be a different machine.",
+    DrivesChanged: 'Its drives changed since the disk was recorded.',
+  } as Record<string, string>,
+  other: 'Nothing proves what is on the disk.',
 };
 
 /**

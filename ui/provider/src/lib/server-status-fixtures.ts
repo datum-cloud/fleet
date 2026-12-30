@@ -19,6 +19,9 @@ export function fixtureServerStatuses(now = Date.now()): RawServerStatus[] {
     if (status.status) {
       status.status.computedAt = moved(status.status.computedAt)!;
       if (status.status.stageSince) status.status.stageSince = moved(status.status.stageSince);
+      const os = status.status.operatingSystem;
+      if (os?.installedAt) os.installedAt = moved(os.installedAt);
+      if (os?.since) os.since = moved(os.since);
     }
     return status;
   });

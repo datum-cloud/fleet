@@ -54,8 +54,23 @@
      "allocationPhase": "Active"
     },
     "operatingSystem": {
-     "state": "Unknown",
-     "reason": "NotRecorded"
+     "state": "Installed",
+     "image": {
+      "name": "debian-12-20261215",
+      "displayName": "Debian 12",
+      "buildDate": "2026-12-15"
+     },
+     "installedAt": "2026-12-01T09:00:00Z",
+     "operation": {
+      "kind": "DeviceInstallation",
+      "name": "example-install-a01-01",
+      "fence": 2
+     },
+     "since": "2026-12-01T09:00:00Z",
+     "driveSerials": [
+      "synth-a01-01-d1",
+      "synth-a01-01-d2"
+     ]
     },
     "placement": {
      "facility": "example-dc1",
@@ -111,7 +126,13 @@
     "reservationSource": "MachineCapacity",
     "operatingSystem": {
      "state": "Unknown",
-     "reason": "NotRecorded"
+     "operation": {
+      "kind": "DeviceInstallation",
+      "name": "example-install-a01-02",
+      "fence": 2
+     },
+     "reason": "InstallNotCompleted",
+     "since": "2026-12-01T07:00:00Z"
     },
     "placement": {
      "facility": "example-dc1",
@@ -256,8 +277,16 @@
      "summary": "No one"
     },
     "operatingSystem": {
-     "state": "Unknown",
-     "reason": "NotRecorded"
+     "state": "NotInstalled",
+     "operation": {
+      "kind": "DeviceWipe",
+      "name": "example-wipe-a02-03",
+      "fence": 2
+     },
+     "since": "2026-11-30T10:00:00Z",
+     "driveSerials": [
+      "synth-a02-03-d1"
+     ]
     },
     "placement": {
      "facility": "example-dc1",
@@ -708,8 +737,12 @@
      "allocationPhase": "Active"
     },
     "operatingSystem": {
-     "state": "Unknown",
-     "reason": "NotRecorded"
+     "state": "ExistingSystem",
+     "since": "2026-11-29T12:00:00Z",
+     "drivesUnread": true,
+     "adoption": {
+      "allocation": "allocation-app-01"
+     }
     },
     "serial": "synthetic-device-central-02-serial",
     "location": "example-location",

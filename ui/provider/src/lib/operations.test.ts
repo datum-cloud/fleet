@@ -102,6 +102,13 @@ describe('reading the records', () => {
     expect([record.requestId, record.expectedMs]).toEqual(['r-1234abcd', undefined]);
   });
 
+  it('takes an install\'s image label from the install, not from a customer Machine', () => {
+    const install = (annotations?: Record<string, string>) => operationRecord('DeviceInstallation', { metadata: { name: 'i', ...(annotations && { annotations }) }, spec: { deviceRef: { name: 'node7' }, image: { name: 'debian-12-20261215' } } });
+    expect(install({ 'fleet.datumapis.com/image-display-name': 'Debian 12' })).toMatchObject({ image: 'debian-12-20261215', imageLabel: 'Debian 12' });
+    expect(install({ 'fleet.datumapis.com/image-display-name': ' ' }).imageLabel).toBeUndefined();
+    expect(install().imageLabel).toBeUndefined();
+  });
+
   it('words elapsed time in whole units', () => {
     expect([durationWords(45_000), durationWords(12 * MIN), durationWords(130 * MIN), durationWords(120 * MIN)]).toEqual(['45 s', '12 min', '2 h 10 min', '2 h']);
   });
