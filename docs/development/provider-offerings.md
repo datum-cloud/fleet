@@ -38,10 +38,15 @@ published: no server, count or selector.
 
 A class lists a Location when some capacity within the offering's selector
 names it, has a slot, is not being deleted, and is one the project could be
-allocated: shared and `Enabled` for an ordinary offering, or reserved for the
-project with a reservation that counts. The list reads only capacity specs, so
-it does not say whether a server there is free now, and a Machine in a listed
-Location can still wait for capacity.
+allocated: shared, `Enabled`, attached to a Device and not adopted, for an
+ordinary offering, or reserved for the project with a reservation that counts,
+and not adopted unless the offering is reserved-only. The list reads only
+capacity specs, so it does not say whether a server there is free now, and a
+Machine in a listed Location can still wait for capacity. It does not know
+which servers a deployment runs allocation-only, which go only to the project
+they are reserved for, so a shared one of those can list a Location no other
+project gets a server in. A class lists at most 64 Locations, the first in
+name order.
 
 ## Access
 
@@ -70,8 +75,8 @@ the provider project. It also watches the provider's MachineCapacities. A
 reservation change, a change in whether the reservation counts, or a label
 change on reserved capacity wakes the project that lost the reservation and the
 one that gained it. A change of a shared capacity's Location, or of the labels,
-sale policy, adoption, slot or deletion of a shared capacity that names one,
-wakes every engaged consumer. Status writes wake nothing. It watches the
+sale policy, adoption, slot, Device or deletion of a shared capacity that names
+one, wakes every engaged consumer. Status writes wake nothing. It watches the
 MachineAllocations made through a reserved-only offering too, and is woken when
 one is created, deleted or `Released`. Engagement replays a project's
 Namespaces, so a project that engages after its assignment exists gets its

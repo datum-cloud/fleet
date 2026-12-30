@@ -73,9 +73,8 @@ func verifiedPublication[Request comparable](options PublisherOptions, next reco
 // Namespaces (which engagement replays, so a project that engages later gets
 // its catalog), the provider's offerings, assignments and profiles, the
 // reservations and Locations of its MachineCapacities, and the
-// MachineAllocations made
-// through its reserved-only offerings. There is no polling resync. The
-// provider project is never written as a consumer.
+// MachineAllocations made through its reserved-only offerings. There is no
+// polling resync. The provider project is never written as a consumer.
 func SetupPublisher(mgr mcmanager.Manager, projects *manager.Projects, provider ctrlcluster.Cluster, options PublisherOptions) error {
 	if mgr == nil || projects == nil || provider == nil || !options.ProviderProject.Valid() || options.ProviderVerifier == nil {
 		return fmt.Errorf("catalog publisher requires a verified provider project")
@@ -160,7 +159,7 @@ func reservationPublicationRequests(projects ProjectLookup, provider controller.
 // can change which Locations a class lists: a capacity that names a
 // Location created or deleted, a changed Location, and, for a capacity that
 // names one, a change of the labels an offering selects by, the sale
-// policy, adoption, the slot or deletion.
+// policy, adoption, the slot, the Device or deletion.
 var capacityChange = predicate.Funcs{
 	CreateFunc: func(e event.CreateEvent) bool { return reservationChange.Create(e) || locatedCapacity(e.Object) },
 	DeleteFunc: func(e event.DeleteEvent) bool { return reservationChange.Delete(e) || locatedCapacity(e.Object) },
@@ -178,7 +177,7 @@ var capacityChange = predicate.Funcs{
 		}
 		return updated.Spec.LocationRef != nil && (!reflect.DeepEqual(old.Labels, updated.Labels) ||
 			old.Spec.AllocationPolicy != updated.Spec.AllocationPolicy || (old.Spec.Adoption == nil) != (updated.Spec.Adoption == nil) ||
-			old.Spec.HasSlot() != updated.Spec.HasSlot() || old.DeletionTimestamp.IsZero() != updated.DeletionTimestamp.IsZero())
+			old.Spec.HasSlot() != updated.Spec.HasSlot() || old.Spec.HasDevice() != updated.Spec.HasDevice() || old.DeletionTimestamp.IsZero() != updated.DeletionTimestamp.IsZero())
 	},
 	GenericFunc: func(e event.GenericEvent) bool { return reservationChange.Generic(e) || locatedCapacity(e.Object) },
 }

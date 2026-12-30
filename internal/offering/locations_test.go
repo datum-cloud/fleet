@@ -2,6 +2,7 @@ package offering
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -74,6 +75,7 @@ func TestLocationsListWhereTheProjectCouldGetAServer(t *testing.T) {
 	adopted := func(c *fleetv1.MachineCapacity) { c.Spec.Adoption = &fleetv1.MachineAdoption{} }
 	otherPool := func(c *fleetv1.MachineCapacity) { c.Labels["pool"] = "other" }
 	noSlot := func(c *fleetv1.MachineCapacity) { c.Spec.DeviceClaimRef.Name = "" }
+	unattached := func(c *fleetv1.MachineCapacity) { c.Spec.DeviceRef = nil }
 	planned := func(c *fleetv1.MachineCapacity) {
 		c.Spec.DeviceRef = nil
 		c.Spec.AllocationPolicy = "Disabled"
@@ -89,7 +91,9 @@ func TestLocationsListWhereTheProjectCouldGetAServer(t *testing.T) {
 		located("deleting", "ex-deleting-1", deleting),
 		located("other-pool", "ex-other-1", otherPool),
 		located("no-slot", "ex-noslot-1", noSlot),
+		located("unattached", "ex-unattached-1", unattached),
 		located("for-a", "ex-a-1", reservedTo("project-a")),
+		located("adopted-for-a", "ex-a-4", reservedTo("project-a"), offSale, adopted),
 		located("planned-for-a", "ex-a-2", reservedTo("project-a"), planned),
 		located("for-a-off-sale", "ex-a-3", reservedTo("project-a"), offSale),
 		located("for-b", "ex-b-1", reservedTo("project-b")),
@@ -103,7 +107,7 @@ func TestLocationsListWhereTheProjectCouldGetAServer(t *testing.T) {
 		{"ordinary, project a", false, "project-a", []string{"ex-a-1", "ex-a-2", "ex-central-1", "ex-west-1"}},
 		{"ordinary, project b", false, "project-b", []string{"ex-b-1", "ex-central-1", "ex-west-1"}},
 		{"ordinary, another project", false, "project-c", []string{"ex-central-1", "ex-west-1"}},
-		{"reserved-only, project a", true, "project-a", []string{"ex-a-1", "ex-a-2"}},
+		{"reserved-only, project a", true, "project-a", []string{"ex-a-1", "ex-a-2", "ex-a-4"}},
 		{"reserved-only, another project", true, "project-c", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,5 +129,17 @@ func TestLocationsOfAnUnusableSelectorAreNone(t *testing.T) {
 		if got := locationsOf(t, o, "project-a", located("shared-1", "ex-west-1")); got != nil {
 			t.Fatalf("locations = %v, want none", got)
 		}
+	}
+}
+
+// A class lists at most MaxLocations Locations, the first in name order.
+func TestLocationsStopAtTheSchemaLimit(t *testing.T) {
+	var capacities []client.Object
+	for i := range MaxLocations + 2 {
+		capacities = append(capacities, located(fmt.Sprintf("shared-%03d", i), fmt.Sprintf("ex-%03d", i)))
+	}
+	got := locationsOf(t, pooled(false), "project-a", capacities...)
+	if len(got) != MaxLocations || got[0] != "ex-000" || got[MaxLocations-1] != fmt.Sprintf("ex-%03d", MaxLocations-1) {
+		t.Fatalf("locations = %d, from %s to %s", len(got), got[0], got[len(got)-1])
 	}
 }

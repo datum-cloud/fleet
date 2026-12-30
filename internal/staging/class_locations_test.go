@@ -87,7 +87,7 @@ func TestClassListsTheLocationsItHasServersIn(t *testing.T) {
 }
 
 // A shared capacity that names a Location requests every engaged consumer's
-// catalog when its Location, sale policy, labels, slot, adoption or deletion
+// catalog when its Location, sale policy, labels, slot, Device, adoption or deletion
 // change; a reserved one requests its project's; status writes request
 // nothing.
 func TestLocationChangesRequestTheCatalogsTheyChange(t *testing.T) {
@@ -119,6 +119,7 @@ func TestLocationChangesRequestTheCatalogsTheyChange(t *testing.T) {
 		{"relabelled", west, edited(func(c *fleetv1.MachineCapacity) { c.Labels["pool"] = "other" }), true, everyone},
 		{"adopted", west, edited(func(c *fleetv1.MachineCapacity) { c.Spec.Adoption = &fleetv1.MachineAdoption{} }), true, everyone},
 		{"being deleted", west, edited(func(c *fleetv1.MachineCapacity) { c.DeletionTimestamp = &now }), true, everyone},
+		{"Device detached", west, edited(func(c *fleetv1.MachineCapacity) { c.Spec.DeviceRef = nil }), true, everyone},
 		{"reserved", west, forA, true, everyone},
 		{"status only", west, edited(func(c *fleetv1.MachineCapacity) {
 			c.Status.Conditions = []metav1.Condition{{Type: "Available", Status: metav1.ConditionTrue}}
