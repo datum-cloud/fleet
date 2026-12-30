@@ -11,10 +11,10 @@ list; the layout follows network-services-operator's NLB pages.
   profile's pinned cores and memory are in its tooltip. An **Address** column
   (the first interface address, the rest behind "+N") appears only when some
   Machine has an address. The status is the one the Machine's page shows,
-  without the power, which has its own column. Search matches the statuses
-  shown and the addresses. **Status**, **Location** and **Class** filters
-  (datum-ui `DataTable.SelectFilter`) offer the values the rows show. The table
-  is as wide as its columns and scrolls when the page is narrower. The table shows 50
+  without the power, which has its own column. Search matches the statuses shown
+  and the addresses. **Status**, **Location** and **Class** filters (datum-ui
+  `DataTable.SelectFilter`) offer the values the rows show. The table is as wide
+  as its columns and scrolls when the page is narrower. The table shows 50
   machines a page, with a pager when there are more. Under the table,
   **Available to deploy** shows a card for each profile the project can deploy
   (each card is a datum-ui Button that opens the deploy dialog), and a muted,
@@ -133,14 +133,15 @@ whole list. Leaving the page cancels the read. A Machine whose status is only
 partly written stays in the list, with the missing parts blank.
 
 A list is read again every 10 seconds, or every 3 seconds while a Machine in it
-is still changing. The list's installs are read every 10 seconds, by the same
-page rule, and no longer once the project refuses them. Each page of 100 adds that much again, up to 60 seconds: 250
-Machines are read every 30 seconds, or every 9 while one is changing. The
-catalog counts the longer of classes and profiles. A Machine's own page always
-uses 10 and 3 seconds. Coming back to the tab reads the Machines at once, and so
-does each deploy, release, power change and restart, whose dialog closes without
-waiting for it. When a refresh fails, the page keeps what it last read and says
-it couldn't refresh it. A 403, or a 404 on a Machine's page, replaces it.
+is still changing. Each page of 100 adds that much again, up to 60 seconds: 250
+Machines are read every 30 seconds, or every 9 while one is changing. The list's
+installs are read the same way at 10 seconds, and no longer once the project
+refuses them. The catalog counts the longer of classes and profiles. A Machine's
+own page always uses 10 and 3 seconds. Coming back to the tab reads the Machines
+at once, and so does each deploy, release, power change and restart, whose
+dialog closes without waiting for it. When a refresh fails, the page keeps what
+it last read and says it couldn't refresh it. A 403, or a 404 on a Machine's
+page, replaces it.
 
 Deploying creates a Machine in the `default` namespace for the chosen
 class, profile and location, with its power unmanaged. Every choice names its
