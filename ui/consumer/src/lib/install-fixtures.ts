@@ -1,6 +1,6 @@
 import { ApiError } from './api-error';
 import type { Condition } from '../../../shared/conditions';
-import { MACHINE_FINALIZER, type Hardware, type MachineDrive } from '../../../shared/fleet-api';
+import { MACHINE_FINALIZER, type Hardware, type MachineDrive, type MachineOperatingSystem, type MachineOSImage } from '../../../shared/fleet-api';
 import {
   BOOTSTRAP_NOCLOUD,
   INSTALLATION_DISK_EFFECT,
@@ -9,7 +9,8 @@ import {
   type MachineImage,
   type NewInstallation,
 } from '../../../shared/installation-api';
-import type { RawMachine } from '../types';
+import { ALLOCATION_ONLY_REASON } from '../../../shared/wording';
+import { isExistingSystem, serverGone, type RawMachine } from '../types';
 
 // One synthetic Machine and its Installations for each state of the Operating
 // system slot. The statuses are what internal/staging/installation.go writes,
@@ -27,7 +28,17 @@ const image = (name: string, family: string, version: string, available = true, 
   metadata: { name, namespace: 'default' },
   spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, name } },
   status: {
-    resolved: { family, version, architecture: 'amd64', firmwareModes: ['UEFI'], digest: DIGEST, bootstrapFormats: [BOOTSTRAP_NOCLOUD], ...(loginUser && { loginUser }) },
+    resolved: {
+      family,
+      version,
+      displayName: `${family.charAt(0).toUpperCase()}${family.slice(1)} ${version}`,
+      buildDate: '2026-12-15',
+      architecture: 'amd64',
+      firmwareModes: ['UEFI'],
+      digest: DIGEST,
+      bootstrapFormats: [BOOTSTRAP_NOCLOUD],
+      ...(loginUser && { loginUser }),
+    },
     conditions: [{ type: 'Available', status: available ? 'True' : 'False', reason: available ? 'Published' : 'Withdrawn' }],
   },
 });
@@ -47,50 +58,100 @@ export const fixtureImages = (projectId: string): MachineImage[] =>
   projectId === FIXTURE_PROJECT_WITHOUT_IMAGES ? [] : FIXTURE_IMAGES;
 
 type Status = NonNullable<Installation['status']>;
+type Outcome = NonNullable<Status['outcome']>;
+type StepName = 'WaitingForSite' | 'PreparingServer' | 'StartingInstaller' | 'WritingDisk' | 'FirstBoot';
 
 const MESSAGE = 'Operator text about device-example that no customer may read.';
-const conditions = (accepted: Condition['status'], ready: Condition['status'], reason: string, time: string): Condition[] => [
-  { type: 'Accepted', status: accepted, reason: accepted === 'True' ? 'OperationAdmitted' : reason, message: MESSAGE, lastTransitionTime: time },
-  { type: 'Ready', status: ready, reason, message: MESSAGE, lastTransitionTime: time },
+const conditions = (accepted: Condition['status'], ready: Condition['status'], reason: string, time: string, message = MESSAGE): Condition[] => [
+  { type: 'Accepted', status: accepted, reason: accepted === 'True' ? 'OperationAdmitted' : reason, message, lastTransitionTime: time },
+  { type: 'Ready', status: ready, reason, message, lastTransitionTime: time },
 ];
+
+/** Fleet's fixed sentence for each waiting reason (operations WaitingMessages). */
+export const WAITING_MESSAGES: Record<string, string> = {
+  PredecessorInstalling: 'Waiting for the install before it to finish.',
+  ServerBusy: 'Waiting for earlier work on this server to finish.',
+  ServerCheck: 'Datum is checking the server before the install starts.',
+  SiteUnavailable: "The server's site isn't ready yet. Datum keeps trying.",
+  AddressUnavailable: 'Waiting for the network address the install needs.',
+  WaitingForSite: 'Waiting for the site to start the install.',
+  Delayed: "Datum couldn't start the install yet. It keeps trying.",
+};
+
+const STEPS: StepName[] = ['WaitingForSite', 'PreparingServer', 'StartingInstaller', 'WritingDisk', 'FirstBoot'];
+// Minutes each customer step takes in the fixtures.
+const STEP_MINUTES = [0.5, 1.2, 2.6, 9.5, 4.8];
+
+/**
+ * The five customer steps from `start`: those before `at` done, `at` in
+ * `state`, the rest pending. `at` past the last means every step is done.
+ */
+export function fixtureProgress(start: string, at: number, state = 'Running', report?: { lastReportAt?: string; deadline?: string; stepDeadline?: string }): NonNullable<Status['progress']> {
+  let t = Date.parse(start);
+  const steps = STEPS.map((name, index) => {
+    const startedAt = index <= at ? new Date(t).toISOString() : undefined;
+    const endedAt = index < at ? new Date((t += STEP_MINUTES[index] * MINUTE)).toISOString() : undefined;
+    return { name, state: index < at ? 'Done' : index === at ? state : 'Pending', startedAt, endedAt };
+  });
+  return { steps, reportExpected: state === 'Running' && (at === 2 || at === 3), ...report };
+}
+
+const outcome = (result: string, extra: Partial<Outcome> = {}): Outcome => ({ result, diskEffect: INSTALLATION_DISK_EFFECT.nothingSent, retry: { safety: 'Safe' }, next: 'None', ...extra });
 
 // The status Fleet writes for each stage of an install.
 export const STATUS = {
-  waiting: (reason: string, time: string): Status => ({ phase: 'Pending', conditions: conditions('Unknown', 'False', reason, time) }),
+  waiting: (reason: string, time: string): Status => ({ phase: 'Pending', conditions: conditions('Unknown', 'False', reason, time, WAITING_MESSAGES[reason]) }),
+  /** Admitted, and waiting for the server. */
   queued: (time: string): Status => ({
     phase: 'Installing',
-    resolvedImage: { name: 'debian-12', digest: DIGEST },
-    conditions: conditions('Unknown', 'False', 'ServerBusy', time),
+    resolvedImage: { name: 'debian-12', digest: DIGEST, displayName: 'Debian 12', buildDate: '2026-12-15' },
+    conditions: conditions('Unknown', 'False', 'ServerBusy', time, WAITING_MESSAGES.ServerBusy),
   }),
-  admitted: (time: string): Status => ({
+  /** Running in customer step `at`. */
+  installing: (time: string, at = 3, report: { lastReportAt?: string } = { lastReportAt: ago(0.7) }): Status => ({
     phase: 'Installing',
-    resolvedImage: { name: 'debian-12', digest: DIGEST },
-    conditions: conditions('True', 'False', 'WaitingForSite', time),
-  }),
-  installing: (time: string): Status => ({
-    phase: 'Installing',
-    resolvedImage: { name: 'debian-12', digest: DIGEST },
+    resolvedImage: { name: 'debian-12', digest: DIGEST, displayName: 'Debian 12', buildDate: '2026-12-15' },
+    progress: fixtureProgress(time, at, 'Running', { ...report, deadline: new Date(Date.parse(time) + 60 * MINUTE).toISOString() }),
     conditions: conditions('True', 'False', 'Installing', time),
   }),
   installed: (time: string, login?: Status['login']): Status => ({
     phase: 'Ready',
-    resolvedImage: { name: 'debian-12', digest: DIGEST },
+    resolvedImage: { name: 'debian-12', digest: DIGEST, displayName: 'Debian 12', buildDate: '2026-12-15' },
     completedAt: time,
-    outcome: { result: 'Installed', stoppedAt: 'FirstBoot', diskEffect: INSTALLATION_DISK_EFFECT.written, retry: { safety: 'Safe' }, next: 'None' },
+    outcome: outcome('Installed', { stoppedAt: 'FirstBoot', diskEffect: INSTALLATION_DISK_EFFECT.written }),
+    progress: fixtureProgress(new Date(Date.parse(time) - 18 * MINUTE).toISOString(), STEPS.length),
     login,
     conditions: conditions('True', 'True', 'FirstBootVerified', time),
   }),
-  /** A job that ran and failed. */
-  failed: (reason: string, time: string, disk?: string): Status => ({
+  /** A job that ran and ended in customer step `at` without success. */
+  failed: (time: string, at: number, ended: Partial<Outcome> & { cause: Outcome['cause'] }): Status => ({
     phase: 'Failed',
-    resolvedImage: { name: 'debian-12', digest: DIGEST },
+    resolvedImage: { name: 'debian-12', digest: DIGEST, displayName: 'Debian 12', buildDate: '2026-12-15' },
     completedAt: time,
-    outcome: disk ? { result: 'Failed', diskEffect: disk, retry: { safety: 'Safe' }, next: 'TryAgain' } : undefined,
-    conditions: conditions('True', 'False', reason, time),
+    outcome: outcome('Failed', { stoppedAt: STEPS[at], next: 'TryAgain', ...ended }),
+    progress: fixtureProgress(new Date(Date.parse(time) - 15 * MINUTE).toISOString(), at, ended.result === 'Interrupted' || ended.result === 'NotConfirmed' ? 'Unknown' : 'Failed'),
+    conditions: conditions('True', 'False', ended.cause?.reason ?? 'Unknown', time, ended.cause?.message),
   }),
-  /** Refused before a job existed. Fleet writes no completedAt for it. */
-  refused: (reason: string, time: string): Status => ({ phase: 'Failed', conditions: conditions('False', 'False', reason, time) }),
+  /** Refused before a job existed: Install not accepted. */
+  refused: (time: string, cause: NonNullable<Outcome['cause']>, retry: Outcome['retry'], next: string): Status => ({
+    phase: 'Failed',
+    completedAt: time,
+    outcome: outcome('NotAccepted', { cause, retry, next }),
+    conditions: conditions('False', 'False', cause.reason, time, cause.message),
+  }),
 };
+
+/** Causes as Fleet words them for a customer (internal/custody/outcome.go). */
+export const CAUSES = {
+  installerNotStarted: { reason: 'InstallerNotStarted', side: 'ProviderSide', message: "The server didn't start the installer." },
+  interrupted: { reason: 'Interrupted', side: 'ProviderSide', message: "The install was interrupted on Datum's side." },
+  firstBoot: { reason: 'FirstBootNotConfirmed', side: 'ProviderSide', message: "The installed system didn't report from its first boot." },
+  imageUnavailable: { reason: 'ImageUnavailable', side: 'NeedsYou', message: "This image isn't available any more." },
+  overtaken: { reason: 'OvertakenByInstall', side: 'NeedsYou', message: 'Another install on this machine came first.' },
+  takenBack: { reason: 'ServerTakenBack', side: 'ProviderSide', message: 'The provider took the server back before the install started.' },
+} as const;
+
+const DISK_CHANGED = "The disk may have changed. Reinstall to replace what's on it.";
 
 export function fixtureInstall(
   machine: string,
@@ -136,8 +197,11 @@ function acceptedEarlier(install: Installation): Installation {
 
 /** Installs of the machines below, and of train-03, whose install is running. */
 export function fixtureInstallList(): Installation[] {
+  const unsafe = { safety: 'Unsafe', reason: DISK_CHANGED };
   return [
     fixtureInstall('train-03', 'train-03-a1', ago(13), STATUS.installing(ago(12))),
+    fixtureInstall('os-stalled', 'os-stalled-a1', ago(40), STATUS.installing(ago(38), 2, { lastReportAt: ago(14) })),
+    fixtureInstall('os-starting', 'os-starting-a1', ago(3), STATUS.installing(ago(2), 1, {})),
     fixtureInstall('os-waiting', 'os-waiting-a1', ago(2), STATUS.waiting('AddressUnavailable', ago(2))),
     fixtureInstall('build-runner', 'build-runner-a1', ago(25), STATUS.waiting('Delayed', ago(25))),
     fixtureInstall('os-queued', 'os-queued-a1', ago(4), STATUS.queued(ago(3))),
@@ -146,19 +210,19 @@ export function fixtureInstallList(): Installation[] {
     fixtureInstall('release-unproven-installed', 'release-unproven-installed-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), LOGIN)),
     fixtureInstall('os-no-login', 'os-no-login-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18))),
     fixtureInstall('os-no-address', 'os-no-address-a1', ago(3 * DAY), STATUS.installed(ago(3 * DAY - 18), { user: LOGIN.user })),
-    fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
+    fixtureInstall('os-reinstalled', 'os-reinstalled-a1', ago(5 * DAY), { ...STATUS.installed(ago(5 * DAY - 18), LOGIN), phase: 'Replaced', replacedBy: { name: 'os-reinstalled-a2' }, replacedAt: ago(DAY - 18) }),
     fixtureInstall('os-reinstalled', 'os-reinstalled-a2', ago(DAY), STATUS.installed(ago(DAY - 18), loginFor('ubuntu-24-04')), {
       ...replaces('os-reinstalled-a1'),
       imageRef: { name: 'ubuntu-24-04' },
     }),
-    fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed('StepFailed', ago(40), INSTALLATION_DISK_EFFECT.mayHaveChanged)),
-    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused('ImageWithdrawn', ago(59))),
+    fixtureInstall('os-failed', 'os-failed-a1', ago(60), STATUS.failed(ago(40), 3, { result: 'Interrupted', cause: CAUSES.interrupted, diskEffect: INSTALLATION_DISK_EFFECT.mayHaveChanged, retry: unsafe, next: 'Reinstall' })),
+    fixtureInstall('os-refused', 'os-refused-a1', ago(60), STATUS.refused(ago(59), CAUSES.imageUnavailable, { safety: 'AfterFix', reason: "This image isn't available any more. Choose another image." }, 'ChooseImage'), { imageRef: { name: 'ubuntu-22-04' } }),
     fixtureInstall('os-reinstall-failed', 'os-reinstall-failed-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
     fixtureInstall(
       'os-reinstall-failed',
       'os-reinstall-failed-a2',
       ago(60),
-      STATUS.failed('DeviceUnplaced', ago(50), INSTALLATION_DISK_EFFECT.unchanged),
+      STATUS.failed(ago(50), 2, { cause: CAUSES.installerNotStarted, diskEffect: INSTALLATION_DISK_EFFECT.unchanged }),
       replaces('os-reinstall-failed-a1')
     ),
     fixtureInstall('os-reinstall-lost', 'os-reinstall-lost-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
@@ -166,17 +230,13 @@ export function fixtureInstallList(): Installation[] {
       'os-reinstall-lost',
       'os-reinstall-lost-a2',
       ago(60),
-      STATUS.failed('StepFailed', ago(40)),
+      STATUS.failed(ago(40), 4, { result: 'NotConfirmed', cause: CAUSES.firstBoot, diskEffect: INSTALLATION_DISK_EFFECT.written, retry: unsafe, next: 'Reinstall' }),
       replaces('os-reinstall-lost-a1')
     ),
     fixtureInstall('os-two-at-once', 'os-two-at-once-a1', ago(90), STATUS.installed(ago(70), LOGIN)),
-    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused('OvertakenByInstall', ago(70))),
-    fixtureInstall('os-disk-changed', 'os-disk-changed-a2', ago(60), { ...STATUS.refused('OvertakenByInstall', ago(59)), lastRunUID: 'uid-deleted' }),
-    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), {
-      ...STATUS.refused('ServerTakenBack', ago(59)),
-      outcome: { result: 'NotAccepted', diskEffect: INSTALLATION_DISK_EFFECT.nothingSent, retry: { safety: 'Unsafe' }, next: 'NewMachine' },
-    }),
-    fixtureInstall('os-releasing', 'os-releasing-a1', ago(10), STATUS.installing(ago(9))),
+    fixtureInstall('os-two-at-once', 'os-two-at-once-a2', ago(90), STATUS.refused(ago(70), CAUSES.overtaken, { safety: 'AfterFix', reason: 'Another install on this machine came first. Reinstall to replace what the machine runs now.' }, 'Reinstall')),
+    fixtureInstall('os-server-taken-back', 'os-server-taken-back-a1', ago(60), STATUS.refused(ago(59), CAUSES.takenBack, { safety: 'Unsafe', reason: 'The provider took the server back before the install started. Create a new machine to install.' }, 'NewMachine')),
+    fixtureInstall('os-releasing', 'os-releasing-a1', ago(5 * DAY), STATUS.installed(ago(5 * DAY - 18), LOGIN)),
   ].map(acceptedEarlier);
 }
 
@@ -190,6 +250,7 @@ const CURRENT: Record<string, string> = {
   'os-reinstall-failed': 'os-reinstall-failed-a1',
   'os-reinstall-lost': 'os-reinstall-lost-a1',
   'os-two-at-once': 'os-two-at-once-a1',
+  'os-releasing': 'os-releasing-a1',
 };
 
 // The parts as a server's controller reports them: names padded or generic,
@@ -214,7 +275,7 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
       conditions: (bound.conditions ?? []).map((c) => ({ ...c, lastTransitionTime: ago(6 * DAY - 1) })),
       allocatedHardware: { observedAt: ago(4), hardware: serverHardware() },
       storage: { drives: drives('small', 'small', ...many(4, 'large')) },
-      power: { state: 'On' },
+      power: { state: 'On', observedAt: ago(1) },
       ...(CURRENT[name] && { currentInstallationRef: { name: CURRENT[name] } }),
       ...status,
     },
@@ -234,6 +295,8 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
   });
   return [
     machine('os-none'),
+    machine('os-starting'),
+    machine('os-stalled'),
     machine('os-waiting'),
     machine('os-queued'),
     machine('os-installed'),
@@ -247,17 +310,38 @@ export function installMachines(spec: RawMachine['spec'], bound: NonNullable<Raw
     machine('os-two-at-once'),
     {
       // Handed over as it is, off, with no power state asked for.
-      ...machine('os-allocation-only', {}, { ...withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' }), power: { state: 'Off' } }),
+      ...machine('os-allocation-only', {}, { ...withConditions({ type: 'Ready', status: 'False', reason: 'AllocationOnly' }), power: { state: 'Off', observedAt: ago(2) } }),
       spec,
     },
     machine('os-existing-system', {}, withConditions({ type: 'Ready', status: 'True', reason: 'Adopted' })),
-    machine('os-disk-changed'),
     machine('os-taken-back', {}, withConditions(
       { type: 'Bound', status: 'False', reason: 'ReclaimedByProvider' },
       { type: 'Ready', status: 'False', reason: 'ReclaimedByProvider' }
     )),
     machine('os-server-taken-back', {}, withoutServer('RecoveredByStaff')),
-    machine('os-releasing', { deletionTimestamp: ago(3) }),
+    machine('os-releasing', { deletionTimestamp: ago(3) }, {
+      ...withConditions({ type: 'Ready', status: 'False', reason: 'Releasing' }),
+      release: { erase: { step: 'Erasing' } },
+      storage: {
+        drives: drives('small', 'small', 'large', 'large').map((drive, index) => ({
+          ...drive,
+          erase: index === 0 ? { state: 'Erased', startedAt: ago(2), erasedAt: ago(1) } : index === 1 ? { state: 'Erasing', percent: 42, startedAt: ago(2) } : { state: 'Pending' },
+        })),
+      },
+    }),
+    // Power: a reading older than ten minutes, a setting on its way, and one that is slow.
+    machine('power-stale', {}, { power: { state: 'Off', observedAt: ago(3 * 60) } }),
+    { ...machine('power-pending', {}, { power: { state: 'On', observedAt: ago(0.5), pendingSince: ago(1) } }), spec: { ...spec, powerState: 'Off' } },
+    {
+      ...machine('power-slow', {}, {
+        power: { state: 'On', observedAt: ago(0.5), pendingSince: ago(14) },
+        conditions: [
+          ...(bound.conditions ?? []).map((c) => ({ ...c, lastTransitionTime: ago(6 * DAY - 1) })),
+          { type: 'PowerRequestFulfilled', status: 'False', reason: 'Retrying', message: 'The server did not turn off in time. Datum tries again.', lastTransitionTime: ago(4) },
+        ],
+      }),
+      spec: { ...spec, powerState: 'Off' },
+    },
     machine('drives-0', {}, withDrives()),
     machine('drives-1', {}, withDrives('large')),
     machine('drives-12', {}, withDrives(...many(12, 'large'))),
@@ -332,4 +416,50 @@ export function installStore({
       all().splice(index, 1);
     },
   };
+}
+
+// ---- The OS status Fleet's projector would write ----
+
+const ACTIVE = new Set(['Pending', 'Installing']);
+
+function osImage(name: string): MachineOSImage {
+  const resolved = FIXTURE_IMAGES.find((i) => i.metadata.name === name)?.status?.resolved;
+  return { name, displayName: resolved?.displayName, buildDate: resolved?.buildDate };
+}
+
+/**
+ * Machine status.operatingSystem from the fixture installs, as Fleet's OS
+ * projector writes it: absent without a server, Erasing while released,
+ * the install that waits or runs, the last success, and the newest attempt
+ * since that ended without success.
+ */
+export function fixtureOperatingSystem(machine: RawMachine, installs: Installation[]): MachineOperatingSystem | undefined {
+  const status = machine.status;
+  if (!status?.allocatedHardware) return undefined;
+  // A server taken back, refused or lost has no OS status, nor one held only as an allocation.
+  const lost = serverGone({ conditions: status.conditions ?? [] });
+  if (machine.metadata.deletionTimestamp) return status.release?.erase || !lost ? { state: 'Erasing' } : undefined;
+  if (lost || status.conditions?.some((c) => c.type === 'Ready' && c.reason === ALLOCATION_ONLY_REASON)) return undefined;
+  const mine = installs.filter((i) => i.status?.machineUID === machine.metadata.uid);
+  const ref = (i: Installation) => ({ installationRef: { name: i.metadata.name }, image: osImage(i.spec.imageRef.name) });
+  const named = mine.find((i) => i.metadata.name === status.currentInstallationRef?.name);
+  const current = named && { ...ref(named), installedAt: named.status?.completedAt };
+  const active = mine.find((i) => ACTIVE.has(i.status?.phase ?? 'Pending'));
+  const since = (i: Installation) => !named || Date.parse(i.status?.completedAt ?? '') > Date.parse(named.status?.completedAt ?? '');
+  // Every attempt since the current install that ended without success.
+  const attempts = mine.filter((i) => i.status?.phase === 'Failed' && since(i));
+  const failure = attempts
+    .filter((i) => i.status?.outcome && i.status.outcome.result !== 'Cancelled')
+    .sort((a, b) => Date.parse(b.status?.completedAt ?? '') - Date.parse(a.status?.completedAt ?? ''))[0];
+  const lastFailure = failure && { ...ref(failure), outcome: failure.status?.outcome?.result ?? 'Failed', endedAt: failure.status?.completedAt };
+  if (active) {
+    // Waiting until Fleet admits an operation for it; Installing from then on, steps or not.
+    const waits = (active.status?.phase ?? 'Pending') === 'Pending';
+    return { state: waits ? 'Waiting' : current ? 'Reinstalling' : 'Installing', current, attempt: ref(active), lastFailure };
+  }
+  // Any of them may have changed the disk, and one without an outcome may have.
+  const effect = (i: Installation) => i.status?.outcome?.diskEffect;
+  if (attempts.some((i) => effect(i) !== 'NothingSent' && effect(i) !== 'Unchanged')) return { state: 'Unknown', lastFailure };
+  if (current) return { state: 'Installed', current, lastFailure };
+  return { state: isExistingSystem({ conditions: status.conditions ?? [] }) ? 'ExistingSystem' : 'NotInstalled', lastFailure };
 }

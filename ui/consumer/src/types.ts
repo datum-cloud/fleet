@@ -9,14 +9,13 @@ import type {
   NetworkInterfaceStatus,
 } from '../../shared/fleet-api';
 import { toServerHardware, type ServerHardware } from './hardware';
-import { currentPower } from '../../shared/power';
+import { currentPower, powerSource, readEraseStep, readOsStatus, readPower, type OsStatusView, type PowerSource, type PowerView } from '../../shared/machine-status';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   ADOPTED_REASONS,
   CUSTODY_LOST_REASON,
   MACHINE_PAGE_WORDS,
   MACHINE_STEP_WORDS,
-  type PowerRequestKey,
   MACHINE_WORDS,
   REASON_WORDS,
   STEP_STATE_WORDS,
@@ -38,18 +37,17 @@ export interface Machine {
   machineClass: string;
   machineProfile: string;
   location: string;
-  /** Requested power state (spec). */
-  // powerIntent is absent when the Machine leaves its power unmanaged.
+  /** Requested power state (spec): the lasting setting. Absent when the Machine leaves its power unmanaged. */
   powerIntent?: 'On' | 'Off';
-  /** Observed power state (status); absent until reported, and without a server. */
-  powerObserved?: 'On' | 'Off' | 'Unknown';
   /**
-   * True when Fleet reports the last power request failed. Nothing sets it
-   * yet: the Machine's PowerRequestFulfilled condition carries the failure,
-   * and the plugin does not read it. The page keeps the retry wording for
-   * when it does.
+   * The current power: the reading, or Unknown once it is stale. Absent until
+   * reported, and without a server. For decisions; `power` is what is shown.
    */
-  powerFailed?: boolean;
+  powerObserved?: 'On' | 'Off' | 'Unknown';
+  /** What readPower reads, kept so the page reads it again as the reading ages. Absent without a server. */
+  powerSource?: PowerSource;
+  /** The one OS status (status.operatingSystem); absent while the Machine holds no server. */
+  os?: OsStatusView;
   /** Requested CPU pinned in status.requestedHardware; absent until resolved. */
   cpu?: string;
   /** Requested memory pinned in status.requestedHardware; absent until resolved. */
@@ -157,7 +155,11 @@ export function toMachine(raw: RawMachine): Machine {
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
     // What was last read of a server says nothing once the Machine has none.
-    powerObserved: hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) ? currentPower(raw.status?.power) : undefined,
+    ...(hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) && {
+      powerObserved: raw.status?.power?.state ? currentPower(readPower(raw, Date.now())) : undefined,
+      powerSource: powerSource(raw),
+    }),
+    os: readOsStatus(raw.status?.operatingSystem),
     cpu: cpu.filter(Boolean).join(' · ') || undefined,
     memory: requested?.memory?.capacity,
     addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
@@ -261,6 +263,8 @@ export interface MachineDetail extends Machine {
   interfaces: MachineInterface[];
   /** The name of the Installation the server runs. Fleet sets it on success only. */
   currentInstallation?: string;
+  /** The release erase's customer step, while a release erases the disks. */
+  eraseStep?: string;
   /** The four lifecycle conditions, in order; others are not shown. */
   conditions: MachineCondition[];
 }
@@ -284,6 +288,7 @@ export function toMachineDetail(raw: RawMachine): MachineDetail {
       ready: findCondition(i.conditions ?? [], 'Ready')?.status,
     })),
     currentInstallation: status.currentInstallationRef?.name,
+    eraseStep: readEraseStep(raw),
     // An absent condition is Unknown. The message is dropped here so no
     // component can render it.
     conditions: MACHINE_CONDITIONS.map((type) => {
@@ -380,21 +385,6 @@ export function formatElapsed(ms: number): string {
   return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
 }
 
-// ---- Power requests ----
-
-/**
- * Where the Machine's power request stands, when there is anything to say:
- * failed when Fleet reports it, unknown when the reported power is Unknown,
- * pending while a requested state is not reported yet. A request that is
- * still on its way is the normal case, never a failure.
- */
-export function powerRequest(
-  machine: Pick<Machine, 'powerIntent' | 'powerObserved' | 'powerFailed'>
-): PowerRequestKey | undefined {
-  if (machine.powerFailed) return 'failed';
-  if (machine.powerObserved === 'Unknown') return 'unknown';
-  if (machine.powerIntent !== undefined && machine.powerObserved !== undefined && machine.powerIntent !== machine.powerObserved) {
-    return 'pending';
-  }
-  return undefined;
-}
+/** The power reading as of `now`, for display. */
+export const machinePower = (machine: Pick<Machine, 'powerSource'>, now: number): PowerView | undefined =>
+  machine.powerSource && readPower(machine.powerSource, now);

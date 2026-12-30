@@ -13,7 +13,9 @@ import {
   HEALTH_WORDS,
   MACHINE_STEP_WORDS,
   MACHINE_WORDS,
-  POWER_REQUEST_WORDS,
+  INSTALL_RESULT_WORDS,
+  INSTALL_STEP_WORDS,
+  OS_STATE_WORDS,
   POWER_WORDS,
   REASON_WORDS,
   STAGES,
@@ -58,8 +60,9 @@ describe('the shared wording table', () => {
 
   it('gives customers words with no digits, so no count reaches them', () => {
     const customer = [
-      ...[MACHINE_WORDS, POWER_WORDS, POWER_REQUEST_WORDS, MACHINE_STEP_WORDS, STEP_STATE_WORDS].flatMap((table) => Object.values(table).map((w) => w.customer)),
-      ...Object.values(POWER_REQUEST_WORDS).map((w) => w.sentence),
+      ...[MACHINE_WORDS, POWER_WORDS, OS_STATE_WORDS, INSTALL_RESULT_WORDS, INSTALL_STEP_WORDS, MACHINE_STEP_WORDS, STEP_STATE_WORDS].flatMap((table) =>
+        Object.values(table).map((w) => w.customer)
+      ),
       ...Object.values(REASON_WORDS).flatMap((w) => (w.customer ? [w.customer] : [])),
     ];
     for (const word of customer) expect(word).not.toMatch(/\d/);

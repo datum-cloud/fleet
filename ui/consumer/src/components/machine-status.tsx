@@ -1,4 +1,3 @@
-import { POWER_WORDS } from '../../../shared/wording';
 import type { MachineChip } from '../machine-chip';
 import { isSettling, machineStatus, reasonText, type Machine, type StatusTone } from '../types';
 import { Badge } from '@datum-cloud/datum-ui/badge';
@@ -6,7 +5,6 @@ import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
 
 type StatusInput = Pick<Machine, 'word' | 'phaseReason'>;
-type PowerInput = Pick<Machine, 'powerIntent' | 'powerObserved'>;
 
 export function Dot({ tone }: { tone: MachineChip['tone'] }) {
   return <span aria-hidden className="fleet-dot" data-tone={tone} />;
@@ -41,25 +39,6 @@ export function MachineStatus({ machine }: { machine: StatusInput }) {
         {label}
       </span>
     </Tooltip>
-  );
-}
-
-/**
- * Observed power, then the requested state in amber when it differs. Intent
- * alone never says the machine is on, and an unmanaged machine has none.
- */
-export function Power({ machine, lower }: { machine: PowerInput; lower?: boolean }) {
-  const { powerObserved, powerIntent } = machine;
-  if (!powerObserved) return <>—</>;
-  const say = (s: keyof typeof POWER_WORDS) => (lower ? POWER_WORDS[s].customer.toLowerCase() : POWER_WORDS[s].customer);
-  const differs = powerIntent !== undefined && powerIntent !== powerObserved;
-  return (
-    <span
-      data-testid="fleet-plugin-power"
-      aria-label={differs ? `${say(powerObserved)}, requested ${say(powerIntent)}` : undefined}>
-      {say(powerObserved)}
-      {differs && <span className="fleet-warn"> → {say(powerIntent)}</span>}
-    </span>
   );
 }
 

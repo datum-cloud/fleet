@@ -1,5 +1,5 @@
 import { InstallDialog, type InstallRequest } from '../components/install-dialog';
-import { dayFormat, Details, History } from '../components/machine-facts';
+import { Details, History } from '../components/machine-facts';
 import { MachineStatusChip } from '../components/machine-status';
 import { MachinesPage, usePluginBase } from '../components/machines-page';
 import { OperatingSystemSlot } from '../components/operating-system-card';
@@ -9,14 +9,15 @@ import { RELEASE_ICON, ReleaseDialog } from '../components/release-dialog';
 import { ServerCard } from '../components/server-card';
 import { ErrorOrRestrictedState, LoadingState, RefreshFailed } from '../components/states';
 import { machineHistory } from '../history';
-import { canInstall, hasRunningJob, installAction, loginOf, osView } from '../installs';
+import { canInstall, hasRunningJob, installAction, namedInstall } from '../installs';
+import { osInstalling } from '../../../shared/machine-status';
+import { When } from '../../../shared/ui';
 import { ApiError, useCatalog, useImages, useInstalls, useMachine } from '../lib/api';
 import { machineChip } from '../machine-chip';
 import { hasServer, serverGone, type CatalogOffering, type MachineDetail as MachineDetailModel } from '../types';
 import type { PowerState } from '../../../shared/fleet-api';
 import { MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Button } from '@datum-cloud/datum-ui/button';
-import { DateTime } from '@datum-cloud/datum-ui/date-time';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,7 +44,7 @@ function Subline({ machine }: { machine: MachineDetailModel }) {
       {date && (
         <>
           {` · ${machine.deletingSince ? WORDS.releasingSince : WORDS.dedicatedSince} `}
-          <DateTime date={date} variant="absolute" format={dayFormat(date, 'MMMM')} />
+          <When at={date} form="absolute" />
         </>
       )}
     </span>
@@ -101,17 +102,16 @@ export default function MachineDetail() {
   // A 403 is an answer: what was read before it no longer counts.
   const installsRefused = installsRead.error instanceof ApiError && installsRead.error.status === 403;
   const installs = installsRefused ? undefined : installsRead.data;
-  const view = machine && installs && osView(machine, installs);
-  const installing = view?.state.kind === 'installing';
+  const installing = osInstalling(machine?.os);
   const installRunning = !!machine && !!installs && hasRunningJob(machine, installs);
+  const login = machine?.os?.state === 'Installed' ? namedInstall(machine, installs, machine.os.current?.installation)?.login : undefined;
 
   // Only an install sets the address. Without one on offer or on its way, none is to come.
   const addressComing =
     !!machine &&
-    !!view &&
+    !!installs &&
     !installsRead.error &&
-    (installAction(machine, view) === 'install' ||
-      (canInstall(machine) && (view.state.kind === 'waiting' || view.state.kind === 'installing')));
+    (installAction(machine, installs) === 'install' || (canInstall(machine) && (installing || machine.os?.state === 'Waiting')));
 
   // The request stays while the dialog closes. It is dropped when the page
   // would no longer offer it, such as once the machine is being released.
@@ -129,7 +129,7 @@ export default function MachineDetail() {
       testId="fleet-plugin-machine-detail"
       title={machineName ?? 'Machine'}
       crumbs={[{ label: 'Machines', href: base }, { label: machineName ?? '' }]}
-      status={machine && <MachineStatusChip chip={machineChip(machine, view, !installsRead.error)} />}
+      status={machine && <MachineStatusChip chip={machineChip(machine, installs, !installsRead.error)} />}
       description={
         machine && (
           <>
@@ -181,11 +181,10 @@ export default function MachineDetail() {
       {machine && (
         <>
           {error && <RefreshFailed what="this machine" onRetry={() => void refetch()} />}
-          <ServerCard machine={machine} login={view && loginOf(view)?.address} addressComing={addressComing} />
+          <ServerCard machine={machine} login={login?.address} addressComing={addressComing} />
           <OperatingSystemSlot
             machine={machine}
             installs={installs}
-            images={images}
             failed={!!installsRead.error}
             onRetry={() => void installsRead.refetch()}
             onInstall={(next) => {

@@ -1,6 +1,6 @@
-// Shared by ui/consumer and ui/provider. Keep this directory free of package
+// Shared by ui/consumer and ui/provider. Keep this file free of package
 // imports: each plugin has its own node_modules, and a bare import here would
-// not resolve from either.
+// not resolve from either. Only the components in ui/shared/ui import packages.
 //
 // Wire shapes of the metal.datumapis.com/v1alpha1 Installation and
 // MachineImage as a consumer project reads them, transcribed by hand from
@@ -124,6 +124,10 @@ export const BOOTSTRAP_NOCLOUD = 'NoCloud';
 export interface ImageDefinition {
   family: string;
   version: string;
+  /** Such as "Debian 12"; the catalog's label. */
+  displayName?: string;
+  /** The day the provider built the release, YYYY-MM-DD with no zone. */
+  buildDate?: string;
   architecture: string;
   firmwareModes?: string[];
   bootstrapFormats?: string[];

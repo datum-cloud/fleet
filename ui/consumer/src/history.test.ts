@@ -1,7 +1,7 @@
 import { machineHistory } from './history';
 import { toImage, toInstall } from './installs';
 import { FIXTURE_MACHINES } from './lib/fixtures';
-import { FIXTURE_IMAGES, fixtureInstall, STATUS } from './lib/install-fixtures';
+import { CAUSES, FIXTURE_IMAGES, fixtureInstall, STATUS } from './lib/install-fixtures';
 import { toMachineDetail, type RawMachine } from './types';
 import { describe, expect, it } from 'vitest';
 
@@ -23,16 +23,14 @@ const texts = (...args: Parameters<typeof machineHistory>) => machineHistory(...
 describe('the history', () => {
   it('lists what is recorded, newest first, in order within one second', () => {
     const installs = [
-      fixtureInstall('m', 'a', t(5), { ...STATUS.installed(t(30)), conditions: STATUS.installing(t(6)).conditions }),
-      fixtureInstall('m', 'b', t(40), { ...STATUS.failed('StepFailed', t(50)), conditions: STATUS.failed('StepFailed', t(41)).conditions }),
+      fixtureInstall('m', 'a', t(5), STATUS.installed(t(30))),
+      fixtureInstall('m', 'b', t(40), STATUS.failed(t(50), 2, { cause: CAUSES.installerNotStarted, diskEffect: 'Unchanged' })),
     ].map(toInstall);
     expect(texts(machine('True', t(60)), installs, images)).toEqual([
       'Release requested',
-      'Debian 12 install failed',
-      'Debian 12 install accepted',
+      'Debian 12 · Install failed',
       'Debian 12 requested',
-      'Debian 12 installed',
-      'Debian 12 install accepted',
+      'Debian 12 · Installed',
       'Debian 12 requested',
       'Server assigned',
       'Request accepted',
@@ -50,23 +48,14 @@ describe('the history', () => {
     expect(texts(machine(), [other, earlier])).toEqual(texts(machine()));
   });
 
-  it('never says that an install started, nor that a second one failed', () => {
+  it('lists an install that waits or runs only as requested, and an ended one by its outcome', () => {
     const list = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine(), [toInstall(fixtureInstall('m', 'a', t(5), status))], images).slice(0, -3);
     expect(list(STATUS.waiting('AddressUnavailable', t(6)))).toEqual(['Debian 12 requested']);
     expect(list(STATUS.queued(t(6)))).toEqual(['Debian 12 requested']);
-    expect(list(STATUS.admitted(t(6)))).toEqual(['Debian 12 install accepted', 'Debian 12 requested']);
-    // Fleet took it on, and it ended before it began on the server.
-    const expired = { ...STATUS.failed('Expired', t(9)), conditions: STATUS.failed('Expired', t(6)).conditions };
-    expect(list(expired)).toEqual(['Debian 12 install failed', 'Debian 12 install accepted', 'Debian 12 requested']);
-    expect(list(STATUS.refused('ImageWithdrawn', t(6)))).toEqual(['Debian 12 install failed', 'Debian 12 requested']);
-    expect(list(STATUS.refused('OvertakenByInstall', t(6)))).toEqual(["Debian 12 install didn't run", 'Debian 12 requested']);
-  });
-
-  it('says that the server was taken back, and that the install did not run only when that is known', () => {
-    const ended = (status: Parameters<typeof fixtureInstall>[3]) => texts(machine('False'), [toInstall(fixtureInstall('m', 'a', t(5), status))], images)[0];
-    const refused = STATUS.refused('ServerTakenBack', t(6));
-    expect(ended(refused)).toBe("Debian 12 install didn't run because the server was taken back");
-    expect(ended({ ...refused, outcome: { result: 'NotConfirmed', diskEffect: 'MayHaveChanged', retry: { safety: 'Unsafe' }, next: 'NewMachine' } })).toBe('Debian 12 install has no recorded result. The server was taken back.');
+    expect(list(STATUS.installing(t(6)))).toEqual(['Debian 12 requested']);
+    expect(list(STATUS.refused(t(6), CAUSES.imageUnavailable, { safety: 'AfterFix' }, 'ChooseImage'))).toEqual(['Debian 12 · Install not accepted', 'Debian 12 requested']);
+    expect(list(STATUS.failed(t(9), 3, { result: 'Interrupted', cause: CAUSES.interrupted, diskEffect: 'MayHaveChanged' }))).toEqual(['Debian 12 · Install interrupted', 'Debian 12 requested']);
+    expect(list({ ...STATUS.installed(t(9)), phase: 'Replaced' })).toEqual(['Debian 12 · Replaced', 'Debian 12 requested']);
   });
 
   it('leaves out an event without a time', () => {

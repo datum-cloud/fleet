@@ -1,5 +1,5 @@
 import { driveSummary, formatDrive, totalStorage, type Drive, type ServerHardware } from '../hardware';
-import { useNow } from '../lib/use-now';
+import { useNow } from '../../../shared/ui';
 import { elapsedMs, formatElapsed, hasServer, isExistingSystem, machineHold, serverComing, serverGone, type MachineDetail } from '../types';
 import { INSTALL_WORDS, MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';

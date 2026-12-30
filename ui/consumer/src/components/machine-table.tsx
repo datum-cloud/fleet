@@ -1,8 +1,9 @@
-import { MachineStatus, Power } from './machine-status';
+import { MachineStatus } from './machine-status';
 import { usePluginBase } from './machines-page';
 import { ReleaseButton } from './release-dialog';
 import { MACHINE_WORDS, type MachineWordKey } from '../../../shared/wording';
-import { machineStatus, type Machine } from '../types';
+import { machinePower, machineStatus, type Machine } from '../types';
+import { LastInstall, OsStatus, osStatusText, PowerReading, TipContent, useNow, When } from '../../../shared/ui';
 import { DataTable, type DataTableFeatures, type FilterOption } from '@datum-cloud/datum-ui/data-table';
 import { DateTime } from '@datum-cloud/datum-ui/date-time';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
@@ -28,6 +29,7 @@ export function matchesSearch(machine: Machine, search: string): boolean {
   return [
     machine.name,
     machineStatus(machine).label,
+    machine.os ? osStatusText(machine.os) : '',
     machine.machineClass,
     machine.machineProfile,
     machine.location,
@@ -112,14 +114,42 @@ const locationColumn: MachineColumn = {
   cell: ({ row }) => <Muted>{row.original.location}</Muted>,
 };
 
+function PowerCell({ machine }: { machine: Machine }) {
+  const now = useNow();
+  const power = machinePower(machine, now);
+  return power ? <PowerReading power={power} now={now} variant="value" /> : <Muted>—</Muted>;
+}
+
 const powerColumn: MachineColumn = {
   id: 'power',
   header: 'Power',
-  cell: ({ row }) => (
-    <Muted>
-      <Power machine={row.original} />
-    </Muted>
-  ),
+  cell: ({ row }) => <PowerCell machine={row.original} />,
+};
+
+// The OS status, the same words as on the Machine's page. A settled OS is
+// plain text; the exact image is in its tooltip.
+function OsCell({ machine }: { machine: Machine }) {
+  const { os } = machine;
+  if (!os) return <Muted>—</Muted>;
+  const failure = os.lastFailure;
+  const image = os.state === 'Installed' && os.image && (os.image.build || os.image.label !== os.image.name) ? os.image : undefined;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 whitespace-nowrap">
+      <OsStatus os={os} tip={image && <TipContent title={image.build ?? image.label} time={image.name} />} />
+      {failure && (
+        <LastInstall
+          result={failure.result}
+          tip={<TipContent title={failure.image ? `${failure.image.label} · ${failure.resultLabel}` : failure.resultLabel} time={failure.endedAt && <When at={failure.endedAt} form="absolute" />} />}
+        />
+      )}
+    </span>
+  );
+}
+
+const osColumn: MachineColumn = {
+  id: 'os',
+  header: 'Operating system',
+  cell: ({ row }) => <OsCell machine={row.original} />,
 };
 
 const createdColumn: MachineColumn = {
@@ -143,6 +173,7 @@ export function machineColumns(machines: Machine[]): MachineColumn[] {
   return [
     nameColumn,
     statusColumn,
+    osColumn,
     profileColumn,
     locationColumn,
     ...(machines.some((m) => m.addresses.length > 0) ? [addressColumn] : []),
