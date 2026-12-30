@@ -22,7 +22,7 @@ func (a powerAnswer) condition() *metav1.Condition {
 	return &metav1.Condition{Type: fleetv1.ConditionPowerRequestFulfilled, Status: a.status, Reason: a.reason, Message: a.message}
 }
 
-const askAgain = " Datum does not repeat a restart. To ask again, set a new restartRequest."
+const askAgain = " Datum does not repeat a restart. Restart the server again if you still need it."
 
 var (
 	powerFulfilled = powerAnswer{metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled,
@@ -44,7 +44,7 @@ var (
 
 	// A restart ends once; these say how.
 	restartRefused = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRefused,
-		"The restart was refused because of a problem with how the server is set up. Contact the provider." + askAgain}
+		"The restart was refused because of a problem with how the server is set up. Contact the provider. Datum does not repeat a restart, so once the provider has fixed it, restart the server again if you still need it."}
 	restartFailed = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
 		"The restart ended and the server did not restart." + askAgain}
 	restartExpired = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
@@ -52,7 +52,7 @@ var (
 	restartUnreachable = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
 		"The restart ended because the server's management controller did not respond." + askAgain}
 	restartServerOff = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerFailed,
-		"The restart was not carried out because the server is off." + askAgain}
+		"The restart was not carried out because the server is off. Datum does not repeat a restart. Power the server on, then restart it again if you still need it."}
 	restartResultUnknown = powerAnswer{metav1.ConditionUnknown, fleetv1.ReasonPowerResultUnknown,
 		"The restart ended and Datum could not confirm its result, so the server may have restarted." + askAgain}
 
