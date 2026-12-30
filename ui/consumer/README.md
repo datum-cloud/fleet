@@ -220,6 +220,7 @@ written. The logic of what to offer is in `src/installs.ts`.
 | --- | --- | --- |
 | None, no server | No slot: the server card says there is none, or that one is on its way | None |
 | None, allocation-only | "Operating system installs aren't set up for this server yet. Contact support." | None |
+| None, with a server | "This server's operating system isn't known yet." Fleet withholds the status while it can't tell what the disk holds, such as during a recovery | None |
 | Not installed | "Install an operating system to start using it", or "Not installed" when no install is offered | Install operating system |
 | Existing system | "Existing system" | None |
 | Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | None |

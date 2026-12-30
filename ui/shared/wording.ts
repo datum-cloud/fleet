@@ -380,6 +380,8 @@ export const INSTALL_WORDS = {
   startNote: 'Pick an image and add your SSH key. It takes about 20 minutes, then you can log in.',
   /** Fleet does not install on this server (AllocationOnly). */
   unavailable: "Operating system installs aren't set up for this server yet. Contact support.",
+  /** The Machine holds a server, and Fleet reports no OS status for it yet. */
+  unreported: "This server's operating system isn't known yet.",
   /** The release cannot go on (ReleaseBlocked). */
   releaseBlocked: "This machine's release is blocked. Contact support.",
   soFar: (time: string) => `${time} so far`,
