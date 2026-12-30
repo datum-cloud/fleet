@@ -4,7 +4,7 @@ import { FLEET_SHARED_CSS } from '../../../shared/ui';
 // shared components (chips, amber and red text, steps, commands, drives). The plugin has no
 // CSS build, so they ship inline, as network-services-operator's NLB pages do.
 // Colours come from the host theme's variables, so dark mode follows.
-const FLEET_CSS = `
+export const FLEET_CSS = `
 .fleet-eyebrow { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
 .fleet-accent { color: var(--btn-primary); }
 .fleet-dot { display: inline-block; width: 8px; height: 8px; flex-shrink: 0; border-radius: 9999px; background: var(--muted-foreground); }

@@ -10,6 +10,7 @@ import { toCatalog, toMachineDetail as toMachine } from '../types';
 import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { FLEET_SHARED_CSS } from '../../../shared/ui';
+import { FLEET_CSS } from '../components/fleet-styles';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
@@ -356,6 +357,7 @@ describe('MachineList', () => {
     expect(settled.closest('.fleet-os-cut')).not.toBeNull();
     // The host ships no max-w-44 utility, so the cap is the plugin's own.
     expect(cell('settled')).toHaveClass('fleet-os-cell');
+    expect(FLEET_CSS).toContain('.fleet-os-cell { min-width: 0; max-width: 11rem; }');
     expect(FLEET_SHARED_CSS).toContain('.fleet-os-cut :not([role="tooltip"], [role="tooltip"] *) { min-width: 0; max-width: 100%; }');
     expect(within(cell('working')).getByTestId('fleet-os-status')).not.toHaveClass('truncate');
   });
