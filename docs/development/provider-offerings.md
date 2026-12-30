@@ -32,8 +32,21 @@ Consumer roles hold no permission on the group.
 A MachineClass has no provider-side form any more. Its spec is only
 `source: {publisherRef, machineOfferingRef}`, immutable, and its status carries
 the permitted summary: the granted profiles by local name, whether custom
-profiles are allowed, and the offering's management access. Capacity selection
-is never published.
+profiles are allowed, the offering's management access, and the Locations the
+offering has servers in for the project. Capacity selection is never
+published: no server, count or selector.
+
+A class lists a Location when some capacity within the offering's selector
+names it, has a slot, is not being deleted, and is one the project could be
+allocated: shared, `Enabled`, attached to a Device and not adopted, for an
+ordinary offering, or reserved for the project with a reservation that counts,
+and not adopted unless the offering is reserved-only. The list reads only
+capacity specs, so it does not say whether a server there is free now, and a
+Machine in a listed Location can still wait for capacity. It does not know
+which servers a deployment runs allocation-only, which go only to the project
+they are reserved for, so a shared one of those can list a Location no other
+project gets a server in. A class lists at most 64 Locations, the first in
+name order.
 
 ## Access
 
@@ -58,23 +71,26 @@ engaged metal consumer itself.
 
 The publisher runs on watch events only: consumer classes, profiles and
 Namespaces in every engaged project, and offerings, assignments and profiles in
-the provider project. It also watches the provider's MachineCapacities, and
-only a reservation change, a change in whether the reservation counts, or a
-label change on reserved capacity wakes it: the project that lost the
-reservation and the one that gained it. It watches the MachineAllocations made
-through a reserved-only offering too, and is woken when one is created,
-deleted or `Released`. Engagement replays a project's Namespaces, so a project
-that engages after its assignment exists gets its catalog then. For each
-engaged consumer it writes one MachineClass per granted offering, named for the
-offering, and one protected copy of each granted provider profile. It deletes
-its own copies that no remaining grant needs, each only as the incarnation it
-read. It never adopts, overwrites or deletes an object without its provenance;
-a class does not list a profile whose name a customer object holds. When an offering is deleted and recreated under the same name, the publisher
-replaces its own class for the old offering. Provenance annotations are not
-authority: an object that carries them is treated as the publisher's, so
-acquisition still needs an Active assignment or a reservation, and the publisher deletes such an
-object when no grant needs it. A published profile copy must keep its source's
-name to be acquired.
+the provider project. It also watches the provider's MachineCapacities. A
+reservation change, a change in whether the reservation counts, or a label
+change on reserved capacity wakes the project that lost the reservation and the
+one that gained it. A change of a shared capacity's Location, or of the labels,
+sale policy, adoption, slot, Device or deletion of a shared capacity that names
+one, wakes every engaged consumer. Status writes wake nothing. It watches the
+MachineAllocations made through a reserved-only offering too, and is woken when
+one is created, deleted or `Released`. Engagement replays a project's
+Namespaces, so a project that engages after its assignment exists gets its
+catalog then. For each engaged consumer it writes one MachineClass per granted
+offering, named for the offering, and one protected copy of each granted
+provider profile. It deletes its own copies that no remaining grant needs, each
+only as the incarnation it read. It never adopts, overwrites or deletes an
+object without its provenance; a class does not list a profile whose name a
+customer object holds. When an offering is deleted and recreated under the same
+name, the publisher replaces its own class for the old offering. Provenance
+annotations are not authority: an object that carries them is treated as the
+publisher's, so acquisition still needs an Active assignment or a reservation,
+and the publisher deletes such an object when no grant needs it. A published
+profile copy must keep its source's name to be acquired.
 
 ## Acquisition
 

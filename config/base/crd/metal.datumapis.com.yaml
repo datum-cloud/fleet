@@ -82,6 +82,14 @@ spec:
                         type: array
                         maxItems: 3
                         items: {type: string, enum: [Observe, Power, Boot]}
+                  locations:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: object
+                      required: [name]
+                      properties:
+                        name: {type: string, minLength: 1}
               conditions:
                 type: array
                 items: {type: object, x-kubernetes-preserve-unknown-fields: true}

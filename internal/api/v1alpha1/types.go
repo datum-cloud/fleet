@@ -84,10 +84,16 @@ type MachineClassStatus struct {
 
 // ResolvedClass is what the consumer may acquire through the class: the
 // local names of the profiles its assignments grant, whether it may use
-// custom profiles, and the offering's management access.
+// custom profiles, the offering's management access, and the Locations it
+// has servers in for this consumer.
 type ResolvedClass struct {
 	ProfilePolicy ProfilePolicy `json:"profilePolicy,omitempty"`
 	Access        AccessPolicy  `json:"access,omitempty"`
+	// Locations names, sorted, each Location where the offering has a
+	// server this consumer could be allocated: one on sale and shared, or
+	// one reserved for this consumer whose reservation counts. It lists no
+	// counts and says nothing about whether a server is free now.
+	Locations []LocalReference `json:"locations,omitempty"`
 }
 type MachineClass struct {
 	metav1.TypeMeta   `json:",inline"`

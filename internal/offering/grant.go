@@ -272,6 +272,61 @@ func ReservedProject(capacity *fleetv1.MachineCapacity) string {
 	return reserved.Name
 }
 
+// MaxLocations is how many Locations a class lists, as the schema allows.
+const MaxLocations = 64
+
+// Locations names, sorted and without duplicates, the Locations where the
+// offering has a server project could be allocated, reading only capacity
+// specs: capacity within the offering's selector that has a slot, names a
+// Location and is not being deleted, and is either shared, Enabled, attached
+// to a Device and not adopted, for an ordinary offering, or reserved for
+// project with a reservation that GrantsReservation counts and, for an
+// ordinary offering, not adopted. It says nothing about whether a server is
+// free now, and does not know which servers a deployment runs allocation-only,
+// which go only to the project they are reserved for. An offering whose
+// selector does not parse has none. Past MaxLocations, the first are kept.
+func Locations(ctx context.Context, reader client.Reader, offering *providerv1.MachineOffering, project string) ([]fleetv1.LocalReference, error) {
+	if offering == nil {
+		return nil, nil
+	}
+	pool := offering.Spec.Capacity.MachineCapacities
+	selector, err := metav1.LabelSelectorAsSelector(&pool.Selector)
+	if err != nil || pool.Namespace == "" {
+		return nil, nil
+	}
+	var capacities fleetv1.MachineCapacityList
+	if err := reader.List(ctx, &capacities, client.InNamespace(pool.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for index := range capacities.Items {
+		capacity := &capacities.Items[index]
+		spec := capacity.Spec
+		if !capacity.DeletionTimestamp.IsZero() || !spec.HasSlot() || spec.LocationRef == nil || spec.LocationRef.Name == "" || !selector.Matches(labels.Set(capacity.Labels)) {
+			continue
+		}
+		ordinary := !offering.Spec.Capacity.ReservedOnly
+		shared := spec.ReservedFor == nil && ordinary && spec.AllocationPolicy == "Enabled" && spec.HasDevice() && spec.Adoption == nil
+		// Only a reserved-only Machine binds adopted capacity.
+		reserved := spec.ReservedFor != nil && project != "" && ReservedProject(capacity) == project && GrantsReservation(capacity) && !(ordinary && spec.Adoption != nil)
+		if shared || reserved {
+			seen[spec.LocationRef.Name] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	names := sortedNames(seen)
+	if len(names) > MaxLocations {
+		names = names[:MaxLocations]
+	}
+	locations := make([]fleetv1.LocalReference, len(names))
+	for i, name := range names {
+		locations[i] = fleetv1.LocalReference{Name: name}
+	}
+	return locations, nil
+}
+
 // Offerings names the offerings that Active assignments applying to project
 // reference, sorted and without duplicates.
 func Offerings(assignments []providerv1.MachineOfferingAssignment, project string) []string {
