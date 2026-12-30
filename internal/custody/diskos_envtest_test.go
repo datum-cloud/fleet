@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,44 @@ func sameDiskRecord(a, b *ops.DiskOperatingSystem) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return string(left) == string(right)
+}
+
+// setDrives records a discovery of the Device at read that lists drives
+// with the given serial numbers.
+func (e *env) setDrives(device *inventory.Device, read time.Time, serials ...string) {
+	e.t.Helper()
+	current := e.read(device.Name)
+	observed := current.Status.Discovery.Inventory
+	observed.ObservedAt = metav1.NewTime(read)
+	storage := &observed.Systems[0].Storage
+	*storage = harnessStorage(device)
+	template := (*storage).Drives[0]
+	(*storage).Drives = nil
+	for index, serial := range serials {
+		drive := template
+		drive.ID, drive.SerialNumber = fmt.Sprintf("Storage/1/Drives/%d", index), serial
+		(*storage).Drives = append((*storage).Drives, drive)
+	}
+	if err := e.admin.Status().Update(e.ctx, current); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// voidMoved runs the moved-drive pass of the custody loop over every
+// Device and custody.
+func (e *env) voidMoved() {
+	e.t.Helper()
+	var devices inventory.DeviceList
+	var custodies ops.DeviceCustodyList
+	if err := e.admin.List(e.ctx, &devices, client.InNamespace("default")); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.admin.List(e.ctx, &custodies, client.InNamespace("default")); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.coord.VoidMovedProofs(e.ctx, devices.Items, custodies.Items); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 // disk is custody's boot disk record now.
@@ -126,7 +165,8 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 		record := e.disk(device.Name)
 		last := e.custody(device.Name).Spec.LastResult
 		want := &ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12", DisplayName: "Example OS debian-12", BuildDate: "2026-02-01"},
-			InstalledAt: &last.FinishedAt, Operation: &ops.FencedOperation{OperationReference: active.OperationReference, Fence: active.Fence}, Since: &last.FinishedAt}
+			InstalledAt: &last.FinishedAt, Operation: &ops.FencedOperation{OperationReference: active.OperationReference, Fence: active.Fence}, Since: &last.FinishedAt,
+			DriveSerials: []string{strings.ToLower(harnessStorage(device).Drives[0].SerialNumber)}}
 		if !reflect.DeepEqual(record, want) {
 			t.Fatalf("record = %+v, want %+v", record, want)
 		}
@@ -328,22 +368,24 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 			Operation: &ops.FencedOperation{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-a"}, Fence: 1}, Since: &at}
 	}
 
-	t.Run("an adoption's claim keeps a record Fleet proved", func(t *testing.T) {
+	t.Run("an adoption's claim replaces a record Fleet proved", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
-		want := proven(e)
-		setRecord(e, device.Name, want)
+		setRecord(e, device.Name, proven(e))
 		if err := e.coord.ClaimAdopted(e.ctx, device.Name, device.UID, "alloc-adopted-"+device.Name); err != nil {
 			t.Fatal(err)
 		}
-		if record := e.disk(device.Name); !sameDiskRecord(record, want) {
-			t.Fatalf("record = %+v, want %+v", record, want)
+		record := e.disk(device.Name)
+		if record == nil || record.State != ops.DiskOSExistingSystem || record.Image != nil || record.Adoption == nil || record.Adoption.Replaced == nil || record.Adoption.Replaced.State != ops.DiskOSInstalled ||
+			!reflect.DeepEqual(record.DriveSerials, []string{strings.ToLower(harnessStorage(device).Drives[0].SerialNumber)}) {
+			t.Fatalf("record = %+v", record)
 		}
 	})
 
 	t.Run("undoing an adoption's claim puts back the record it replaced", func(t *testing.T) {
 		for name, before := range map[string]func(*env) *ops.DiskOperatingSystem{
-			"none": func(*env) *ops.DiskOperatingSystem { return nil },
+			"none":             func(*env) *ops.DiskOperatingSystem { return nil },
+			"an Installed one": proven,
 			"an Unknown one": func(e *env) *ops.DiskOperatingSystem {
 				at := metav1.NewTime(e.clock.Now().Add(-time.Hour))
 				return &ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSInstallNotCompleted, Since: &at,
@@ -410,6 +452,43 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 		}
 		if record := e.disk(other.Name); record != nil {
 			t.Fatalf("the other server's record = %+v", record)
+		}
+	})
+
+	t.Run("a drive replaced before an install, read in another server later, keeps the record", func(t *testing.T) {
+		e := e.sub(t)
+		device, allocation := claimed(e)
+		old := harnessStorage(device).Drives[0].SerialNumber
+		if held := e.custody(device.Name).Spec.Held; held == nil || !slices.Contains(held.DriveSerials, strings.ToLower(old)) {
+			t.Fatalf("claim mark = %+v, want the first drive", held)
+		}
+		// Staff replace the drive, and discovery reads the new one.
+		e.setDrives(device, e.clock.Now(), "EXAMPLE-NEW-"+device.Name)
+		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
+		want := e.disk(device.Name)
+		if want == nil || want.State != ops.DiskOSInstalled || !reflect.DeepEqual(want.DriveSerials, []string{strings.ToLower("EXAMPLE-NEW-" + device.Name)}) {
+			t.Fatalf("record = %+v", want)
+		}
+		other := fresh(e)
+		e.setDrives(other, e.clock.Now().Add(time.Minute), harnessStorage(other).Drives[0].SerialNumber, old)
+		e.voidMoved()
+		if record := e.disk(device.Name); !sameDiskRecord(record, want) {
+			t.Fatalf("record = %+v, want %+v", record, want)
+		}
+	})
+
+	t.Run("a foreign drive swapped into the server makes it Unknown", func(t *testing.T) {
+		e := e.sub(t)
+		device, allocation := claimed(e)
+		succeed(e, device, install(e, device, allocation, "request-a", "debian-12"))
+		e.voidMoved()
+		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSInstalled {
+			t.Fatalf("record before the swap = %+v", record)
+		}
+		e.setDrives(device, e.clock.Now().Add(time.Minute), harnessStorage(device).Drives[0].SerialNumber, "EXAMPLE-FOREIGN-1")
+		e.voidMoved()
+		if record := e.disk(device.Name); record == nil || record.State != ops.DiskOSUnknown || record.Reason != ops.DiskOSDrivesChanged {
+			t.Fatalf("record = %+v", record)
 		}
 	})
 
@@ -502,14 +581,17 @@ func TestTheCoordinatorRecordsTheBootDisk(t *testing.T) {
 			record *ops.DiskOperatingSystem
 			refuse string
 		}{
-			"Installed with no image":       {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, InstalledAt: &at, Operation: operation, Since: &at}, "exactly when the state is Installed"},
-			"an image on NotInstalled":      {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}, "exactly when the state is Installed"},
-			"Unknown with no reason":        {&ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Operation: operation, Since: &at}, "exactly when the state is Unknown"},
-			"a reason on NotInstalled":      {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Reason: ops.DiskOSDisksWiped, Operation: operation, Since: &at}, "exactly when the state is Unknown"},
-			"an operation's end, unnamed":   {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Since: &at}, "names that operation"},
-			"a recorded state with no time": {&ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem}, "has a time"},
-			"an unknown state":              {&ops.DiskOperatingSystem{State: "Formatted", Since: &at}, "Unsupported value"},
-			"a good record":                 {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}, ""},
+			"Installed with no image":         {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, InstalledAt: &at, Operation: operation, Since: &at}, "exactly when the state is Installed"},
+			"an image on NotInstalled":        {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}, "exactly when the state is Installed"},
+			"Unknown with no reason":          {&ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Operation: operation, Since: &at}, "exactly when the state is Unknown"},
+			"a reason on NotInstalled":        {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Reason: ops.DiskOSDisksWiped, Operation: operation, Since: &at}, "exactly when the state is Unknown"},
+			"an operation's end, unnamed":     {&ops.DiskOperatingSystem{State: ops.DiskOSNotInstalled, Since: &at}, "names that operation"},
+			"a recorded state with no time":   {&ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem}, "has a time"},
+			"an unknown state":                {&ops.DiskOperatingSystem{State: "Formatted", Since: &at}, "Unsupported value"},
+			"drives changed, by no operation": {&ops.DiskOperatingSystem{State: ops.DiskOSUnknown, Reason: ops.DiskOSDrivesChanged, Since: &at}, ""},
+			"an adoption that replaced an install": {&ops.DiskOperatingSystem{State: ops.DiskOSExistingSystem, Since: &at, DriveSerials: []string{"sn-a"}, Adoption: &ops.DiskAdoption{Allocation: "alloc-a",
+				Replaced: &ops.DiskReplaced{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at, DriveSerials: []string{"sn-a"}}}}, ""},
+			"a good record": {&ops.DiskOperatingSystem{State: ops.DiskOSInstalled, Image: &ops.DiskImage{Name: "debian-12"}, InstalledAt: &at, Operation: operation, Since: &at}, ""},
 		} {
 			state := e.custody(device.Name)
 			state.Spec.OperatingSystem = tc.record

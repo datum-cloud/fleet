@@ -1795,8 +1795,17 @@ staff work, and one after a staff install showed nothing.
 - **Shape.** Like a Machine's: a `state`; for `Installed` the `image` name,
   with its label and build date when the install recorded them, and
   `installedAt`; the `operation` whose end set it, by kind, name and fence;
-  a `reason` only for `Unknown`; `since`; and for `ExistingSystem` the
-  adopting allocation and the `Unknown` record its claim replaced.
+  a `reason` only for `Unknown`; `since`; `driveSerials`, the drives the
+  record was made on; and for `ExistingSystem` the adopting allocation and
+  the record its claim replaced.
+- **Tied to its drives.** A wipe's record keeps the drives its evidence
+  erased. An install's, or an adoption's, keeps the drives discovery last
+  read in the server. Only those drives can end the record by turning up in
+  another server, so a drive replaced before the record never ends it. A
+  read of the server that lists another set of drives ends it too, such as
+  a drive swapped in or taken out. A read from before the record counts for
+  neither. A record made without drives, as before the record kept them,
+  reads `DrivesChanged` at the server's next read that lists drives.
 - **Starts unknown.** Nothing is backfilled from history. Custody from before
   the record, new custody, and custody created again after it was lost all
   have no record, and the summary reads `Unknown` with `NotRecorded`. A new
@@ -1815,10 +1824,10 @@ staff work, and one after a staff install showed nothing.
 | A disk wipe, even one that succeeded | `Unknown`, `DisksWiped`: it never touches the install target, so it proves nothing about the boot disk, but it changes the server's other disks |
 | Anything whose outcome says nothing was sent or the disk is unchanged | No change |
 | A power operation, a burn-in, a session or a BMC reset | No change |
-| An adoption's claim over no record or an `Unknown` one | `ExistingSystem`, as on the Machine |
-| An adoption's claim over `Installed` or `NotInstalled` | No change: Fleet's own proof outranks the adoption's word |
+| An adoption's claim, over any record | `ExistingSystem`, as on the Machine. The adoption is the newer word on the server, so it replaces `Installed` and `NotInstalled` too |
 | That claim undone with nothing run since | The record it replaced, exactly |
-| A drive the server's claim, wipe or last read lists, read in another server since the record | `Unknown`, `DriveMoved`, with or without a wipe proof |
+| A drive the record was made on, read in another server since the record | `Unknown`, `DriveMoved` |
+| A read of the server since the record that lists other drives | `Unknown`, `DrivesChanged` |
 | Custody following a Device recorded again under the same name | `Unknown`, `DeviceRecreated` |
 
 - **While an operation runs** the record keeps its last value. Custody, and
