@@ -272,6 +272,7 @@ export const FIXTURE_CLASSES: RawMachineClass[] = [
           customProfiles: { enabled: false },
         },
         access: { consoleModes: [], powerControl: true },
+        locations: [{ name: 'us-central-1' }],
       },
       conditions: [{ type: 'SourceResolved', status: 'True' }],
     },

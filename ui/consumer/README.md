@@ -18,9 +18,10 @@ list; the layout follows network-services-operator's NLB pages.
   The table is as wide as its columns and scrolls when the page is narrower. The
   table shows 50 machines a page, with a pager when there are more. Under the
   table, **Available to deploy** shows a card for each profile the project can
-  deploy (each card is a datum-ui Button that opens the deploy dialog), and a
-  muted, disabled card for each class that isn't usable yet, with the reason in
-  its tooltip. A class published from another project (with `spec.source`) is
+  deploy in each Location its class has servers in (each card is a datum-ui
+  Button that opens the deploy dialog), and a muted, disabled card for each
+  class that isn't usable yet or has no servers, with the reason in its
+  tooltip. A class published from another project (with `spec.source`) is
   read from `status.resolvedClass` and stays unusable until Fleet resolves it;
   the project's own class is read from its spec. A project with no Machines gets
   a hero line, the Deploy button and the profile cards instead.
@@ -146,9 +147,10 @@ page, replaces it.
 
 Deploying creates a Machine in the `default` namespace for the chosen
 class, profile and location, with its power unmanaged. Every choice names its
-class, profile and location; `us-central-1` is the only location offered for
-now (`DEPLOY_LOCATIONS` in `src/lib/api.ts`), because neither a MachineClass
-nor a MachineOffering publishes its locations yet. It allocates hardware only;
+class, profile and location. Each class is offered in the Locations its
+`status.resolvedClass.locations` lists, where its offering has servers this
+project could get. A class that lists none offers nothing. It allocates
+hardware only;
 an operating system is installed afterwards, from the Machine's page. Creating a
 Machine reserves nothing: it lists as Waiting for capacity or Pending until
 Fleet assigns a server.

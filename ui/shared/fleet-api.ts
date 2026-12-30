@@ -118,7 +118,7 @@ export interface MachineClass {
   };
   status?: {
     evaluatedRevision?: string;
-    resolvedClass?: { profilePolicy?: ProfilePolicy; access?: AccessPolicy };
+    resolvedClass?: { profilePolicy?: ProfilePolicy; access?: AccessPolicy; locations?: { name: string }[] };
     /** SourceResolved. */
     conditions?: Condition[];
   };

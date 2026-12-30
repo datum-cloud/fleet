@@ -413,6 +413,30 @@ describe('MachineList', () => {
     expect(document.body.innerHTML).not.toMatch(/tenant-b|provider-project|datum-cloud|from datum/);
   });
 
+  it('offers each class only in the Locations it has servers in', () => {
+    const [cls] = FIXTURE_CLASSES;
+    const twoPlaces = { ...cls, status: { ...cls.status, resolvedClass: { ...cls.status!.resolvedClass, locations: [{ name: 'ex-west-1' }, { name: 'us-central-1' }] } } };
+    vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([twoPlaces], FIXTURE_PROFILES) } as never);
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    for (const location of ['ex-west-1', 'us-central-1']) {
+      expect(screen.getByRole('button', { name: `Deploy general-purpose-24c-128g from standard-metal in ${location}` })).toBeInTheDocument();
+    }
+  });
+
+  it('shows a class with no servers as one disabled card, and offers nothing to deploy', () => {
+    const [cls] = FIXTURE_CLASSES;
+    const nowhere = { ...cls, status: { ...cls.status, resolvedClass: { ...cls.status!.resolvedClass, locations: [] } } };
+    vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog([nowhere], FIXTURE_PROFILES) } as never);
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    const card = screen.getByTestId('fleet-plugin-offering-unavailable');
+    expect(card).toHaveTextContent('No servers');
+    expect(card).toHaveAccessibleName('standard-metal has no servers you can deploy yet.');
+    expect(screen.queryByTestId('fleet-plugin-profile-card')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Deploy machine' })).toBeDisabled();
+  });
+
   it('lists the profiles available to deploy under the table', () => {
     mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
     renderPage();
