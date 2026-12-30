@@ -1,8 +1,10 @@
 # Acceptance tests
 
-Required validation for the [Machine activity design](README.md). No tests
-exist yet. Inputs are synthetic audit events and Kubernetes Events; names,
-users and times are invented.
+Required validation for the [Machine activity design](README.md). Inputs are
+synthetic audit events and Kubernetes Events; names, users and times are
+invented. Every item is implemented except the label stamp, the fold, actors
+in the portal, after release, and logins removed; the event cases cover the
+reasons Datum records today.
 
 - **Every new rule:** Each audit and event rule has an activitytool case,
   generated with the rest. Event cases cover each reason with and without each

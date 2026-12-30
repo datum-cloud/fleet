@@ -95,6 +95,10 @@ func TestADeletedMachineSaysHowItsReleaseStands(t *testing.T) {
 	if got := s.get(claim); got.Status.Release != nil || got.Status.Storage == nil || slices.ContainsFunc(got.Status.Storage.Drives, func(d fleetv1.MachineDrive) bool { return d.Erase != nil }) {
 		t.Fatalf("a failed wipe left release %+v, storage %+v", got.Status.Release, got.Status.Storage)
 	}
+	// A wipe whose evidence was never accepted erased nothing in History.
+	if found := resultEvents(t, s.ctx, s.public); len(found) != 0 {
+		t.Fatalf("a stopped release recorded %v", found)
+	}
 	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
 	if err != nil || record == nil {
 		t.Fatalf("allocation = %v, %v", record, err)

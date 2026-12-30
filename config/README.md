@@ -795,7 +795,10 @@ Bind the manager's Milo identity to:
 - `metal.datumapis.com-controller` so that it applies in every project that
   consumes `metal`. Bind it at the scope Compute's consumer-scoped controller
   identity uses for consumer projects, not per project: projects join and leave
-  dynamically.
+  dynamically. The role holds `core.miloapis.com/events.create` and
+  `events.get`, so the manager can record a Machine's results in its
+  customer's project for History. Without them, results are still written,
+  each up to 2 minutes late.
 - `metal.datumapis.com-controller-discovery` (`services.list` at the root;
   `serviceconsumers.list` and `.watch` in the provider project;
   `projects.get` for every consuming project's identity).

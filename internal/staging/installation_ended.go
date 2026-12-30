@@ -139,6 +139,9 @@ func (h InstallationHandler) replaced(ctx context.Context, installation *fleetv1
 	ready := condition("Ready", metav1.ConditionFalse, installation.Generation, reasonReplaced, replacedMessage)
 	ready.LastTransitionTime = metav1.NewTime(h.now().UTC().Truncate(time.Second))
 	apiMeta.SetStatusCondition(&updated.Status.Conditions, ready)
+	if err := h.recordResult(ctx, manager.InstallReplacedResult(updated, &updated.Status)); err != nil {
+		return true, manager.Outcome{RetryError: err}
+	}
 	if err := h.Public.Status().Update(ctx, updated); err != nil {
 		return true, manager.Outcome{RetryError: client.IgnoreNotFound(err)}
 	}

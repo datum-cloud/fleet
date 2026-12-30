@@ -83,6 +83,10 @@ type Handler struct {
 	// finished operation whose result waits for the answer. Without it only
 	// the operation's own time counts.
 	siteWaits *sync.Map
+	// resultHolds is, by Event name, when a result Event first failed, so
+	// the status that records the result waits for it no longer than
+	// resultHold.
+	resultHolds *sync.Map
 }
 
 // The authority a new allocation records names the manager that made it, not
@@ -798,9 +802,42 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	if !released {
 		return manager.Outcome{RetryError: errReleasing}
 	}
+	if err := h.releaseResults(ctx, claim, machine); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
 	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
+}
+
+// releaseResults records, before the finalizer goes, that the Machine's disks
+// were erased, when custody accepted the release wipe's evidence, and that
+// the release ended. A Machine whose allocation is gone never held a server,
+// and records neither. The release can end in the pass that proved the
+// erase, so the erase is read here too; its Event name is the same.
+func (h Handler) releaseResults(ctx context.Context, claim *fleetv1.Machine, machine allocation.Machine) error {
+	record, err := h.Allocator.Get(ctx, machine)
+	if err != nil || record == nil {
+		return err
+	}
+	erase, err := h.Allocator.ReleaseErase(ctx, record)
+	if err != nil {
+		return err
+	}
+	if erase.Erased {
+		if err := h.recordResult(ctx, manager.DisksErasedResult(claim, eraseTime(erase))); err != nil {
+			return err
+		}
+	}
+	return h.recordResult(ctx, manager.ReleasedResult(claim, h.Now()))
+}
+
+// eraseTime is when the release wipe finished, or now when it says nothing.
+func eraseTime(erase allocation.ReleaseErase) time.Time {
+	if erase.FinishedAt != nil {
+		return erase.FinishedAt.Time
+	}
+	return time.Now()
 }
 
 // ReasonReleasing is the Ready reason of a deleted Machine whose release runs.
@@ -844,6 +881,13 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 			return err
 		}
 		erased = erase.Apply(&claim.Status)
+		// The status that shows the drives erased follows the History
+		// entry that says so.
+		if erased && erase.Erased {
+			if err := h.recordResult(ctx, manager.DisksErasedResult(claim, eraseTime(erase))); err != nil {
+				return err
+			}
+		}
 		ready := apiMeta.FindStatusCondition(claim.Status.Conditions, "Ready")
 		cleaning := apiMeta.FindStatusCondition(record.Status.Conditions, allocation.ConditionCleaning)
 		switch {
@@ -1001,7 +1045,7 @@ func ConsumerHandlers(base manager.HandlerFactory, template Handler) manager.Han
 		}
 		handler := template
 		handler.Public, handler.Live, handler.Project = binding.Client, binding.Live, binding.Project
-		handler.waits, handler.siteAsks, handler.siteWaits = &sync.Map{}, &sync.Map{}, &sync.Map{}
+		handler.waits, handler.siteAsks, handler.siteWaits, handler.resultHolds = &sync.Map{}, &sync.Map{}, &sync.Map{}, &sync.Map{}
 		handlers.Machine = handler
 		if template.Images != nil {
 			handlers.Installation = InstallationHandler{Handler: handler, Images: template.Images}
