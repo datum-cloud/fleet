@@ -1268,7 +1268,7 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
 - **Which Devices.** The Servers list's test, `serverDevice` (`isServerDevice`
   in `lib/server-page.ts`); see
   [Server test and Device function](#server-test-and-device-function).
-- **Header** (`ServerHeader` in `components/server-cards.tsx`). The name
+- **Header** (`ServerHeader` in `components/server-cards/header.tsx`). The name
   large, with the stage and health badges from `ServerStatus`, then one muted
   line of model, facility › rack › units and power state with its age, as the
   site page's header. The age, and the mark on an old read, are those of
@@ -1538,7 +1538,7 @@ A Device that is not a server opens the Server page's layout: the same
 header and the same `SiteSection` cards, one card per topic, no tabs and no
 hint sentences (`components/device-page.tsx`). It shares the header, the
 Identity, Location and Recent operations cards and the collapsed cards with
-the Server page (`components/server-cards.tsx`).
+the Server page (`components/server-cards/`).
 
 - **Header** (`DeviceHeader`). The name, a badge for the Device's function
   (Network, Power or Passive), a lifecycle badge when the record is not
