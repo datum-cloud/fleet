@@ -5,7 +5,7 @@ import { FIXTURE_MACHINES, fixtureMachines } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { fixtureInstallList } from '../lib/install-fixtures';
 import { toInstall } from '../installs';
-import { FILTER_FNS, machineRows, matchesSearch, statusOptions } from '../components/machine-table';
+import { FILTER_FNS, imageTip, machineRows, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachineDetail as toMachine } from '../types';
 import { INSTALL_WORDS, MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
@@ -332,6 +332,34 @@ describe('MachineList', () => {
     expect(within(row('failed')).getByTestId('fleet-last-install')).toHaveClass('fleet-bad');
     expect(within(row('settled')).queryByTestId('fleet-last-install')).toBeNull();
     expect(matchesSearch(machineRows([os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } })], [], true)[0], 'installing')).toBe(true);
+  });
+
+  it('cuts a long settled image name short at the column width, and keeps the badge of one at work whole', () => {
+    const os = (operatingSystem: object) => toMachine({ ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, operatingSystem } as never });
+    const image = { name: 'image-with-a-name-far-longer-than-the-column' };
+    mockResult({
+      data: [
+        { ...os({ state: 'Installed', current: { installationRef: { name: 'a' }, image } }), name: 'settled' },
+        { ...os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), name: 'working' },
+      ],
+    });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const cell = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement).getByTestId('fleet-plugin-os-cell');
+    // The ellipsis needs it on the element holding the text, inside the tooltip trigger.
+    const settled = within(cell('settled')).getByTestId('fleet-os-status');
+    expect(settled).toHaveClass('truncate', 'block');
+    expect(settled).toHaveTextContent(image.name);
+    expect(settled.parentElement).toHaveAttribute('tabindex', '0');
+    expect(within(cell('working')).getByTestId('fleet-os-status')).not.toHaveClass('truncate');
+  });
+
+  it.each([
+    [{ label: 'raw-name', name: 'raw-name' }, { title: 'raw-name' }],
+    [{ label: 'Debian 12', name: 'debian-12', build: 'Debian 12 (15 Dec build)' }, { title: 'Debian 12 (15 Dec build)', name: 'debian-12' }],
+    [{ label: 'Debian 12', name: 'debian-12' }, { title: 'Debian 12', name: 'debian-12' }],
+  ])('names an installed image in its tooltip without repeating itself: %o', (image, tip) => {
+    expect(imageTip(image)).toEqual(tip);
   });
 
   it('searches the status labels shown, not the phases behind them', () => {

@@ -138,16 +138,26 @@ const powerColumn: MachineColumn = {
   cell: ({ row }) => <PowerCell machine={row.original} />,
 };
 
+/** An installed image's tooltip: its build, or its label, then its name when that adds something. */
+export function imageTip(image: { label: string; name: string; build?: string }): { title: string; name?: string } {
+  const title = image.build ?? image.label;
+  return { title, name: image.name !== title ? image.name : undefined };
+}
+
 // The OS status, the same words as on the Machine's page. A settled OS is
-// plain text; the exact image is in its tooltip.
+// plain text, cut short at the column's width; the image is in its tooltip,
+// so a name that is cut is still readable there.
 function OsCell({ machine }: { machine: MachineRow }) {
   const { os } = machine;
   if (!os) return <Muted>—</Muted>;
   const failure = os.lastFailure;
-  const image = os.state === 'Installed' && os.image && (os.image.build || os.image.label !== os.image.name) ? os.image : undefined;
+  const image = os.state === 'Installed' && os.image ? imageTip(os.image) : undefined;
+  const tip = image && <TipContent title={image.title} time={image.name} />;
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 whitespace-nowrap">
-      <OsStatus os={os} tip={image && <TipContent title={image.build ?? image.label} time={image.name} />} />
+      <span className={os.tone === 'settled' ? 'min-w-0 max-w-48' : undefined} data-testid="fleet-plugin-os-cell">
+        <OsStatus os={os} tip={tip} truncate />
+      </span>
       {failure && (
         <LastInstall
           result={failure.result}
