@@ -85,13 +85,9 @@ spec:
     - fleet.datumapis.com/sealedpayloads.delete
     # For a staff installation that names a bootstrap Secret, the
     # coordinator reads that one Secret by name at admission and seals its
-    # copy. It gets no list, watch or write on Secrets. Milo cannot limit
-    # the grant to that Secret, so it reaches every Secret in the provider
-    # project: an accepted exposure, recorded in config/README.md.
-    # device-bootstrap-reader.yaml holds the same permission. A later release
-    # drops it here, so bind that role first where bootstrap payloads are on.
+    # copy. This role grants nothing on Secrets: device-bootstrap-reader.yaml
+    # does, and is bound only where bootstrap payloads are on.
     - fleet.datumapis.com/sealedpayloads.create
-    - core.miloapis.com/secrets.get
     # The coordinator records an Event on a wipe and its Device at each
     # step the site reports and when the wipe ends. It names each Event
     # itself and reads it by name first, because Milo's Events API does not

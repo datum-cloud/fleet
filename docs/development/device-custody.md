@@ -1485,14 +1485,14 @@ unless it sets [public user-data](#public-user-data).
   Secret `fleet-bootstrap-digest-key`, key `key`. A missing or unusable file
   is no key: the manager starts, logs the file and, for a usable key, its ID,
   and never the key. Replacing the key takes a restart.
-- **Granted.** The coordinator role holds `core.miloapis.com/secrets.get`
-  and `sealedpayloads.create`, and no other verb on Secrets.
-  `fleet.datumapis.com-device-bootstrap-reader` holds `secrets.get` alone, for
-  deployments that run with `--bootstrap-payloads`. A later release leaves it
-  as the only role with that permission. Milo cannot limit
+- **Granted.** The coordinator role holds `sealedpayloads.create` and nothing
+  on Secrets. `fleet.datumapis.com-device-bootstrap-reader` holds
+  `core.miloapis.com/secrets.get` alone, and a deployment binds it to the
+  coordinator's identity only where the manager runs with
+  `--bootstrap-payloads`. Milo cannot limit
   the grant to the Secrets that installations name, so it reaches [every Secret
   in the provider
-  project](../../config/README.md#the-coordinator-can-read-every-secret-in-the-provider-project).
+  project](../../config/README.md#the-bootstrap-reader-role-reads-every-secret-in-the-provider-project).
 
 ### Public user-data
 
@@ -1872,9 +1872,9 @@ remains.
   installation can read it. For sealed data, only the
   coordinator role can read it, the installation requester can only create
   it, and only the coordinator reads a Secret, with `get` alone, to resolve
-  a staff installation's bootstrap Secret. Only its role and the bootstrap
-  reader role, which is for the same identity, hold that permission. A test
-  walks every role the repository ships to check this.
+  a staff installation's bootstrap Secret. That permission is in a role of
+  its own, the bootstrap reader, and the coordinator role does not hold it. A
+  test walks every role the repository ships to check this.
 
 ### Other decisions
 
