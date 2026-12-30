@@ -308,8 +308,9 @@ Not confirmed:
   The custody coordinator's role holds `core.miloapis.com/events.create` in the
   provider project; the consumer-project role needs the same.
 
-The existing custody coordinator Events rely on AlreadyExists for a repeated name. Milo
-does not refuse one, so a restarted custody coordinator can record a wipe step twice.
+The custody coordinator's Events follow the same rule as the result Events: each
+is read by name before it is created and carries a UID derived with its name, so a
+retried pass or a restarted coordinator records a wipe step once.
 
 ### Request entries
 
