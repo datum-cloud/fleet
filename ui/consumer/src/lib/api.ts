@@ -1,5 +1,5 @@
 import { ApiError } from './api-error';
-import { installsChanging, toImage, toInstall, type Install, type OsImage } from '../installs';
+import { installsChanging, isActive, toImage, toInstall, type Install, type OsImage } from '../installs';
 import type { List, PowerState } from '../../../shared/fleet-api';
 import {
   SSH_KEYS_BOOTSTRAP,
@@ -14,7 +14,6 @@ import {
   isSettling,
   toCatalog,
   toMachineDetail,
-  toMachine,
   type MachineDetail,
   type CatalogOffering,
   type Machine,
@@ -125,14 +124,15 @@ async function listAll<T>(projectId: string, path: string, signal?: AbortSignal)
   );
 }
 
-export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<Machine[]> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachine);
-  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachine);
+// The list shows the same status as each Machine's page, which reads its conditions.
+export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<MachineDetail[]> {
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachineDetail);
+  return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachineDetail);
 }
 
 export function useMachines(
   projectId: string | undefined
-): UseQueryResult<Machine[], ApiError> {
+): UseQueryResult<MachineDetail[], ApiError> {
   return useQuery({
     queryKey: [PLUGIN_ID, 'machines', projectId],
     enabled: !!projectId,
@@ -347,6 +347,18 @@ export function useInstalls(
       const changing = !!machine && !!data && installsChanging(machine, data);
       return pollInterval(changing ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data));
     },
+    ...MACHINE_QUERY,
+  });
+}
+
+/** Every Installation in the project, for the Machines list. Read faster while one of them is active. */
+export function useProjectInstalls(projectId: string | undefined): UseQueryResult<Install[], ApiError> {
+  return useQuery({
+    queryKey: installsKey(projectId),
+    enabled: !!projectId,
+    queryFn: ({ signal }) => fetchInstalls(projectId as string, signal),
+    refetchInterval: ({ state: { data } }) =>
+      pollInterval(data?.some(isActive) ? SETTLING_INTERVAL_MS : REFETCH_INTERVAL_MS, pagesOf(data)),
     ...MACHINE_QUERY,
   });
 }

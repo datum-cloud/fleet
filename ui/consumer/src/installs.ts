@@ -80,7 +80,7 @@ export function toInstall(raw: Installation): Install {
 }
 
 export const at = (time: string | undefined) => (time ? Date.parse(time) || 0 : 0);
-const isActive = (install: Install) => install.phase !== 'ended';
+export const isActive = (install: Install) => install.phase !== 'ended';
 
 /** Whether an install is for this Machine, not another or an earlier one of its name. */
 export function belongsTo(machine: Pick<Machine, 'name' | 'uid' | 'createdAt'>, install: Install): boolean {
