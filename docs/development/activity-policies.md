@@ -34,7 +34,11 @@ appear. See
 | Fleet allocates a server | `Fleet allocated server node7-rack9-ex1 to machine web-1 in project acme-prod` |
 | Staff retire a Device | `alice@example.com retired device node7.rack9.ex1: <reason>` |
 | Staff grant a project an offering | `alice@example.com gave project acme-prod access to offering general-purpose` |
-| A customer turns a machine off | `carol@example.com turned machine web-1 off` |
+| A customer turns a machine off | `carol@example.com set the power of web-1 to Off` |
+| A customer starts an install | `carol@example.com started a Debian 12 install on web-1` |
+| The install ends | `carol@example.com installed Debian 12 on web-1` |
+| A reinstall fails | `carol@example.com started a Debian 12 reinstall on web-1 · Install failed` |
+| Datum erases a released machine's disks | `Datum erased the disks of web-1` |
 | Staff add a note to a server | `alice@example.com added a note to device srv2-rk01-dfw3` |
 | A note admin deletes it | `admin@example.com deleted note note-x7k2p from device srv2-rk01-dfw3` |
 
@@ -48,7 +52,9 @@ when the audit event carries no display name. Words follow
 the proposal's vocabulary: a MachineCapacity is a server's *sale
 settings*, a DeviceClaim a *planned slot*, a MachineOfferingAssignment an
 *access grant*, a DeviceCommissioning a *qualification*. Sentences in a
-customer's project (Machine, Installation) use customer words only.
+customer's project (Machine, Installation) use customer words only: no kind
+nouns, Installation names, locations or change reasons, and an image by its
+label. Their design is [Machine activity](../enhancements/machine-activity/README.md).
 
 ### Who
 
@@ -59,7 +65,8 @@ controllers authenticate as `system:<name>@fleet.datumapis.com` and read as
 `system:netbox-provider@netbox.miloapis.com`, which Milo takes as the username; only that
 username reads as **netbox-provider**. A person who sends
 `fieldManager=netbox-provider` is still named as themselves. Any other identity
-appears by its username. The Activity record keeps the full identity in
+appears by its username. In a customer's project any `system:` identity reads
+as **Datum**, and a result names the person who asked for the install. The Activity record keeps the full identity in
 `spec.actor`.
 
 ### Why
@@ -92,8 +99,8 @@ annotation to null in a merge patch when it has none.
 - Status writes, except an operation's final phase. The custody coordinator
   writes an operation's status once per phase, so a power cycle reads as one
   request and one result. Capacity, allocation, Machine and Installation status
-  is rewritten as controllers observe it and is not described; describing it
-  needs controller events (proposal §5, Activity).
+  is rewritten as controllers observe it and is not described. A Machine's
+  results come from Events instead: see [Result entries](#result-entries).
 - Fleet controllers' own writes to the main resource of a record, such as
   finalizers, labels, custody rewrites, or a lifecycle or sale change. Only
   people's changes are described; Fleet's creates and deletes are described
@@ -114,6 +121,44 @@ annotation to null in a merge patch when it has none.
 - `MachineAssignment` (fleet#313), which is not merged; add its policy with
   slice R1. `SealedPayload`, `MachineImage` and `MachineImagePublication`
   have no policy.
+
+## Result entries
+
+How a customer's operation ended reaches History as an Event the manager
+records on the Machine in the customer's project. The Machine policy's event
+rules match only the reporter `metal.datumapis.com/platform` and a known
+reason; any other Event makes no entry.
+
+| Reason | When | Sentence |
+| --- | --- | --- |
+| `InstallSucceeded` | The Installation's `status.outcome.result` is written as `Installed` | `alice@example.com installed Debian 12 on web-1` |
+| `InstallFailed`, `InstallNotAccepted`, `InstallNotConfirmed`, `InstallInterrupted`, `InstallCancelled` | It is written as `Failed`, `NotAccepted`, `NotConfirmed`, `Interrupted` or `Cancelled` | `alice@example.com started a Debian 12 install on web-1 · Install failed` |
+| `InstallReplaced` | Its phase is written as `Replaced` | `alice@example.com installed Debian 12 on web-1 · Replaced` |
+| `DisksErased` | Custody accepted the release wipe's evidence | `Datum erased the disks of web-1` |
+| `Released` | The release ended, before the Machine's finalizer goes | `Datum released web-1` |
+| `PowerReapplied` | Datum returned the server to its power setting | `Datum set the power of web-1 back to Off` |
+
+An install result regards the Machine with its UID and relates the
+Installation, which the sentence links from the image's label, so the cloud
+portal can match a result to its request. Its annotations carry the
+requester from the Installation's `spec.creator`, the image's label from
+`status.resolvedImage.displayName` (else the image's name), whether it was a
+reinstall, and the customer steps. A reinstall reads "reinstalled". Without a
+requester the sentence names Datum.
+
+Each Event's name and UID derive from the Machine's UID, the reason and, for
+an install, the Installation's UID. The manager reads the name before it
+creates the Event, because Milo's Events API does not refuse a second Event of
+one name, so a retry, a restarted manager and a failed status write record one
+Event. It writes the Event before the status that records the result. While
+the Event cannot be written, the status waits, for up to 2 minutes from the
+first failure the manager saw; then the status is written without it and the
+loss is logged.
+
+An Installation that ended before this manager recorded outcomes gets its
+outcome without an Event. `ServerAssigned`, `ReleaseStopped`,
+`ServerTakenBack`, the restart results and `LoginsRemoved` are not recorded
+yet.
 
 ## How the History tab finds a server's changes
 

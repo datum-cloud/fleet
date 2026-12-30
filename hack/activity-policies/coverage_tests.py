@@ -651,43 +651,188 @@ negatives("MachineOfferingAssignment", grant)
 # ---- consumer kinds -----------------------------------------------------
 CUST = "carol@example.com"
 mspec = {"machineClassRef": {"name": "general-purpose"}, "machineProfileRef": {"name": "c3-large"}, "locationRef": {"name": "us-central-1"}}
-t("Machine created by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
-  "create-with-body", f"{CUST} created machine web-1 in us-central-1")
-t("Machine created, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} created machine web-1")
+DATUM_CONTROL = "system:control@fleet.datumapis.com"
+customer_cases = len(tests)
+t("Machine requested by a customer", "Machine", audit("Machine", "create", "web-1", user=CUST, resp=obj("Machine", "web-1", mspec)),
+  "create", f"{CUST} requested web-1")
+t("Machine requested, metadata level", "Machine", audit("Machine", "create", "web-1", user=CUST), "create", f"{CUST} requested web-1")
+t("Machine requested by Datum", "Machine", audit("Machine", "create", "web-1", user=DATUM_CONTROL), "create", "Datum requested web-1")
+t("Machine requested with generateName", "Machine", audit("Machine", "create", None, user=CUST, resp=obj("Machine", "web-x7k2p", mspec)),
+  "create-generated", f"{CUST} requested web-x7k2p")
+t("Machine requested with generateName, metadata level", "Machine", audit("Machine", "create", None, user=CUST), no_match=True)
 for label, patch in [
     ("clears annotations", {"metadata": {"annotations": None}}),
-    ("clears reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": None}}}),
+    ("sets a change reason", {"metadata": {"annotations": {"fleet.datumapis.com/change-reason": REASON}}}),
     ("tests power", [{"op": "test", "path": "/spec/powerState", "value": "Off"}]),
     ("changes a sibling", [{"op": "add", "path": "/spec/powerStateOther", "value": "Off"}]),
 ]:
     t(f"Machine patch {label}", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=patch,
-      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed machine web-1")
+      resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "update", f"{CUST} changed web-1")
 t("Machine clears optional power state", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "remove", "path": "/spec/powerState"}], resp=obj("Machine", "web-1", mspec)),
-  "update", f"{CUST} changed machine web-1")
+  "update", f"{CUST} changed web-1")
 t("Machine tested then turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST,
   req=[{"op": "test", "path": "/spec/powerState", "value": "On"}, {"op": "replace", "path": "/spec/powerState", "value": "Off"}],
-  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
-t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"restartRequest": "restart-1"}},
-  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} asked to restart machine web-1")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "power", f"{CUST} set the power of web-1 to Off")
+t("Machine restart asked", "Machine", audit("Machine", "patch", "web-1", user=CUST, req=with_reason({"spec": {"restartRequest": "restart-1"}}),
+  resp=obj("Machine", "web-1", dict(mspec, restartRequest="restart-1"))), "restart", f"{CUST} started a restart of web-1")
 t("Machine turned off", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "Off"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "turn-off", f"{CUST} turned machine web-1 off")
+  resp=obj("Machine", "web-1", dict(mspec, powerState="Off"))), "power", f"{CUST} set the power of web-1 to Off")
 t("Machine turned on", "Machine", audit("Machine", "patch", "web-1", user=CUST, req={"spec": {"powerState": "On"}},
-  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "turn-on", f"{CUST} turned machine web-1 on")
-t("Machine deleted", "Machine", audit("Machine", "delete", "web-1", user=CUST), "delete", f"{CUST} deleted machine web-1")
-t("Machine changed", "Machine", audit("Machine", "patch", "web-1", user=CUST), "update", f"{CUST} changed machine web-1")
-t("Machine status from Fleet is not described", "Machine", audit("Machine", "update", "web-1", sub="status",
-  user="system:control@fleet.datumapis.com"), no_match=True)
+  resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), "power", f"{CUST} set the power of web-1 to On")
+t("Machine power set by Datum is not described", "Machine", audit("Machine", "patch", "web-1", user=DATUM_CONTROL,
+  req={"spec": {"powerState": "On"}}, resp=obj("Machine", "web-1", dict(mspec, powerState="On"))), no_match=True)
+t("Machine released", "Machine", audit("Machine", "delete", "web-1", user=CUST), "release", f"{CUST} started a release of web-1")
+t("Machine released by Datum", "Machine", audit("Machine", "delete", "web-1", user=DATUM_CONTROL), "release", "Datum started a release of web-1")
+t("Machine changed", "Machine", audit("Machine", "patch", "web-1", user=CUST), "update", f"{CUST} changed web-1")
+t("Machine status from Datum is not described", "Machine", audit("Machine", "update", "web-1", sub="status",
+  user=DATUM_CONTROL), no_match=True)
+t("Machine finalizer write by Datum is not described", "Machine", audit("Machine", "patch", "web-1", user=DATUM_CONTROL,
+  resp=obj("Machine", "web-1", mspec)), no_match=True)
 negatives("Machine", "web-1")
-ispec = {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-13"}}
+IMAGE_LABEL = "metal.datumapis.com/image-display-name"
+ispec = {"machineRef": {"name": "web-1"}, "imageRef": {"name": "debian-12-20261215"}, "expectedPredecessor": {"type": "None"}}
+reinstall = dict(ispec, expectedPredecessor={"type": "Installation", "name": "web-1-install-0"})
+debian, ubuntu = {IMAGE_LABEL: "Debian 12"}, {IMAGE_LABEL: "Ubuntu 24.04"}
 t("Installation requested by a customer", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
-  resp=obj("Installation", "web-1-install-1", ispec)),
-  "create-with-body", f"{CUST} asked to install image debian-13 on machine web-1 (OS install web-1-install-1)")
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "install", f"{CUST} started a Debian 12 install on web-1")
+t("Installation requested before labels were stamped", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec)), "install", f"{CUST} started a debian-12-20261215 install on web-1")
+t("Installation of an image whose label starts with a vowel", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=ubuntu)), "install", f"{CUST} started an Ubuntu 24.04 install on web-1")
+t("Installation reinstall", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", reinstall, annotations=ubuntu)), "reinstall", f"{CUST} started an Ubuntu 24.04 reinstall on web-1")
+t("Installation replacing an existing workload", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", dict(ispec, expectedPredecessor={"type": "ExistingWorkload"}), annotations=debian)),
+  "reinstall", f"{CUST} started a Debian 12 reinstall on web-1")
+t("Installation requested with generateName", "Installation", audit("Installation", "create", None, user=CUST,
+  resp=obj("Installation", "web-1-x7k2p", ispec, annotations=debian)), "install", f"{CUST} started a Debian 12 install on web-1")
+t("Installation requested with generateName, metadata level", "Installation", audit("Installation", "create", None, user=CUST), no_match=True)
+t("Installation requested by Datum", "Installation", audit("Installation", "create", "web-1-install-1", user=DATUM_CONTROL,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "install", "Datum started a Debian 12 install on web-1")
 t("Installation requested, metadata level", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST),
-  "create", f"{CUST} added OS install web-1-install-1")
-t("Installation deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete", f"{CUST} deleted OS install web-1-install-1")
-t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update", f"{CUST} changed OS install web-1-install-1")
+  "create", f"{CUST} started an install")
+t("Installation response without references", "Installation", audit("Installation", "create", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", {})), "create", f"{CUST} started an install")
+t("Installation record deleted", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST,
+  resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), "delete-with-body",
+  f"{CUST} deleted the record of a Debian 12 install on web-1")
+t("Installation record deleted, metadata level", "Installation", audit("Installation", "delete", "web-1-install-1", user=CUST), "delete",
+  f"{CUST} deleted the record of an install")
+t("Installation changed", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST,
+  req={"metadata": {"labels": {"team": "web"}}}, resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)),
+  "update-with-body", f"{CUST} changed a Debian 12 install on web-1")
+t("Installation changed, metadata level", "Installation", audit("Installation", "patch", "web-1-install-1", user=CUST), "update",
+  f"{CUST} changed an install")
+t("Installation status from Datum is not described", "Installation", audit("Installation", "update", "web-1-install-1", sub="status",
+  user=DATUM_CONTROL, resp=obj("Installation", "web-1-install-1", ispec, annotations=debian)), no_match=True)
 negatives("Installation", "web-1-install-1")
+
+# ---- result events ----------------------------------------------------------
+# Datum's result Events regard the Machine and, for an install, relate its
+# Installation. They are core/v1 Events, as the manager writes them; one case
+# sends the events.k8s.io/v1 shape.
+PLATFORM = "metal.datumapis.com/platform"
+MACHINE_UID, INSTALL_UID = "0b6d9c4e-1f2a-4c3d-8e5f-7a9b0c1d2e3f", "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b"
+MACHINE_REF = {"apiVersion": f"{METAL}/v1alpha1", "kind": "Machine", "namespace": NS, "name": "web-1", "uid": MACHINE_UID}
+INSTALL_REF = {"apiVersion": f"{METAL}/v1alpha1", "kind": "Installation", "namespace": NS, "name": "web-1-x7k2p", "uid": INSTALL_UID}
+ALICE_UID = "user-3f9a"
+PERSON = {"metal.datumapis.com/requester": ALICE, "metal.datumapis.com/requester-uid": ALICE_UID, IMAGE_LABEL: "Debian 12",
+          "metal.datumapis.com/reinstall": "false"}
+
+
+def event(reason, *, annotations=None, related=True, reporter=PLATFORM, kind="Normal"):
+    e = {"apiVersion": "v1", "kind": "Event", "metadata": {"name": "web-1.5d0c2e7a91b4f386", "namespace": NS},
+         "involvedObject": MACHINE_REF, "reason": reason, "type": kind, "message": "A synthetic result.",
+         "source": {"component": reporter}, "reportingComponent": reporter, "reportingInstance": reporter,
+         "firstTimestamp": "2026-12-24T14:43:12Z", "lastTimestamp": "2026-12-24T14:43:12Z", "count": 1}
+    if annotations is not None:
+        e["metadata"]["annotations"] = annotations
+    if related:
+        e["related"] = INSTALL_REF
+    return e
+
+
+def links(*pairs):
+    out = []
+    for marker, ref in pairs:
+        link = {"marker": marker, "kind": ref["kind"], "name": ref["name"]}
+        for key in ("apiGroup", "namespace", "uid"):
+            if key in ref:
+                link[key] = ref[key]
+        out.append(link)
+    return out
+
+
+ALICE_LINK = (ALICE, {"apiGroup": "iam.miloapis.com", "kind": "User", "name": ALICE_UID})
+MACHINE_LINK = ("web-1", {"kind": "Machine", "namespace": NS, "name": "web-1", "uid": MACHINE_UID})
+
+
+def te(name, e, rule=None, summary=None, no_match=False, expect_links=None):
+    case = {"name": name, "policy": policy_name("Machine"), "event": e}
+    if no_match:
+        case["exp_no_match"] = True
+    else:
+        case["exp_policy"] = policy_name("Machine")
+        case["exp_rule"] = rule
+        case["exp_summary"] = summary
+        case["exp_actor"] = {"type": "controller", "name": PLATFORM}
+        if expect_links is not None:
+            case["exp_links"] = links(*expect_links)
+    tests.append(case)
+
+
+te("Install succeeded", event("InstallSucceeded", annotations=PERSON), "install-succeeded",
+   f"{ALICE} installed Debian 12 on web-1",
+   expect_links=[ALICE_LINK, ("Debian 12", {"kind": "Installation", "namespace": NS, "name": "web-1-x7k2p", "uid": INSTALL_UID}), MACHINE_LINK])
+te("Reinstall succeeded", event("InstallSucceeded", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"})),
+   "install-succeeded", f"{ALICE} reinstalled Debian 12 on web-1")
+te("Install succeeded for a service account", event("InstallSucceeded", annotations=dict(PERSON, **{
+    "metal.datumapis.com/requester": "deployer@project-a.identity.miloapis.com"})), "install-succeeded",
+   "deployer@project-a.identity.miloapis.com installed Debian 12 on web-1")
+te("Install succeeded for a requester without a UID", event("InstallSucceeded", annotations={
+    "metal.datumapis.com/requester": ALICE, IMAGE_LABEL: "Debian 12"}), "install-succeeded", f"{ALICE} installed Debian 12 on web-1")
+te("Install succeeded without annotations", event("InstallSucceeded"), "install-succeeded", "Datum installed OS on web-1")
+te("Install succeeded with empty annotations", event("InstallSucceeded", annotations={}), "install-succeeded", "Datum installed OS on web-1")
+te("Install succeeded without its Installation", event("InstallSucceeded", annotations=PERSON, related=False), "install-succeeded",
+   f"{ALICE} installed Debian 12 on web-1", expect_links=[ALICE_LINK, MACHINE_LINK])
+te("Install replaced", event("InstallReplaced", annotations=PERSON), "install-replaced", f"{ALICE} installed Debian 12 on web-1 · Replaced")
+te("Reinstall replaced", event("InstallReplaced", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"})),
+   "install-replaced", f"{ALICE} reinstalled Debian 12 on web-1 · Replaced")
+for reason, suffix, words in (("Failed", "failed", "Install failed"), ("NotAccepted", "not-accepted", "Install not accepted"),
+                              ("NotConfirmed", "not-confirmed", "Install not confirmed"), ("Interrupted", "interrupted", "Install interrupted"),
+                              ("Cancelled", "cancelled", "Install cancelled")):
+    te(f"Install {words.lower()[8:]}", event(f"Install{reason}", annotations=PERSON, kind="Warning"), f"install-{suffix}",
+       f"{ALICE} started a Debian 12 install on web-1 · {words}")
+te("Install of an image whose label starts with a vowel failed", event("InstallFailed", annotations=dict(PERSON, **{IMAGE_LABEL: "Ubuntu 24.04"}),
+   kind="Warning"), "install-failed", f"{ALICE} started an Ubuntu 24.04 install on web-1 · Install failed")
+te("Reinstall failed", event("InstallFailed", annotations=dict(PERSON, **{"metal.datumapis.com/reinstall": "true"}), kind="Warning"),
+   "install-failed", f"{ALICE} started a Debian 12 reinstall on web-1 · Install failed")
+te("Install failed without annotations", event("InstallFailed", kind="Warning"), "install-failed",
+   "Datum started an OS install on web-1 · Install failed")
+te("Power set back", event("PowerReapplied", annotations={"metal.datumapis.com/power": "Off"}, related=False), "power-reapplied",
+   "Datum set the power of web-1 back to Off")
+te("Power set back without its setting", event("PowerReapplied", related=False), "power-reapplied",
+   "Datum set the power of web-1 back to its setting")
+te("Disks erased", event("DisksErased", annotations={"metal.datumapis.com/steps": "[]"}, related=False), "disks-erased",
+   "Datum erased the disks of web-1", expect_links=[MACHINE_LINK])
+te("Released", event("Released", related=False), "released", "Datum released web-1")
+modern = {"apiVersion": "events.k8s.io/v1", "kind": "Event", "metadata": {"name": "web-1.5d0c2e7a91b4f386", "namespace": NS, "annotations": PERSON},
+          "regarding": MACHINE_REF, "related": INSTALL_REF, "reason": "InstallSucceeded", "type": "Normal", "note": "A synthetic result.",
+          "reportingController": PLATFORM, "reportingInstance": PLATFORM, "eventTime": "2026-12-24T14:43:12.000000Z", "action": "Install"}
+te("Install succeeded, events.k8s.io shape", modern, "install-succeeded", f"{ALICE} installed Debian 12 on web-1")
+te("Result from another reporter makes no entry", event("InstallSucceeded", annotations=PERSON, reporter="fleet.datumapis.com/coordinator"),
+   no_match=True)
+te("Result without a reporter makes no entry", dict(event("InstallSucceeded", annotations=PERSON), source={}, reportingComponent=""), no_match=True)
+for reason in ("PowerApplied", "PowerPending", "LoginsRemoved", "Erasing", "Succeeded"):
+    te(f"{reason} makes no entry", event(reason, related=False), no_match=True)
+
+# No customer sentence names Fleet, an Installation, a location or a change
+# reason.
+for case in tests[customer_cases:]:
+    said = case.get("exp_summary") or ""
+    for word in ("Fleet", "web-1-install", "web-1-x7k2p", "us-central-1", REASON, "machine "):
+        assert word not in said or said.startswith(FLEET_DOMAIN_PERSON), (case["name"], said)
 SESSION, FLEET_CONTROL = "MachineManagementSession", "system:control@fleet.datumapis.com"
 sspec = {"machineRef": {"name": "web-1"}, "profile": "Boot", "clientPublicKey": "ed25519:" + "A" * 43 + "=", "ttl": "15m"}
 t("MachineManagementSession opened with generateName", SESSION, audit(SESSION, "create", None, user=CUST, resp=obj(SESSION, "web-1-x7k2p", sspec)),
@@ -721,7 +866,7 @@ for kind, word in [("MachineCapacity", "sale settings"), ("MachineAllocation", "
                    ("DeviceCommissioningPlan", "qualification plan"), ("DeviceCommissioningPlanApproval", "qualification plan approval"),
                    ("DeviceCustody", "custody record"), ("CleaningPolicy", "cleaning policy"), ("MachineOffering", "offering"),
                    ("MachineOfferingAssignment", "access grant"), ("MachineProfile", "hardware profile"),
-                   ("MachineClass", "machine class"), ("Machine", "machine"), ("Installation", "OS install"),
+                   ("MachineClass", "machine class"),
                    ("MachineManagementSession", "BMC session"), ("AssetNote", "note")]:
     t(f"{kind} created with generateName", kind, audit(kind, "create", None, resp=obj(kind, "generated-x7k2p", {})),
       "create-generated", f"alice@example.com added {word} generated-x7k2p")
