@@ -286,12 +286,14 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 	if claim.Status.AllocatedHardware != nil && claim.Status.AllocatedHardware.ObservedAt != nil {
 		observed = *claim.Status.AllocatedHardware.ObservedAt
 	}
+	addresses, addressErr := h.addresses(ctx, &claim, record)
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
 		Storage:            allocation.Storage(record.Spec),
 		Network:            networkStatus,
+		Addresses:          addresses,
 		Conditions: []metav1.Condition{
 			condition("Accepted", metav1.ConditionTrue, claim.Generation, admissionReason, admissionMessage),
 			condition("Bound", metav1.ConditionTrue, claim.Generation, "MachineAllocationActive", "Device custody names this Machine's allocation."),
@@ -300,9 +302,9 @@ func (h Handler) ReconcileEvent(ctx context.Context, request manager.ProjectRequ
 		},
 	}
 	status = preserveRequest(claim.Status, status)
-	var retry error
+	retry := addressErr
 	if networkCondition.Status == metav1.ConditionUnknown {
-		retry = networkErr
+		retry = errors.Join(networkErr, addressErr)
 	}
 	if sameStatus(claim.Status, status) {
 		return manager.Outcome{RetryError: retry}
@@ -583,6 +585,22 @@ func (h Handler) observed(ctx context.Context, record *fleetv1.MachineAllocation
 	return current(inventory.ConditionDiscovered) && current(inventory.ConditionIdentityMatched), nil
 }
 
+// addresses are the host addresses of the Device the allocation binds, read
+// from the Device itself on every pass. A Device change wakes the consumer's
+// Machines, so a renumbering in the inventory source shows without a Machine
+// event. Every Machine that holds a server shows them, an adopted or
+// allocation-only one included: they are the provider's record of the
+// server, not a network attachment.
+func (h Handler) addresses(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation) ([]fleetv1.MachineAddress, error) {
+	addresses, err := allocation.BoundAddresses(ctx, h.Provider, h.Allocator.Namespace, record)
+	if err != nil {
+		// An unread Device says nothing new: keep what the Machine shows
+		// and retry, without holding back the rest of its status.
+		return claim.Status.Addresses, err
+	}
+	return addresses, nil
+}
+
 // boundWithoutNetwork writes the status of a bound Machine whose network
 // Fleet does not attach.
 func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine, record *fleetv1.MachineAllocation, now time.Time, phase string, network *metav1.Condition, ready metav1.Condition) manager.Outcome {
@@ -597,19 +615,24 @@ func (h Handler) boundWithoutNetwork(ctx context.Context, claim *fleetv1.Machine
 	if network != nil {
 		conditions = append(conditions, *network)
 	}
+	addresses, addressErr := h.addresses(ctx, claim, record)
 	status := fleetv1.MachineStatus{
 		Phase: phase, Placement: &fleetv1.Placement{LocationRef: fleetv1.LocalReference{Name: claim.Spec.LocationRef.Name}},
 		AcceptedProfileRef: &fleetv1.LocalReference{Name: claim.Spec.MachineProfileRef.Name},
 		AllocatedHardware:  &fleetv1.AllocatedHardwareStatus{ObservedAt: &observed, Hardware: allocation.MachineHardware(record.Spec)},
 		Storage:            allocation.Storage(record.Spec),
+		Addresses:          addresses,
 		Conditions:         append(conditions, ready),
 	}
 	status = preserveRequest(claim.Status, status)
 	if sameStatus(claim.Status, status) {
-		return manager.Outcome{}
+		return manager.Outcome{RetryError: addressErr}
 	}
 	claim.Status = status
-	return manager.Outcome{RetryError: h.Public.Status().Update(ctx, claim)}
+	if err := h.Public.Status().Update(ctx, claim); err != nil {
+		return manager.Outcome{RetryError: err}
+	}
+	return manager.Outcome{RetryError: addressErr}
 }
 
 // ReasonCustodyLost is the Bound and Ready reason of a Machine that Fleet bound
@@ -902,6 +925,11 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 		}
 	}
 	changed := !keep && apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message))
+	// A Machine whose release started no longer offers its server's
+	// addresses.
+	if claim.Status.Addresses != nil {
+		claim.Status.Addresses, changed = nil, true
+	}
 	if !changed && !erased {
 		return nil
 	}
