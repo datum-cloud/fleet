@@ -1056,7 +1056,7 @@ discovery interval.
   the package's restricted state when the read is denied (401, 403) and its
   error state with Retry when it failed; the status is the tooltip. The
   server's error message is never shown. Results: Pending,
-  Admitted, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
+  Starting, Sent and Verifying (dashed); Succeeded (plain); Refused (red, a
   `Failed` that custody never admitted) or Failed (red, admitted, so a command
   may have been sent); Expired (amber,
   `Cancelled` with `Expired`) or Cancelled (amber).

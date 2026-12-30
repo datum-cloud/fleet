@@ -61,7 +61,7 @@ export function recoveryTarget(device: Device, { custody, custodyError, allocati
   if (holder.type === 'Retired') return { block: W.blocked.retired };
   const pending = recoveries.find(recoveryRunning);
   if (pending) return { block: W.blocked.requested(pending.metadata.name) };
-  if (activeOperation) return { block: W.blocked.running(`${activeOperation.kind} ${activeOperation.name}`) };
+  if (activeOperation) return { block: W.blocked.running(activeOperation.kind) };
   if (!allocations && !allocationsError) return { block: W.blocked.checkingAllocation };
   // A list that failed is not used, even when an earlier read is still at hand.
   const listed = allocationsError ? [] : (allocations ?? []).filter(record => record.metadata.namespace === INVENTORY_NAMESPACE);

@@ -77,7 +77,7 @@ describe('recoveryTarget', () => {
     ['Checking allocations…', () => undefined, { custody: custody() }],
     ['Recovery node7-recovery-1 is in progress', () => undefined, { custody: custody(), allocations: releasing, recoveries: [recovery({ phase: 'Wiping' })] }],
     ['Recovery node7-recovery-1 is in progress', () => undefined, { custody: custody(), allocations: releasing, recoveries: [recovery(undefined)] }],
-    ['DeviceWipe example-wipe is running', () => undefined, { custody: custody({ activeOperation: { kind: 'DeviceWipe', name: 'example-wipe', fence: 12, phase: 'Dispatched', admittedAt: '', deadline: '', creator: { username: 'release' } } }), allocations: releasing }],
+    ['A wipe is running', () => undefined, { custody: custody({ activeOperation: { kind: 'DeviceWipe', name: 'example-wipe', fence: 12, phase: 'Dispatched', admittedAt: '', deadline: '', creator: { username: 'release' } } }), allocations: releasing }],
   ])('has no target: %s', (block, change, context) => {
     const device = named();
     change(device);

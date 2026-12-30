@@ -1509,6 +1509,25 @@ export const BULK_WORDS = {
   },
 } as const;
 
+/**
+ * The operation custody records as running, as a staff sentence, by its kind.
+ * A blocked control's tooltip says it. It never names the kind or the object.
+ */
+export const RUNNING_OPERATION_WORDS: Record<string, string> = {
+  DeviceInstallation: 'An install is running',
+  DeviceWipe: 'A wipe is running',
+  DeviceDiskWipe: 'A drive wipe is running',
+  DevicePowerOperation: 'A power operation is running',
+  DeviceCommissioning: 'Qualification is running',
+  DeviceBMCReset: 'A BMC reset is running',
+  DeviceManagementSession: 'A BMC session is open',
+};
+
+/** The sentence for a running operation of this kind, or a plain one for a kind with no words. */
+export function runningOperationWords(kind: string | undefined): string {
+  return (kind && RUNNING_OPERATION_WORDS[kind]) || 'An operation is running';
+}
+
 /** Qualify on the Server page and in the Servers list's row menu: the dialog, what stands in the way, and what became of the request. */
 export const QUALIFY_WORDS = {
   menu: 'Qualify…',
@@ -1545,7 +1564,6 @@ export const QUALIFY_WORDS = {
   tooEarly: 'The BMC has not been read yet.',
   checking: 'Checking access…',
   reads: { device: 'The server record', custody: 'Who holds the server', plans: 'Qualification plans', requests: 'Earlier qualification requests' },
-  kinds: { DevicePowerOperation: 'a power operation', DeviceCommissioning: 'a qualification', DeviceWipe: 'a wipe', DeviceInstallation: 'an install' } as Record<string, string>,
   blocked: {
     unread: (what: string, why: string) => `${what} could not be read. ${why}.`,
     gone: 'Fleet has no record of this server any more.',
@@ -1555,7 +1573,8 @@ export const QUALIFY_WORDS = {
     held: 'A customer’s machine holds this server.',
     releasing: 'The server is being released from a customer. Wait until the release finishes.',
     staff: 'The server is held for a staff operation.',
-    running: (kind: string, name: string) => `Fleet is running ${kind} on this server: ${name}.`,
+    /** The operation by the kind custody records. */
+    running: (kind?: string) => `${runningOperationWords(kind)}.`,
     requested: (name: string) => `A qualification is already requested: ${name}.`,
     adopted: 'The server may run a workload Fleet did not install. Clear the adoption on its sale record first.',
     externalWorkload: 'The server runs a workload Fleet did not install. Record that it ended first.',
@@ -1699,8 +1718,8 @@ export const WIPE_WORDS = {
     allocated: 'Allocated to a customer',
     releasing: 'Releasing',
     retired: 'Retired',
-    /** The operation as "Kind name". */
-    running: (operation: string) => `${operation} is running`,
+    /** The operation by the kind custody records. */
+    running: (kind?: string) => runningOperationWords(kind),
     held: 'Held for a staff operation',
     requested: (name: string) => `Wipe ${name} is in progress`,
     caller: 'Your username could not be read',
@@ -1751,8 +1770,8 @@ export const RECOVER_WORDS = {
     custodyFailed: 'Custody could not be read',
     checkingCustody: 'Checking custody…',
     noCustody: 'No custody record',
-    /** The operation as "Kind name". */
-    running: (operation: string) => `${operation} is running`,
+    /** The operation by the kind custody records. */
+    running: (kind?: string) => runningOperationWords(kind),
     retired: 'Retired',
     checkingAllocation: 'Checking allocations…',
     allocationsUnreadable: 'Allocations unreadable',
@@ -1793,7 +1812,7 @@ export const OPERATIONS_WORDS = {
   },
   phases: {
     Pending: 'Waiting to start',
-    Admitted: 'Admitted',
+    Admitted: 'Starting',
     Dispatched: 'Sent to the site',
     Verifying: 'Verifying',
     /** A wipe request's: its wipes are made. */

@@ -236,7 +236,7 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
   else if (facts.custody.value) {
     // No custody record is not a blocker: the coordinator writes one when it takes the request.
     const { holder, activeOperation } = facts.custody.value.spec;
-    if (activeOperation) block('operation-running', Q.blocked.running(Q.kinds[activeOperation.kind] ?? activeOperation.kind, activeOperation.name));
+    if (activeOperation) block('operation-running', Q.blocked.running(activeOperation.kind));
     if (holder.type === 'Allocation') block('held', Q.blocked.held);
     else if (holder.type === 'Release') block('releasing', Q.blocked.releasing);
     else if (holder.type === 'Retired') { if (!blockers.some(item => item.key === 'not-active')) block('retired', Q.blocked.retired); }

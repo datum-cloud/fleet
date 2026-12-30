@@ -653,7 +653,7 @@ export function capacityMenu(row: CapacityTableRow, onReserve: ((row: CapacityTa
   // Recover is listed only while Fleet's summary says it is the next step; the dialog checks the rest as the Server page does.
   if (recover && recoveryIsNext(row.state) && row.device && row.liveDeviceUID && !row.planned && row.namespace === INVENTORY_NAMESPACE && (!row.deviceLink || row.deviceLink.linked)) {
     const target = { device: row.device, uid: row.liveDeviceUID, label: row.label };
-    entries.push({ key: 'recover', label: RECOVER_WORDS.menu, destructive: true, disabledReason: row.state.operation && RECOVER_WORDS.blocked.running(row.state.operation), onSelect: () => recover.start(target) });
+    entries.push({ key: 'recover', label: RECOVER_WORDS.menu, destructive: true, disabledReason: row.state.operation && RECOVER_WORDS.blocked.running(row.state.operationKind), onSelect: () => recover.start(target) });
   }
   if (onSetLocation && actions.setLocation) entries.push({ key: 'set-location', label: 'Set Location…', onSelect: () => onSetLocation(row) });
   if (onCreateMachine && machineTarget) entries.push({ key: 'create-machine', label: 'Deliver a machine…', onSelect: () => onCreateMachine(machineTarget) });
