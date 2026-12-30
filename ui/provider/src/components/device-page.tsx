@@ -2,9 +2,8 @@
 // header and cards (server-cards/), one card per topic and no tabs. The
 // cards follow the Device's function and the fields Fleet records for it:
 // network gets Ports and cabling (the Server page's component view), power gets Outlets and feeds, both get
-// Management when an address is recorded and Recent operations when there are
-// any; passive gets Identity and Location only. History and Records sit
-// collapsed at the bottom. Words come from ui/shared/wording.ts.
+// Management when an address is recorded; passive gets Identity and Location
+// only. History, with All operations, and Records sit collapsed at the bottom. Words come from ui/shared/wording.ts.
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -23,7 +22,7 @@ import type { DetailHelpers, DetailView } from './inventory-record-detail';
 import { drawWords } from './power-feed-path';
 import { readingWords, useTelemetry } from './power-telemetry';
 import { ServerHistory } from './server-history';
-import { blank, CardTable, cardId, CollapsibleCard, Facts, HEALTH_KEY, IdentityCard, LocationCard, muted, NONE, OperationsCard, or, RecordHeader } from './server-cards';
+import { AllOperations, blank, CardTable, cardId, CollapsibleCard, Facts, HEALTH_KEY, IdentityCard, LocationCard, muted, NONE, or, RecordHeader } from './server-cards';
 import { SiteSection } from './site-page';
 import './server-page.css';
 
@@ -139,8 +138,7 @@ export function DeviceCards({ device, helpers, components, locationEditor }: { d
     {active && <ManagementCard device={device} />}
     {active && fn !== 'power' && ports && <div className="fleet-server-card-full"><SiteSection id={cardId('device', 'ports')} title={W.ports.title} testId="fleet-plugin-device-ports"><div className="min-w-0 px-4 py-3">{components}</div></SiteSection></div>}
     {active && fn !== 'network' && <div className="fleet-server-card-full"><OutletsCard device={device} helpers={helpers} /></div>}
-    {active && <div className="fleet-server-card-full"><OperationsCard device={device} scope="device" hideEmpty /></div>}
-    <div className="fleet-server-card-full"><CollapsibleCard id={cardId('device', 'history')} title={C.history.title} testId="fleet-plugin-device-history-card"><div className="px-4 py-3"><ServerHistory device={device} bare /></div></CollapsibleCard></div>
+    <div className="fleet-server-card-full"><CollapsibleCard id={cardId('device', 'history')} title={C.history.title} testId="fleet-plugin-device-history-card"><div className="px-4 py-3"><ServerHistory device={device} bare /></div>{active && <AllOperations device={device} />}</CollapsibleCard></div>
     <div className="fleet-server-card-full"><CollapsibleCard id={cardId('device', 'records')} title={C.records.title} testId="fleet-plugin-device-records"><RecordsFacts device={device} /></CollapsibleCard></div>
   </div>;
 }

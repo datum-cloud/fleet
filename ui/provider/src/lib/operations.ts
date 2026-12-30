@@ -106,6 +106,8 @@ export interface RawOperation {
     wipeRequest?: { name: string };
     action?: PowerAction;
     plan?: { name?: string; content?: { burnIn?: { method?: string; duration?: string } } };
+    /** A DeviceInstallation's image, by its MachineImage name. */
+    image?: { name?: string };
   };
   status?: { progress?: OperationProgress; fence?: number; phase?: RecordPhase; reason?: string; message?: string; acceptance?: { at?: string }; admission?: { fence: number }; admittedAt?: string; deadline?: string; finishedAt?: string; evidence?: { result?: string; failedPhase?: string; mismatches?: string[]; hardware?: { cpu?: { architecture?: string; cores?: number }; memory?: string }; burnIn?: { result?: string } };
     outcome?: OperationOutcomeStatus;
@@ -177,6 +179,8 @@ export interface OperationRecord {
   omittedSteps?: number;
   /** Why it has not started yet. */
   waiting?: OperationWaiting;
+  /** An install's image, by its MachineImage name. */
+  image?: string;
 }
 
 const ENDED = new Set<RecordPhase | undefined>(['Succeeded', 'Failed', 'Cancelled']);
@@ -218,6 +222,7 @@ export function operationRecord(kind: OperationKind, raw: RawOperation): Operati
     ...(raw.status?.omittedSteps && { omittedSteps: raw.status.omittedSteps }),
     ...(raw.status?.waiting && { waiting: raw.status.waiting }),
     ...(raw.spec.action && { action: raw.spec.action }),
+    ...(kind === 'DeviceInstallation' && raw.spec.image?.name && { image: raw.spec.image.name }),
     ...(requestId && { requestId }),
     ...(kind === 'DeviceCommissioning' && raw.status?.evidence?.result && { qualification: { result: raw.status.evidence.result, failedPhase: raw.status.evidence.failedPhase, mismatches: raw.status.evidence.mismatches, ...(raw.spec.plan?.content?.burnIn?.method === 'HTTPSBootDiagnostic' && raw.status.evidence.burnIn?.result && { diagnosticBoot: raw.status.evidence.burnIn.result }) } }),
     ...((reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name) && { why: reason ?? raw.spec.authority?.allocationRef?.name ?? raw.spec.wipeRequest?.name }),

@@ -1,4 +1,4 @@
-import { render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
@@ -78,6 +78,24 @@ describe('Servers › Operations', () => {
     expect(lines.map((line) => line.dataset.timing)).toEqual(expect.arrayContaining(['overdue', 'normal']));
     expect(lines.map((line) => line.dataset.timing)).not.toContain('slow');
     expect(screen.getByTestId('fleet-plugin-operations-counts')).toHaveTextContent(/running/);
+  });
+});
+
+describe('Servers › Operations for one server', () => {
+  it('lists every operation of the server the address names, however old, and clears back to all', async () => {
+    const records = fixtureOperations(NOW);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const old = { kind: 'DeviceInstallation' as const, name: 'old-install', device: device.metadata.name, phase: 'Failed' as const, createdAt: '2026-11-01T10:00:00Z', finishedAt: '2026-11-01T11:00:00Z' };
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[`/operations?op_server=${device.metadata.name}`]}><OperationsTab read={{ records: [...records, old], unreadable: [] }} serverOf={(name) => ({ label: `label ${name}` })} allServersHref="/servers" /></MemoryRouter></QueryClientProvider>);
+    const table = () => within(screen.getByTestId('fleet-plugin-operations-table'));
+    const servers = () => table().getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0].textContent);
+    expect(new Set(servers())).toEqual(new Set([`label ${device.metadata.name}`]));
+    expect(servers()).toHaveLength(records.filter((record) => record.device === device.metadata.name).length + 1);
+    expect(screen.getByTestId('fleet-plugin-operations-server')).toHaveTextContent(`label ${device.metadata.name}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all servers' }));
+    expect(screen.queryByTestId('fleet-plugin-operations-server')).toBeNull();
+    expect(new Set(servers()).size).toBeGreaterThan(1);
   });
 });
 

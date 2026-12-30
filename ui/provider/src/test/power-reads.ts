@@ -28,7 +28,7 @@ export function isSummaryRead(url: string) {
 /** The Device page's read of what the server itself reported about its network ports. */
 export const isHostReportRead = (url: string) => /\/devicehostreports\/[^/?]+$/.test(url);
 
-// The Server page's Recent operations read: the six operation kinds, read
+// The Server page's operations read, for its banner: the six operation kinds, read
 // once for every server and filtered to this one. Tests that count inventory
 // reads count it apart.
 export function isOperationsRead(url: string) {

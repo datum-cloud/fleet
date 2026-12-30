@@ -66,7 +66,8 @@ field or view.
    2026-10-01"), plus any fact the page shows nowhere else. The namespace
    (always `default`), the UID and a per-record verification row are not
    shown. No page has a general History tab; it returns when an activity
-   timeline exists. A Device's Recent operations card lists its operations. The breadcrumb is the way back; there is no separate back link.
+   timeline exists. A server's live operation is a banner under its header,
+   and its History card links to all its operations. The breadcrumb is the way back; there is no separate back link.
 2. **One primary view per kind**, above the fold:
 
    | Kind | Primary view |
@@ -1297,12 +1298,10 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
     the ports carry no MAC, the interfaces follow with their MAC, link and
     speed. Host IP addresses are not recorded on the Device.
   - Lifecycle: stage and how long, held by, customer, project, allocation and
-    the Device's own lifecycle, then the sale record as label and value rows
-    (sale state, pool, Location with Change, Reserved for, Machine, offerings,
-    or the register step).
-  - Recent operations: the newest five of this server's power, qualification,
-    wipe and installation operations (`useOperations`, filtered to the
-    Device), linking to the Operations page.
+    the Device's own lifecycle, then the sale record as label and value rows:
+    the OS first (see [Server page: operation banner and OS row](#server-page-operation-banner-and-os-row)),
+    then sale state, pool, Location with Change, Reserved for, Machine,
+    offerings, or the register step.
   - Hardware: CPU, cores, memory, disks, NICs, GPUs and boot mode from the sale
     record's `status.hardware` when exactly one record names this Device
     incarnation, else what the BMC observed, then each drive the BMC reports.
@@ -1313,14 +1312,15 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   - BMC and discovery: the Device page's identity and NIC comparisons,
     management facts and discovery health.
   - History and Records, collapsed at the bottom: the server's timeline
-    (slice P5) and the API records behind the page.
+    (slice P5), ending in **All operations** (the Operations page filtered to
+    the server), and the API records behind the page.
 - **Words.** Every Server page word is in `SERVER_PAGE` (its `cards` part for
   the header and cards) and `HOLDER_WORDS` in `ui/shared/wording.ts`.
 
 The fixture preview has no metrics, so switch traffic is left out there.
 `server-page.test.tsx` covers a healthy server, one needing action, one in
-use, one with no summary, a stale summary, Not recorded values, recent
-operations, the header's actions, the collapsed cards, ports and feeds,
+use, one with no summary, a stale summary, Not recorded values, the
+operation banner and OS row, the header's actions, the collapsed cards, ports and feeds,
 and a non-server Device; `lib/server-page.test.ts` covers the row logic. The
 screenshot list captures `server-detail`, `server-page-healthy`,
 `server-page-needs-action`, `server-page-no-summary`, `server-page-hardware`
@@ -1332,12 +1332,45 @@ and `server-page-history`.
   `ui/provider/README.md`. A request's entries are read from two 30-day
   windows, up to 2,000. It replaces the History placeholder this page
   carried since slice 6.
-- **Operations (slice P4).** A Server page's Recent operations card reads
-  each operation through `operationView` (`lib/operations.ts`), the same
-  reading as the Servers list's Operation column and the Operations page. The
-  card reads the six operation kinds once (the same query as the Operations
-  page) and filters them to the Device. All servers and the Operations page are described in
-  `ui/provider/README.md`.
+- **Operations (slice P4).** A Server page has no operations card: what
+  runs is the header's banner, and the History card's **All operations**
+  opens the Operations page filtered to the server (`op_server`), which then
+  lists every operation of that Device, however old. All servers and the
+  Operations page are described in `ui/provider/README.md`.
+
+### Server page: operation banner and OS row
+
+- **Banner.** One slim row directly under the header's facts line
+  (`components/server-cards/operation-banner.tsx`, read by
+  `lib/operation-banner.ts`). It shows while an install, wipe, BMC reset or
+  qualification runs, or after one ended Failed, Refused, Result unknown,
+  Interrupted or Stopped; Succeeded, Cancelled and no operation show none,
+  and there is at most one. The operation is custody's active one when it is
+  one of those kinds, else the newest of the Device's that runs, else the
+  newest that ended. A spinner or icon, a bold noun-first lead ("Install
+  stalled", "Wipe resuming"; only a running step leads with a verb,
+  "Installing Debian 12"), muted details (the step, time so far, Must finish
+  by, No report for, Was due, and for an ended one the step it stopped at,
+  the disk effect and the end), then the API's own Next sentence
+  (`progress.stalledMessage`, `progress.overdueMessage` or
+  `outcome.nextMessage`, as written) and **Open detail**. Tint is info while
+  it runs, warning when it needs a look, destructive only for Failed. Times
+  are UTC; a deadline is absolute and so far is a duration. Until an
+  operation has a page of its own, Open detail opens the Operations page
+  filtered to the server. Power operations and wipe requests have no banner.
+  An ended operation with no recorded outcome shows none, as nothing says
+  what it did.
+- **OS row.** The first row under Sale record (`lib/server-os.ts`). Its only
+  source is the customer Machine that holds the server: its
+  `status.operatingSystem`, read with the staff words of `readOsStatus`. It
+  reads "Debian 12 · 15 Dec build · installed 3 hours ago", "Reinstalling
+  Debian 12" while an install replaces an OS, "Not installed yet" before the
+  first install finishes (the banner says what runs), and Unknown, with why
+  in its tooltip, once an outcome may have changed the disk. Without a
+  readable Machine it reads Unknown, as the server's OS is not recorded yet.
+  The newest successful installation is never read as what is on the disk.
+- **Words.** `OPERATION_BANNER_WORDS` and `SERVER_PAGE.cards.os` in
+  `ui/shared/wording.ts`.
 
 ### Server page: Qualify
 
@@ -1537,7 +1570,7 @@ confirmation. `components/create-plan.tsx` is the form,
 A Device that is not a server opens the Server page's layout: the same
 header and the same `SiteSection` cards, one card per topic, no tabs and no
 hint sentences (`components/device-page.tsx`). It shares the header, the
-Identity, Location and Recent operations cards and the collapsed cards with
+Identity and Location cards and the collapsed cards with
 the Server page (`components/server-cards/`).
 
 - **Header** (`DeviceHeader`). The name, a badge for the Device's function
@@ -1553,8 +1586,8 @@ the Server page (`components/server-cards/`).
 
   | Function | Cards |
   | --- | --- |
-  | Network | Identity, Location, Management, Ports and cabling, Recent operations |
-  | Power | Identity, Location, Management, Outlets and feeds, Recent operations |
+  | Network | Identity, Location, Management, Ports and cabling |
+  | Power | Identity, Location, Management, Outlets and feeds |
   | Passive | Identity, Location |
 
   **Ports and cabling** is the Device page's picture and component table,
@@ -1563,8 +1596,8 @@ the Server page (`components/server-cards/`).
   draw when telemetry reports one (`portRows` in `lib/server-page.ts`). When
   no outlet or inlet has a Cable, one line says so and the column is left
   out. **Management** shows the management address and provider host and
-  appears only when one is recorded. **Recent operations** appears only when
-  the Device has operations.
+  appears only when one is recorded. A Network or Power Device's History card
+  ends in **All operations**, the Operations page filtered to it.
 - **Missing values** read "Not recorded". A card with nothing to show is
   left out.
 - **History and Records** are collapsed cards at the bottom, as on the
@@ -2091,7 +2124,7 @@ right end:
 
 | Page | Heading | Action |
 | --- | --- | --- |
-| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's Recent operations card; a server is registered from its Device's record in Inventory |
+| Sites, All servers, Operations | Their own: a visually hidden heading ("Sites", "All servers", "Operations"); the host's breadcrumb names each page | None: the rail opens Sites; in-page links open All servers; Operations opens at its own address, from an old `tab=operations` link, or from a server page's banner or All operations link; a server is registered from its Device's record in Inventory |
 | Machines | Machines | Refresh (with "Not current" while a refresh has failed) |
 | Offerings | Offerings, with tabs Offerings, Access grants and Hardware profiles (`?tab=`) | Create offering, or Create hardware profile on the Hardware profiles tab |
 | Inventory | Its own: a visually hidden heading named for the category, which the category switcher shows | Refresh and Create in the toolbar |

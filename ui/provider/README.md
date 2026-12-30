@@ -431,11 +431,14 @@ Machine reads **In use**; API phase names stay in popovers.
   (`DeviceWipe`, from a release or a wipe request), staff wipe request
   (`DeviceWipeRequest`), install (`DeviceInstallation`) and BMC reset
   (`DeviceBMCReset`) that is running or ended in the last 24 h, newest
-  first, filtered by kind, facility and request ID. A bulk batch running in
+  first, filtered by kind, facility and request ID. `op_server` filters it to
+  one Device and lists all of that Device's operations, however old: the
+  Server page's banner (Open detail) and its History card's All operations
+  link there. A bulk batch running in
   this tab is one group above them, and its power operations carry its
   request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
-  the Server page's Recent operations card and the Operations page: "Qualifying · Sent to the
+  and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
   the coordinator recorded at admission (`status.deadline`, the same in
   custody) it reads **Needs action**. Fleet records no expected duration apart
@@ -455,7 +458,7 @@ Machine reads **In use**; API phase names stay in popovers.
   plan, with a reason and the server's name typed. Without a usable plan it
   shows the server's model, serial and hardware, and offers **Create plan**
   (`components/create-plan.tsx`, `lib/commissioning-plan.ts`), which writes one
-  for this server from values staff confirm. Recent operations and Operations show
+  for this server from values staff confirm. Operations shows
   a finished run as **Passed** or **Failed** with why, from its evidence, and
   a request Fleet refused or lost as **Refused** or **No result**. See
   [Server page: Qualify](../../docs/development/staff-inventory-ui.md#server-page-qualify).
