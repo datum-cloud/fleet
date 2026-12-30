@@ -115,6 +115,13 @@ type DeviceSpec struct {
 	// UnmappedMACAddresses are MACs detected on the asset that the registrar
 	// could not attribute to a named interface.
 	UnmappedMACAddresses []string `json:"unmappedMACAddresses,omitempty"`
+	// Addresses are the server's host IP addresses as the inventory source,
+	// such as NetBox, records them. The importer is their only writer, and
+	// they change when the source changes: unlike identity they are not
+	// evidence of the hardware. Fleet copies them onto the status of the
+	// Machine bound to this Device. At most 32, each address once, and at
+	// most one primary per family.
+	Addresses []DeviceAddress `json:"addresses,omitempty"`
 	// Lifecycle is the asset's service state. The CRD defaults it to Active and
 	// allows Active and Decommissioning to move between each other and
 	// Decommissioning to move to Retired, which is terminal. Only an Active
@@ -303,6 +310,29 @@ type Interface struct {
 	Name       string `json:"name"`
 	MACAddress string `json:"macAddress,omitempty"`
 }
+
+// DeviceAddress is one host IP address the inventory source records for the
+// server.
+type DeviceAddress struct {
+	// Address is the host address with its prefix, in canonical CIDR form,
+	// e.g. 203.0.113.10/24. Host bits are allowed.
+	Address string `json:"address"`
+	// Family is IPv4 or IPv6, matching Address.
+	Family string `json:"family"`
+	// Interface is the source's name for the interface carrying the
+	// address. It may be a bond or a VLAN, not necessarily one of
+	// spec.interfaces. Optional.
+	Interface string `json:"interface,omitempty"`
+	// Primary marks the server's primary address of its family. At most
+	// one per family.
+	Primary bool `json:"primary,omitempty"`
+}
+
+// Address families of a DeviceAddress.
+const (
+	AddressFamilyIPv4 = "IPv4"
+	AddressFamilyIPv6 = "IPv6"
+)
 
 // DeviceStatus is what read-only BMC discovery observed, and how it compares
 // with spec. BMC discovery is its only writer, through the status subresource;

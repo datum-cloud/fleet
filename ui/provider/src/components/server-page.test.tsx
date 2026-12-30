@@ -23,7 +23,7 @@ import { deviceOperationsKey, OPERATIONS_QUERY_KEY, operationRecord, type Operat
 import { POWER_QUERY_KEY } from '../lib/device-power';
 import { fixtureDeviceOperations } from '../lib/operation-fixtures';
 import { heldMachineKey } from '../lib/server-os';
-import type { Machine } from '../../../shared/fleet-api';
+import type { DeviceAddress, Machine } from '../../../shared/fleet-api';
 
 const BASE = '/plugins/metal/inventory';
 const HEALTHY = 'example-srv-a02-03';
@@ -65,6 +65,14 @@ const fact = (scope: ReturnType<typeof card>, label: string) => scope.getByText(
 const badges = () => screen.getByTestId('fleet-plugin-server-badges');
 const W = SERVER_PAGE;
 const C = W.cards;
+
+/** The fixture inventory with spec.addresses recorded on one Device. */
+function withAddresses(name: string, addresses: DeviceAddress[]) {
+  const inventory = fixtureInventory();
+  const add = <T extends { metadata: { name: string }; spec: object }>(device: T): T => device.metadata.name === name ? { ...device, spec: { ...device.spec, addresses } } : device;
+  return { ...inventory, slots: inventory.slots.map(slot => ({ ...slot, devices: slot.devices.map(add) })), unboundDevices: inventory.unboundDevices.map(add) };
+}
+const addressRows = (scope: ReturnType<typeof card>) => within(scope.getByRole('table', { name: C.network.addresses })).getAllByRole('row').map(row => [...row.children].map(cell => cell.textContent));
 
 describe('Server page: header and cards', () => {
   it('reads a healthy, free server as Offered and OK, with nothing to do and no holder', () => {
@@ -277,6 +285,44 @@ describe('Server page: cards below the top cards', () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.some(([, , outlet]) => / › /.test(outlet ?? ''))).toBe(true);
     expect(screen.queryByRole('region', { name: W.hardware.sensors })).toBeNull();
+  });
+});
+
+describe('Server page: addresses', () => {
+  it('lists the recorded addresses on the Network card, primary first, with their interface', () => {
+    show(HEALTHY, { inventory: withAddresses(HEALTHY, [
+      { address: '2001:db8:2::3/64', family: 'IPv6', interface: 'bond0' },
+      { address: '198.51.100.3/24', family: 'IPv4', interface: 'bond0' },
+      { address: '203.0.113.3/24', family: 'IPv4', interface: 'bond0', primary: true },
+    ]) });
+    expect(addressRows(card('network'))).toEqual([
+      [C.network.address, C.network.interface],
+      [`203.0.113.3/24${C.network.primary}`, 'bond0'],
+      ['198.51.100.3/24', 'bond0'],
+      ['2001:db8:2::3/64', 'bond0'],
+    ]);
+    // Primary is a muted word, not a pill.
+    expect(card('network').getByText(C.network.primary).closest('[data-tone]')).toBeNull();
+  });
+
+  it('shows an IPv6-only address without an interface column when none is recorded', () => {
+    show(HEALTHY, { inventory: withAddresses(HEALTHY, [{ address: '2001:db8:2::3/64', family: 'IPv6', primary: true }]) });
+    expect(addressRows(card('network'))).toEqual([[C.network.address], [`2001:db8:2::3/64${C.network.primary}`]]);
+  });
+
+  it('adds nothing when no address is recorded', () => {
+    show(HEALTHY);
+    expect(screen.queryByTestId('fleet-plugin-device-addresses')).toBeNull();
+    expect(card('network').queryByRole('table', { name: C.network.addresses })).toBeNull();
+  });
+
+  it("lists a network Device's addresses on its Management card", () => {
+    show('example-leaf-a01', { inventory: withAddresses('example-leaf-a01', [{ address: '192.0.2.250/24', family: 'IPv4', interface: 'mgmt0', primary: true }]) });
+    const management = within(screen.getByTestId('fleet-plugin-device-management'));
+    expect(within(management.getByRole('table', { name: C.network.addresses })).getAllByRole('row').map(row => row.textContent)).toEqual([
+      `${C.network.address}${C.network.interface}`,
+      `192.0.2.250/24${C.network.primary}mgmt0`,
+    ]);
   });
 });
 

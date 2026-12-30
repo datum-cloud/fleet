@@ -1,0 +1,136 @@
+package staging
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
+	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/site/fixture"
+)
+
+// number records host addresses on the Device, as the importer does. The
+// spec change moves the Device's generation, so discovery reads the BMC
+// again, as the discovery controller does on every Device change.
+func (s *stack) number(name string, addresses ...inventory.DeviceAddress) {
+	s.t.Helper()
+	device := &inventory.Device{}
+	if err := s.admin.Get(s.ctx, client.ObjectKey{Namespace: providerNamespace, Name: name}, device); err != nil {
+		s.t.Fatal(err)
+	}
+	device.Spec.Addresses = addresses
+	if err := s.admin.Update(s.ctx, device); err != nil {
+		s.t.Fatal(err)
+	}
+	key := providerNamespace + "/" + name
+	if err := fixture.Discover(s.ctx, s.admin, fixture.Enrollment{key: s.servers[key]}, time.Now()); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+var (
+	numbered = []inventory.DeviceAddress{
+		{Address: "2001:db8::10/64", Family: inventory.AddressFamilyIPv6, Interface: "bond0", Primary: true},
+		{Address: "198.51.100.7/24", Family: inventory.AddressFamilyIPv4, Interface: "bond0.100"},
+		{Address: "203.0.113.10/24", Family: inventory.AddressFamilyIPv4, Interface: "bond0", Primary: true},
+	}
+	numberedMachine = []fleetv1.MachineAddress{
+		{Address: "203.0.113.10", PrefixLength: 24, Family: "IPv4", Primary: true},
+		{Address: "2001:db8::10", PrefixLength: 64, Family: "IPv6", Primary: true},
+		{Address: "198.51.100.7", PrefixLength: 24, Family: "IPv4"},
+	}
+)
+
+func assertAddresses(t *testing.T, claim *fleetv1.Machine, want []fleetv1.MachineAddress) {
+	t.Helper()
+	if !reflect.DeepEqual(claim.Status.Addresses, want) {
+		t.Fatalf("addresses = %+v, want %+v", claim.Status.Addresses, want)
+	}
+}
+
+// TestAMachineShowsItsServersAddressesUntilRelease binds a Machine to a
+// server whose inventory record holds addresses. The Machine shows them,
+// follows a renumbering of the Device, is not written again while they are
+// unchanged, and stops showing them once its release starts.
+func TestAMachineShowsItsServersAddressesUntilRelease(t *testing.T) {
+	s := startStack(t)
+	device := s.server(1)
+	s.number(device.Name, numbered...)
+	claim := s.claim("numbered")
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 2)
+	got := s.get(claim)
+	assertPhase(t, got, "Ready")
+	assertAddresses(t, got, numberedMachine)
+	if got.Status.Network != nil {
+		t.Fatalf("status.network = %+v; it is the network owner's", got.Status.Network)
+	}
+
+	// Unchanged addresses write nothing.
+	writes := 0
+	handler := s.handlerFor(countingStatus(s.public, &writes), consumerProject)
+	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	if writes != 0 {
+		t.Fatalf("status was written %d times with unchanged addresses", writes)
+	}
+
+	// A Device that cannot be read changes nothing the Machine shows, and
+	// the pass is retried.
+	unread := s.handler()
+	unread.Provider = unreadable{s.admin}
+	if out := unread.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); !errors.Is(out.RetryError, errUnread) {
+		t.Fatalf("an unread Device returned %v, want a retry", out.RetryError)
+	}
+	got = s.get(claim)
+	assertPhase(t, got, "Ready")
+	assertAddresses(t, got, numberedMachine)
+
+	// The importer renumbers the server: the Device event's pass shows it.
+	s.number(device.Name, inventory.DeviceAddress{Address: "203.0.113.20/24", Family: inventory.AddressFamilyIPv4, Primary: true})
+	drive(t, s.ctx, handler, consumerProject, claim, 1)
+	assertAddresses(t, s.get(claim), []fleetv1.MachineAddress{{Address: "203.0.113.20", PrefixLength: 24, Family: "IPv4", Primary: true}})
+	if writes != 1 {
+		t.Fatalf("status was written %d times for one renumbering, want 1", writes)
+	}
+
+	// The release keeps the Machine while the wipe fails, and the Machine
+	// no longer shows the server's addresses.
+	s.kinds["DeviceWipe"] = failingWipe{s.kinds["DeviceWipe"]}
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+	got = s.get(claim)
+	assertCondition(t, got, "Ready", metav1.ConditionFalse, ReasonReleasing)
+	assertAddresses(t, got, nil)
+}
+
+// TestAnAdoptedMachineShowsItsServersAddresses: Fleet attaches no network
+// to an adopted server, but its addresses are the provider's record and
+// show all the same.
+func TestAnAdoptedMachineShowsItsServersAddresses(t *testing.T) {
+	s := startStack(t)
+	s.dedicatedOffering()
+	device := s.server(1)
+	s.adopt(device.Name, consumerProject.RouteName)
+	s.number(device.Name, numbered...)
+	s.publish(s.public, consumerProject)
+	claim := dedicatedClaim("adopted")
+	s.createIn(s.public, claim)
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 2)
+	got := s.get(claim)
+	assertCondition(t, got, "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+	if record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim)); err != nil || record == nil || !record.Spec.Adopted() {
+		t.Fatalf("allocation = %+v, %v", record, err)
+	}
+	assertAddresses(t, got, numberedMachine)
+
+	// Removing them in the source removes them from the Machine.
+	s.number(device.Name)
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 1)
+	assertAddresses(t, s.get(claim), nil)
+}

@@ -663,8 +663,27 @@ type MachineStatus struct {
 	// server.
 	OperatingSystem *OperatingSystemStatus `json:"operatingSystem,omitempty"`
 	Network         *NetworkStatus         `json:"network,omitempty"`
-	Power           *PowerStatus           `json:"power,omitempty"`
-	Conditions      []metav1.Condition     `json:"conditions,omitempty"`
+	// Addresses are the host IP addresses of the Machine's server, copied
+	// from the inventory record of the bound server, so a renumbering
+	// there shows here. They are the provider's record, not a network
+	// owner's attachment, which status.network reports. Primary comes
+	// first, then IPv4 before IPv6, then by address. Absent while the
+	// Machine holds no server and once its release starts.
+	Addresses  []MachineAddress   `json:"addresses,omitempty"`
+	Power      *PowerStatus       `json:"power,omitempty"`
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// MachineAddress is one host IP address of a Machine's server.
+type MachineAddress struct {
+	// Address is the bare IP, e.g. 203.0.113.10.
+	Address string `json:"address"`
+	// PrefixLength is the length of the address's network prefix.
+	PrefixLength int32 `json:"prefixLength"`
+	// Family is IPv4 or IPv6.
+	Family string `json:"family"`
+	// Primary marks the server's primary address of its family.
+	Primary bool `json:"primary,omitempty"`
 }
 
 // OS states of a Machine, as status.operatingSystem.state says.

@@ -32,6 +32,7 @@ import '../server-page.css';
 export { RecordHeader, ServerHeader } from './header';
 export { IdentityCard } from './identity';
 export { LocationCard } from './location';
+export { AddressTable } from './network';
 export { OperationBanner, OperationBannerRow, serverOperationsHref } from './operation-banner';
 export { blank, CardTable, cardId, CollapsibleCard, Facts, HEALTH_KEY, Missing, muted, NONE, or, serverCardId, tally, usePlace, type CardScope, type Column } from './shared';
 

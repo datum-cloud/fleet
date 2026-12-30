@@ -85,6 +85,12 @@ and Installation identifies an OS incarnation. Managed NodeClaim identity stays
 above allocation. These identities and lifetimes remain separate. Standalone
 and managed consumers use the same allocator and installation contract.
 
+A server's host IP addresses are inventory facts: the importer writes them on
+the Device's `spec.addresses`, and the Machine status writers copy them to
+`status.addresses` of the Machine bound to it, for as long as it holds the
+server. `status.network` is separate and reports attachments a network owner
+made; nothing fills it from inventory.
+
 Metal is the common public contract, independent of provider implementation.
 Fleet is optional for fulfillment. Allocations retain accepted offering identity,
 contract/profile and installation/management capabilities. Catalog or assignment

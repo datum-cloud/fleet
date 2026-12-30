@@ -315,6 +315,7 @@ spec:
     - {name: Requested Memory, type: string, jsonPath: .status.requestedHardware.memory.capacity, description: Exact installed memory pinned from the MachineProfile}
     - {name: Network, type: string, jsonPath: '.status.network.interfaces[0].network.name'}
     - {name: Address, type: string, jsonPath: '.status.network.interfaces[0].addresses[?(@.primary==true)].address'}
+    - {name: Host Address, type: string, jsonPath: '.status.addresses[0].address', description: The server's primary host address from its inventory record}
     - {name: Profile, type: string, priority: 1, jsonPath: .spec.machineProfileRef.name}
     - {name: Allocated CPU, type: integer, priority: 1, jsonPath: .status.allocatedHardware.hardware.cpu.cores, description: Physical cores of the assigned hardware}
     - {name: Allocated Memory, type: string, priority: 1, jsonPath: .status.allocatedHardware.hardware.memory.capacity, description: Installed memory of the assigned hardware}
@@ -545,6 +546,19 @@ spec:
                   interfaces:
                     type: array
                     items: {type: object, x-kubernetes-preserve-unknown-fields: true}
+              # The server's host addresses, copied from its inventory record.
+              addresses:
+                type: array
+                maxItems: 32
+                x-kubernetes-list-type: atomic
+                items:
+                  type: object
+                  required: [address, prefixLength, family]
+                  properties:
+                    address: {type: string, maxLength: 45}
+                    prefixLength: {type: integer, format: int32, minimum: 0, maximum: 128}
+                    family: {type: string, enum: [IPv4, IPv6]}
+                    primary: {type: boolean}
               power:
                 type: object
                 required: [state]

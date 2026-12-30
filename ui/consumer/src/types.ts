@@ -24,6 +24,7 @@ import {
   type PowerSource,
   type PowerView,
 } from '../../shared/machine-status';
+import { readMachineAddresses, type AddressView } from '../../shared/addresses';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   ADOPTED_REASONS,
@@ -38,7 +39,7 @@ import {
   type MachineWordKey,
 } from '../../shared/wording';
 
-export type { Condition, RawMachine };
+export type { AddressView, Condition, RawMachine };
 
 export type MachinePhase = 'Pending' | 'Bound' | 'Ready' | 'Releasing' | 'Rejected';
 
@@ -66,7 +67,12 @@ export interface Machine {
   cpu?: string;
   /** Requested memory pinned in status.requestedHardware; absent until resolved. */
   memory?: string;
-  /** Every interface address Fleet reports, in interface order. */
+  /**
+   * The server's own addresses (status.addresses): primary first, then IPv4
+   * before IPv6. Empty while the Machine holds no server.
+   */
+  serverAddresses: AddressView[];
+  /** Every address to find the Machine by: the server's own, then each interface's, once each. */
   addresses: string[];
   createdAt?: string;
   /** Tells this Machine from an earlier one of the same name. */
@@ -160,6 +166,9 @@ export function toMachine(raw: RawMachine): Machine {
   // stays blank rather than falling back to the profile or allocation.
   const requested = raw.status?.requestedHardware;
   const cpu = [requested?.cpu?.cores && `${requested.cpu.cores} cores`, requested?.cpu?.architecture];
+  const held = hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware });
+  // An address read before the server was taken back is no longer this machine's.
+  const serverAddresses = held ? readMachineAddresses(raw.status?.addresses) : [];
   return {
     name: raw.metadata.name,
     phase,
@@ -169,14 +178,15 @@ export function toMachine(raw: RawMachine): Machine {
     location: raw.spec.locationRef.name,
     powerIntent: raw.spec.powerState,
     // What was last read of a server says nothing once the Machine has none.
-    ...(hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware }) && {
+    ...(held && {
       powerObserved: raw.status?.power?.state ? currentPower(readPower(raw, Date.now())) : undefined,
       powerSource: powerSource(raw),
     }),
     os: readOsStatus(raw.status?.operatingSystem),
     cpu: cpu.filter(Boolean).join(' · ') || undefined,
     memory: requested?.memory?.capacity,
-    addresses: (raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses),
+    serverAddresses,
+    addresses: [...new Set([...serverAddresses.map((a) => a.address), ...(raw.status?.network?.interfaces ?? []).flatMap(interfaceAddresses)])],
     createdAt: raw.metadata.creationTimestamp,
     uid: raw.metadata.uid,
     word,

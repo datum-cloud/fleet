@@ -22,7 +22,7 @@ import type { DetailHelpers, DetailView } from './inventory-record-detail';
 import { drawWords } from './power-feed-path';
 import { readingWords, useTelemetry } from './power-telemetry';
 import { ServerHistory } from './server-history';
-import { AllOperations, blank, CardTable, cardId, CollapsibleCard, Facts, HEALTH_KEY, IdentityCard, LocationCard, muted, NONE, or, RecordHeader } from './server-cards';
+import { AddressTable, AllOperations, blank, CardTable, cardId, CollapsibleCard, Facts, HEALTH_KEY, IdentityCard, LocationCard, muted, NONE, or, RecordHeader } from './server-cards';
 import { SiteSection } from './site-page';
 import './server-page.css';
 
@@ -100,17 +100,18 @@ function OutletsCard({ device, helpers }: { device: RawDevice; helpers: DetailHe
   </SiteSection>;
 }
 
-/** The management address and provider host, when recorded, with the BMC's state. */
+/** The management address and provider host, when recorded, with the BMC's state, then the Device's addresses. */
 function ManagementCard({ device }: { device: RawDevice }) {
   const M = W.management;
   const { bmc, providerHostRef } = device.spec;
-  if (!bmc && !providerHostRef) return null;
+  if (!bmc && !providerHostRef && !device.spec.addresses?.length) return null;
   return <SiteSection id={cardId('device', 'management')} title={M.title} testId="fleet-plugin-device-management">
     <Facts rows={[
       { label: M.address, value: or(bmc?.endpoint && <code className="break-all text-xs">{bmc.endpoint}</code>) },
       ...(providerHostRef ? [{ label: M.providerHost, value: <code className="break-all text-xs">{`${providerHostRef.system}/${providerHostRef.type}/${providerHostRef.id}`}</code> }] : []),
       ...(device.status?.conditions?.length ? [{ label: M.bmc, value: <dl className="contents"><BmcChip device={device} /></dl> }] : []),
     ]} />
+    <AddressTable device={device} className="border-t" />
   </SiteSection>;
 }
 

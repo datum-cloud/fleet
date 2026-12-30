@@ -3,6 +3,7 @@ import { useQueries } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { Link } from 'react-router';
 import type { RawDevice } from '../../inventory';
+import { cidr, readDeviceAddresses } from '../../../../shared/addresses';
 import { hostNics, linkState, speedWords } from '../../lib/device-discovery';
 import { interfaceAddresses } from '../../lib/device-connections';
 import { portTraffic, readTraffic } from '../../lib/network-traffic';
@@ -38,6 +39,21 @@ function useUplinkTraffic(rows: UplinkRow[] | undefined): (row: UplinkRow) => st
 }
 
 /**
+ * The server's addresses as the provider's inventory records them: address and
+ * prefix with a muted Primary mark, then the interface. Nothing when none are
+ * recorded.
+ */
+export function AddressTable({ device, className }: { device: RawDevice; className?: string }) {
+  const N = W.network;
+  const addresses = readDeviceAddresses(device.spec.addresses);
+  if (!addresses.length) return null;
+  return <div className={className} data-testid="fleet-plugin-device-addresses"><CardTable label={N.addresses} rows={addresses} rowKey={row => cidr(row)} columns={[
+    { head: N.address, cell: row => <span className="inline-flex flex-wrap items-baseline gap-x-2"><code className="break-all text-xs">{cidr(row)}</code>{row.primary && <Text size="xs" textColor="muted">{N.primary}</Text>}</span> },
+    { head: N.interface, cell: row => row.interface, empty: row => !row.interface },
+  ]} /></div>;
+}
+
+/**
  * Every network port in one table: its MAC, the switch port its Cable reaches,
  * and the link and speed the BMC last reported, with switch traffic when
  * metrics report it. Without recorded ports, the spec interfaces and the
@@ -58,6 +74,7 @@ export function NetworkCard({ device, helpers }: { device: RawDevice; helpers: D
   const count = uplinks?.length ? uplinks.length : interfaces.length;
   return <SiteSection id={serverCardId('network')} title={N.title} count={count} testId="fleet-plugin-server-network">
     <div className="border-b px-4 py-3"><FactRows rows={[{ label: N.bmcAddress, value: or(device.spec.bmc?.endpoint && <code className="break-all text-xs">{device.spec.bmc.endpoint}</code>) }]} /></div>
+    <AddressTable device={device} className="border-b" />
     {!uplinks && <Text as="p" size="sm" textColor="muted" className="border-b px-4 py-2">{N.peersUnknown}</Text>}
     {uplinks?.length ? <CardTable label={N.ports} rows={uplinks} rowKey={row => row.componentID} columns={[
       { head: N.port, cell: row => <span className="font-medium">{row.port}</span> },

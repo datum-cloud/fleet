@@ -26,6 +26,16 @@ the customer service, inventory, and intended coordination contracts.
 | Managed clusters | Coordinate membership, logical node identity, replacement, and bounded rollouts | [Cluster lifecycle](../proposals/fleet-management/cluster-lifecycle.md) |
 | Platform node services | Place and update services on managed nodes and report their readiness | [Node services](../proposals/fleet-management/node-services.md) |
 
+## Server addresses
+
+A customer connects to the server behind a Machine at the addresses in the
+Machine's `status.addresses`. They come from the provider's inventory, such as
+NetBox, through the inventory importer, not from a network service: Fleet
+copies them from the server's inventory record and updates them when that
+record changes. `status.network` is reserved for attachments a network owner,
+such as NSO, makes for the Machine's requested interfaces. See
+[implementation status](../development/README.md#requested-hardware).
+
 ## Follow a user journey
 
 - **Standalone machine consumer:** Read the

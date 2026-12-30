@@ -323,6 +323,18 @@ and MachineCapacity keep theirs. The CRD prunes any field other than `name`,
 refuses two boot drives. Bays and drive health are not implemented. See
 [drives](../enhancements/machine-lifecycle/README.md#drives).
 
+The same two writers set `status.addresses` from the bound Device's
+`spec.addresses`, read from the Device on every pass rather than from the
+allocation. A Device change already wakes the consumer's Machines, so a
+renumbering shows without a Machine event. Each address becomes a bare IP, a
+prefix length, a family and the primary mark; the source interface name stays
+on the Device. The list is sorted primary first, then IPv4 before IPv6, then by
+address, so an unchanged list writes nothing. It is set on every Machine that
+holds a server, adopted and allocation-only ones included, and cleared once
+the Machine holds no server or its release starts. `status.network` stays the
+network owner's attachment report and is not filled from it.
+`datumctl get machines` shows the first address in its Host Address column.
+
 While a deleted Machine's release runs, the synthetic staging handler also
 writes `status.release.erase.step` and each listed drive's `erase` from the
 allocation's current release wipe, by drive name. It copies the wipe's
@@ -1119,6 +1131,15 @@ form `https://IPv4:port`, the one BMC discovery contacts, with no credentials,
 path, query, or fragment. Device status has one writer, read-only
 [BMC discovery](../operations/bmc-discovery.md); every other kind's status is
 reserved and has no writer.
+
+A Device's `spec.addresses` lists the server's host IP addresses as the
+inventory source records them, each in canonical CIDR form with host bits, its
+family, an optional source interface name and a primary mark. The importer is
+its only writer. Unlike identity it is mutable, so a renumbering in the source
+updates it. CEL accepts at most 32 addresses, each once, requires the family to
+match the address, and allows at most one primary per family. Like any Device
+spec change, an update moves the Device's generation, so BMC discovery reads
+the server again before custody admits new work on it.
 No metal role grants inventory access.
 
 The staff portal plugin's Inventory tab pages through the nine kinds with Go

@@ -1,11 +1,12 @@
 import { driveSummary, formatDrive, totalStorage, type Drive, type ServerHardware } from '../hardware';
-import { useNow } from '../../../shared/ui';
+import { primaryAddress, type AddressView } from '../../../shared/addresses';
+import { CopyButton, useNow } from '../../../shared/ui';
 import { elapsedMs, formatElapsed, hasServer, isExistingSystem, machineHold, serverComing, serverGone, type MachineDetail } from '../types';
 import { INSTALL_WORDS, MACHINE_PAGE_WORDS } from '../../../shared/wording';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 import { SpinnerIcon } from '@datum-cloud/datum-ui/icons';
 import { Tooltip } from '@datum-cloud/datum-ui/tooltip';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 
 const WORDS = MACHINE_PAGE_WORDS.server;
 const HOLD = MACHINE_PAGE_WORDS.hold;
@@ -53,13 +54,29 @@ export function ServerFront({ drives, lit, ghost }: { drives: Drive[]; lit: bool
   );
 }
 
-function Figure({ label, value, note }: { label: string; value?: string; note?: string }) {
+function Figure({ label, value, note, mono, action }: {
+  label: string;
+  value?: string;
+  note?: string;
+  /** An address, set in the code face. */
+  mono?: boolean;
+  /** Beside the value, such as Copy. */
+  action?: ReactNode;
+}) {
+  const shown = <span className={`text-xl font-semibold wrap-anywhere${mono ? ' font-mono' : ''}`}>{value}</span>;
   return (
     <div className="flex min-w-0 flex-col gap-1" data-testid={`fleet-plugin-figure-${label.toLowerCase()}`}>
       <dt className="text-muted-foreground text-xs">{label}</dt>
       <dd className="flex min-w-0 flex-col gap-1">
         {value ? (
-          <span className="text-xl font-semibold wrap-anywhere">{value}</span>
+          action ? (
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              {shown}
+              {action}
+            </span>
+          ) : (
+            shown
+          )
         ) : (
           <span className="text-muted-foreground text-sm">{WORDS.notReported}</span>
         )}
@@ -69,12 +86,14 @@ function Figure({ label, value, note }: { label: string; value?: string; note?: 
   );
 }
 
-function Figures({ hardware, requested, connected }: {
+function Figures({ hardware, requested, connected, address }: {
   hardware?: ServerHardware;
   /** The hardware is what was asked for, not a server's own. */
   requested: boolean;
   /** Ports with a network attached; absent before any is. */
   connected?: number;
+  /** The address to connect to; the Network figure shows it in place of the port count. */
+  address?: AddressView;
 }) {
   const note = requested ? WORDS.requested : undefined;
   const drives = hardware?.drives ?? [];
@@ -92,7 +111,17 @@ function Figures({ hardware, requested, connected }: {
         note={hardware?.memory && (requested ? WORDS.requested : WORDS.dedicated)}
       />
       <Figure label={WORDS.storage} value={total ?? count} note={total ? count : count && note} />
-      <Figure label={WORDS.network} value={ports} note={ports && connected ? WORDS.connected(connected) : undefined} />
+      {address ? (
+        <Figure
+          label={WORDS.network}
+          value={address.address}
+          mono
+          action={<CopyButton value={address.address} />}
+          note={[ports, ports && connected && WORDS.connected(connected)].filter(Boolean).join(' · ') || undefined}
+        />
+      ) : (
+        <Figure label={WORDS.network} value={ports} note={ports && connected ? WORDS.connected(connected) : undefined} />
+      )}
     </dl>
   );
 }
@@ -155,7 +184,12 @@ export function ServerCard({ machine }: { machine: MachineDetail }) {
             {WORDS.hardwarePending}
           </p>
         )}
-        <Figures hardware={hardware ?? machine.requested} requested={!hardware} connected={connected || undefined} />
+        <Figures
+          hardware={hardware ?? machine.requested}
+          requested={!hardware}
+          connected={connected || undefined}
+          address={held ? primaryAddress(machine.serverAddresses) : undefined}
+        />
       </CardContent>
     </Card>
   );

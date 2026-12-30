@@ -1297,7 +1297,8 @@ function (see [Device page cards](#device-page-cards-implemented-in-the-ui)).
   - Network: the BMC address, then each recorded port with the switch port its
     Cable reaches, and the link, speed and switch traffic when reported. When
     the ports carry no MAC, the interfaces follow with their MAC, link and
-    speed. Host IP addresses are not recorded on the Device.
+    speed. Host IP addresses come from the Device's `spec.addresses`, which
+    the inventory importer writes.
   - Lifecycle: stage and how long, held by, customer, project, allocation and
     the Device's own lifecycle, then the sale record as label and value rows:
     the OS first (see
