@@ -36,7 +36,20 @@ export const HISTORY_ROWS = 8;
 const PAGE_SIZE = HISTORY_ROWS * 3;
 // The activity API caps one query at 30 days (and keeps 60), so reach as far
 // back as it allows instead of the 7-day default.
-const TIME_RANGE: ActivityTimeRange = { start: 'now-30d' };
+const MAX_RANGE: ActivityTimeRange = { start: 'now-30d' };
+const DAY_MS = 86_400_000;
+// A request's entry can be stamped a little before the object it created.
+const CREATE_MARGIN_MS = 60_000;
+
+/**
+ * From the Machine's creation, within the last 30 days. The filter also finds
+ * entries by the Machine's name, so an earlier Machine of the same name stays
+ * out.
+ */
+export function historyRange(createdAt: string | undefined, now = Date.now()): ActivityTimeRange {
+  const from = Date.parse(createdAt ?? '') - CREATE_MARGIN_MS;
+  return from > now - 30 * DAY_MS ? { start: new Date(from).toISOString() } : MAX_RANGE;
+}
 // Datum's results are system activity, so none is hidden.
 const FILTERS: ActivityFilters = { kinds: MACHINE_ACTIVITY_KINDS, changeSource: 'all' };
 
@@ -72,7 +85,8 @@ export function MachineHistory({
   const navigate = useNavigate();
   const scope = useMemo<ActivityScope>(() => ({ type: 'project', projectId }), [projectId]);
   const installationUIDs = (installs ?? []).filter((install) => belongsTo(machine, install)).flatMap((install) => (install.uid ? [install.uid] : []));
-  const extra = machine.uid ? machineActivityFilter(machine.uid, installationUIDs) : undefined;
+  const extra = machine.uid ? machineActivityFilter({ name: machine.name, uid: machine.uid }, installationUIDs) : undefined;
+  const timeRange = useMemo(() => historyRange(machine.createdAt), [machine.createdAt]);
   const viewer = useMemo<ActivityCurrentUser | undefined>(
     () => (currentUser?.uid || currentUser?.email ? { uid: currentUser.uid, email: currentUser.email } : undefined),
     [currentUser?.uid, currentUser?.email]
@@ -83,7 +97,7 @@ export function MachineHistory({
     scope,
     filters: FILTERS,
     extra,
-    timeRange: TIME_RANGE,
+    timeRange,
     pageSize: PAGE_SIZE,
     paginate: false,
     live: true,
@@ -113,7 +127,7 @@ export function MachineHistory({
           extra={extra}
           lockedFilters={FILTERS}
           defaultFilters={FILTERS}
-          defaultTimeRange={TIME_RANGE}
+          defaultTimeRange={timeRange}
           pageSize={PAGE_SIZE}
           defaultLive
           feed={feed}

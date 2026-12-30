@@ -113,22 +113,25 @@ export function fixtureActivities(): Activity[] {
   for (const raw of fixtureMachines.list()) {
     const { name, uid, creationTimestamp, deletionTimestamp } = raw.metadata;
     const machine = { kind: 'Machine', name, uid };
-    const own = link(name, machine);
-    out.push(entry('audit', at(creationTimestamp), `${ALICE.name} requested ${name}`, machine, [userLink(ALICE), own], ALICE));
+    // A request names the Machine from the audit's objectRef, which has no UID.
+    const named = { kind: 'Machine', name };
+    const own = link(name, named);
+    out.push(entry('audit', at(creationTimestamp), `${ALICE.name} requested ${name}`, named, [userLink(ALICE), own], ALICE));
     const mine = installs.filter((install) => install.status?.machineUID === uid);
     mine.forEach((install, index) => out.push(...installEntries(machine, install, index % 2 ? BOB : ALICE)));
     if (raw.status?.power?.observedAt) {
-      out.push(entry('audit', at(raw.status.power.observedAt, -120), `${BOB.name} set the power of ${name} to ${raw.status.power.state}`, machine, [userLink(BOB), own], BOB));
+      out.push(entry('audit', at(raw.status.power.observedAt, -120), `${BOB.name} set the power of ${name} to ${raw.status.power.state}`, named, [userLink(BOB), own], BOB));
     }
     if (deletionTimestamp) {
-      out.push(entry('audit', at(deletionTimestamp), `${ALICE.name} started a release of ${name}`, machine, [userLink(ALICE), own], ALICE));
+      out.push(entry('audit', at(deletionTimestamp), `${ALICE.name} started a release of ${name}`, named, [userLink(ALICE), own], ALICE));
     }
   }
   return out.sort((a, b) => Date.parse(b.metadata.creationTimestamp ?? '') - Date.parse(a.metadata.creationTimestamp ?? ''));
 }
 
-// The UIDs a Machine's History filter names (ui/shared/machine-activity.ts).
+// The UIDs and Machine name a Machine's History filter names (ui/shared/machine-activity.ts).
 const filterUIDs = (filter: string | undefined) => new Set([...(filter ?? '').matchAll(/'([^']*)' in spec\.relatedUIDs/g)].map((m) => m[1]));
+const filterName = (filter: string | undefined) => /spec\.resource\.kind == 'Machine' && spec\.resource\.name == '([^']*)'/.exec(filter ?? '')?.[1];
 
 function relatedUIDs(activity: Activity): string[] {
   const { resource, related = [], links = [] } = activity.spec;
@@ -140,7 +143,9 @@ export function fixtureActivityClient(activities: () => Activity[] = fixtureActi
   return {
     list: async ({ filter, limit }: ActivityListRequest) => {
       const uids = filterUIDs(filter);
-      const items = activities().filter((activity) => !uids.size || relatedUIDs(activity).some((uid) => uids.has(uid)));
+      const name = filterName(filter);
+      const named = (activity: Activity) => activity.spec.resource.kind === 'Machine' && activity.spec.resource.name === name;
+      const items = activities().filter((activity) => !uids.size || named(activity) || relatedUIDs(activity).some((uid) => uids.has(uid)));
       return { items: items.slice(0, limit) };
     },
   };

@@ -59,14 +59,14 @@ who asked. Nothing about a released Machine stays readable. The
 
 Status: the request sentences of the Machine and Installation policies, the
 event rules, the install, replace, erase and release result Events, and the
-cloud portal's History feed with the install and release fold are
-**implemented and tested**; see [result
-entries](../../development/activity-policies.md#result-entries). Proposed:
-the label stamp in admission (request sentences name the image until it
-lands), the remaining result reasons, "Datum" in the provider kinds' policies,
-the restart fold, and the spinner on a row that still runs. Datum writes core/v1 Events, which the Activity service
-reads as it reads `events.k8s.io/v1` ones; the event rules match the reporter
-through `actor`, which both shapes set.
+cloud portal's History feed with the install and release fold are **implemented
+and tested**; see [result
+entries](../../development/activity-policies.md#result-entries). Proposed: the
+label stamp in admission (request sentences name the image until it lands), the
+remaining result reasons, "Datum" in the provider kinds' policies, the restart
+fold, and the spinner on a row that still runs. Datum writes core/v1 Events,
+which the Activity service reads as it reads `events.k8s.io/v1` ones; the event
+rules match the reporter through `actor`, which both shapes set.
 
 ## Motivation
 

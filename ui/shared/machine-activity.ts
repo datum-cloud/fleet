@@ -35,14 +35,22 @@ export const MACHINE_ACTIVITY_KINDS = ['Machine', 'Installation'];
 
 const cel = (value: string) => `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 
+export interface MachineRef {
+  name: string;
+  uid: string;
+}
+
 /**
  * The CEL that finds a Machine's entries: any that names the Machine's UID or
- * one of its installs' UIDs in `spec.relatedUIDs`. An install's request names
- * the Machine without its UID, so it is found by the install's own.
+ * one of its installs' UIDs in `spec.relatedUIDs`, or that is about the
+ * Machine by name. A request's resource comes from the audit's objectRef,
+ * which carries no UID for a create or a delete, and an install's request
+ * names the Machine without its UID, so it is found by the install's own.
  */
-export function machineActivityFilter(machineUID: string, installationUIDs: readonly string[] = []): string {
-  const uids = [machineUID, ...[...new Set(installationUIDs)].filter((uid) => uid && uid !== machineUID).sort()];
-  return uids.map((uid) => `${cel(uid)} in spec.relatedUIDs`).join(' || ');
+export function machineActivityFilter(machine: MachineRef, installationUIDs: readonly string[] = []): string {
+  const uids = [machine.uid, ...[...new Set(installationUIDs)].filter((uid) => uid && uid !== machine.uid).sort()];
+  const byName = `(spec.resource.kind == 'Machine' && spec.resource.name == ${cel(machine.name)})`;
+  return [...uids.map((uid) => `${cel(uid)} in spec.relatedUIDs`), byName].join(' || ');
 }
 
 const isEvent = (entry: ActivityEntry) => entry.spec.origin?.type === 'event';
@@ -60,7 +68,8 @@ function requestedInstallation(entry: ActivityEntry): ActivityResource | undefin
   return { ...entry.spec.resource, uid: entry.spec.resource.uid ?? linked?.uid, name: entry.spec.resource.name || linked?.name || '' };
 }
 
-const sameInstallation = (a: ActivityResource, b: ActivityResource) => (a.uid && b.uid ? a.uid === b.uid : !!a.name && a.name === b.name);
+// By UID where both carry one, else by name: a request's resource often has no UID.
+const sameResource = (a: ActivityResource, b: ActivityResource) => (a.uid && b.uid ? a.uid === b.uid : !!a.name && a.name === b.name);
 
 // The actor's link where the sentence opens with it.
 function leadingActorLink(entry: ActivityEntry) {
@@ -104,9 +113,9 @@ export function foldMachineActivity<T extends ActivityEntry>(entries: readonly T
     if (used.has(entry)) continue;
     if (isEvent(entry)) {
       const installation = entry.spec.related?.find(isInstallation);
-      if (installation && done.some((d) => sameInstallation(d, installation))) continue;
+      if (installation && done.some((d) => sameResource(d, installation))) continue;
       if (installation) done.push(installation);
-      const request = installation && requests.find((r) => !used.has(r.entry) && r.installation && sameInstallation(r.installation, installation))?.entry;
+      const request = installation && requests.find((r) => !used.has(r.entry) && r.installation && sameResource(r.installation, installation))?.entry;
       if (request) {
         used.add(request);
         rows.push(folded(request, entry));
@@ -114,7 +123,7 @@ export function foldMachineActivity<T extends ActivityEntry>(entries: readonly T
       }
       if (RELEASED.test(entry.spec.summary)) {
         // The newest release request before the result.
-        const release = entries.find((r) => !used.has(r) && !isEvent(r) && r.spec.resource.uid === entry.spec.resource.uid && RELEASE_REQUEST.test(r.spec.summary) && time(r) <= time(entry));
+        const release = entries.find((r) => !used.has(r) && !isEvent(r) && sameResource(r.spec.resource, entry.spec.resource) && RELEASE_REQUEST.test(r.spec.summary) && time(r) <= time(entry));
         if (release) {
           used.add(release);
           const actor = leadingActorLink(release);

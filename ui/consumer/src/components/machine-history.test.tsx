@@ -1,7 +1,7 @@
 // The Machine page's History card: the platform's Activity feed over the
 // fixture activity, which has the sentences Fleet's ActivityPolicies write.
 
-import { MachineHistory } from './machine-history';
+import { historyRange, MachineHistory } from './machine-history';
 import { fixtureActivities, fixtureActivityClient, FIXTURE_VIEWER } from '../lib/activity-fixtures';
 import { fixtureMachines } from '../lib/fixtures';
 import { fixtureInstallList } from '../lib/install-fixtures';
@@ -73,14 +73,16 @@ describe('the history card', () => {
     expect(await rows()).toContainEqual(expect.stringContaining('You started a Debian 12 install on os-failed · Install interrupted'));
   });
 
-  it("asks for the Machine's entries and its installs', over 30 days, all sources", async () => {
+  it("asks for the Machine's entries and its installs', since it was created, all sources", async () => {
     const { client, requests } = recording(async () => ({ items: [] }));
     show('os-reinstalled', { client });
     await waitFor(() => expect(requests).toHaveLength(1));
     const [request] = requests;
     expect(request.scope).toEqual({ type: 'project', projectId: 'project-a' });
-    expect(request.startTime).toBe('now-30d');
+    expect(request.startTime).toBe(historyRange(machineOf('os-reinstalled').createdAt).start);
+    expect(request.startTime).not.toBe('now-30d');
     expect(request.filter).toContain("'uid-os-reinstalled' in spec.relatedUIDs");
+    expect(request.filter).toContain("(spec.resource.kind == 'Machine' && spec.resource.name == 'os-reinstalled')");
     expect(request.filter).toContain("'uid-os-reinstalled-a1' in spec.relatedUIDs || 'uid-os-reinstalled-a2' in spec.relatedUIDs");
     expect(request.filter).toContain("spec.resource.kind == 'Machine' || spec.resource.kind == 'Installation'");
     expect(request.filter).not.toContain('changeSource');
@@ -96,7 +98,7 @@ describe('the history card', () => {
     view.unmount();
     show('os-reinstalled', { client, installs: [], installsRead: true });
     await waitFor(() => expect(requests).toHaveLength(1));
-    expect(requests[0].filter).toContain("('uid-os-reinstalled' in spec.relatedUIDs)");
+    expect(requests[0].filter).toContain("('uid-os-reinstalled' in spec.relatedUIDs || (spec.resource.kind == 'Machine'");
   });
 
   it('says nothing was recorded when the feed is empty', async () => {
@@ -140,6 +142,17 @@ describe('the history card', () => {
     const name = fixtureActivities().find((a) => a.spec.summary === 'bob@example.com reinstalled Ubuntu 24.04 on os-reinstalled')?.metadata.name;
     fireEvent.click(within(card()).getByRole('button', { name: /reinstalled Ubuntu 24.04/ }));
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/project/project-a/activity?activity=${name}`));
+  });
+});
+
+describe('historyRange', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  it('starts a minute before the Machine was created', () => {
+    expect(historyRange('2026-12-20T12:00:00Z', now)).toEqual({ start: '2026-12-20T11:59:00.000Z' });
+  });
+  it('reaches back 30 days at most, or when the creation time is unknown', () => {
+    expect(historyRange('2026-10-01T00:00:00Z', now)).toEqual({ start: 'now-30d' });
+    expect(historyRange(undefined, now)).toEqual({ start: 'now-30d' });
   });
 });
 

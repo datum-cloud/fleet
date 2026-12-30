@@ -38,14 +38,17 @@ const newestFirst = (entries: ActivityEntry[]) => [...entries].sort((a, b) => Da
 const summaries = (entries: ActivityEntry[]) => entries.map((e) => e.spec.summary);
 
 describe('machineActivityFilter', () => {
-  it("names the Machine's UID and each install's, once and in a stable order", () => {
-    expect(machineActivityFilter('uid-web-1', ['uid-b', 'uid-a', 'uid-b', ''])).toBe(
-      "'uid-web-1' in spec.relatedUIDs || 'uid-a' in spec.relatedUIDs || 'uid-b' in spec.relatedUIDs"
+  it("names the Machine's UID and each install's, once and in a stable order, then the Machine by name", () => {
+    expect(machineActivityFilter({ name: 'web-1', uid: 'uid-web-1' }, ['uid-b', 'uid-a', 'uid-b', ''])).toBe(
+      "'uid-web-1' in spec.relatedUIDs || 'uid-a' in spec.relatedUIDs || 'uid-b' in spec.relatedUIDs" +
+        " || (spec.resource.kind == 'Machine' && spec.resource.name == 'web-1')"
     );
   });
 
-  it('quotes a UID so it cannot end the string', () => {
-    expect(machineActivityFilter("a'b")).toBe("'a\\'b' in spec.relatedUIDs");
+  it('quotes a UID and a name so neither can end the string', () => {
+    expect(machineActivityFilter({ name: "w'1", uid: "a'b" })).toBe(
+      "'a\\'b' in spec.relatedUIDs || (spec.resource.kind == 'Machine' && spec.resource.name == 'w\\'1')"
+    );
   });
 });
 
@@ -101,6 +104,17 @@ describe('foldMachineActivity', () => {
     expect(summaries(rows)).toEqual(['Datum erased the disks of web-1', 'alice@example.com released web-1']);
     expect(rows[1].spec.links?.[0]).toEqual(aliceLink);
     expect(rows[1].spec.actor).toEqual(ALICE);
+  });
+
+  it("pairs a release request named without the Machine's UID, and not another Machine's", () => {
+    const named = { ...MACHINE, uid: undefined };
+    const other = entry(0, 'alice@example.com started a release of web-2', { resource: { ...named, name: 'web-2' }, links: [aliceLink] });
+    const release = entry(1, 'alice@example.com started a release of web-1', { resource: named, links: [aliceLink, { marker: 'web-1', resource: named }] });
+    const released = system(30, 'Datum released web-1');
+    expect(summaries(foldMachineActivity(newestFirst([other, release, released])))).toEqual([
+      'alice@example.com released web-1',
+      'alice@example.com started a release of web-2',
+    ]);
   });
 
   it('leaves every other entry as written', () => {

@@ -68,8 +68,8 @@ From the top:
    Without a server no power state shows, here, in the server card or in the
    list, even if Fleet still reports one. History is the platform's Activity
    feed (datum-ui `Activity`, which the portal shares lazily), compact under day
-   headers, with the last 30 days of entries about the Machine or one of its
-   installs. The sentences are the ones Fleet's ActivityPolicies write. Each
+   headers, with the entries about the Machine or one of its installs since it
+   was created, at most 30 days back. The sentences are the ones Fleet's ActivityPolicies write. Each
    operation is one row: an install's request folds into its result, which
    already names the requester and adds an outcome other than success ("· Install
    failed"), and a release reads "You released web-1". The customer's own entries
