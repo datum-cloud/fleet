@@ -2,6 +2,7 @@ import { federation } from '@module-federation/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
 import { assertFixtureMode } from './scripts/fixture-mode';
+import { sharedPackages } from '../shared/vite-shared-packages';
 
 // The host (cloud-portal) loads this remote via @module-federation/runtime and
 // provides react / react-dom / react-router / @tanstack/react-query and the
@@ -32,6 +33,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
       minify: false,
     },
     plugins: [
+      sharedPackages(import.meta.dirname),
       react(),
       federation({
         // MUST equal the manifest `name`; the host keys the remote by this id.
