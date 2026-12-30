@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readDeviceOperationOutcome, readDeviceOperationSteps } from '../../../shared/machine-status';
 import type { DeviceCustody } from '../../../shared/fleet-api';
 import { fixtureDeviceOperations, type DeviceOperationFixture } from './operation-fixtures';
-import { custodyOperation, deviceOperationStatus, operationRecord } from './operations';
+import { OPERATION_KINDS, custodyOperation, deviceOperationStatus, fetchOperations, operationRecord, operationView } from './operations';
 
 const NOW = Date.parse('2026-12-10T12:00:00Z');
 const fixtures = fixtureDeviceOperations(NOW);
@@ -17,6 +17,7 @@ const ENDED: [DeviceOperationFixture, string, string, string][] = [
   ['unknown', 'Unknown', 'Result unknown', 'muted'],
   ['stopped', 'Stopped', 'Stopped', 'muted'],
   ['cancelled', 'Cancelled', 'Cancelled', 'muted'],
+  ['bmcReset', 'Succeeded', 'Succeeded', 'success'],
 ];
 
 describe('deviceOperationStatus: the record as the shared readers take it', () => {
@@ -99,5 +100,30 @@ describe('the shared readers on the adapter', () => {
     expect(steps).toMatchObject({ current: -1, omitted: 2, stalled: false, overdue: false, deadline: undefined });
     expect(steps.steps.map((s) => s.state)).toEqual(['Done', 'Done', 'Done', 'Failed', 'Failed']);
     expect(readDeviceOperationSteps(status('unknown'), NOW)!.steps.at(-1)?.state).toBe('Unknown');
+  });
+
+  it('reads a BMC reset, which declares no steps, by its outcome alone', () => {
+    expect(readDeviceOperationSteps(status('bmcReset'), NOW)).toBeUndefined();
+  });
+});
+
+describe('DeviceBMCReset', () => {
+  it('is an operation kind, read and named like the others', () => {
+    expect(OPERATION_KINDS).toContain('DeviceBMCReset');
+    const view = operationView(record('bmcReset'), NOW);
+    expect(view).toMatchObject({ running: false, kindLabel: 'BMC reset', phaseLabel: 'Succeeded' });
+    const custody = { metadata: { name: 'node7' }, spec: { deviceRef: { name: 'node7' }, activeOperation: { kind: 'DeviceBMCReset', name: 'node7-bmcreset-2', phase: 'Dispatched' } } } as unknown as DeviceCustody;
+    expect(operationView(custodyOperation(custody)!, NOW).kindLabel).toBe('Resetting BMC');
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('marks only BMC resets unreadable when their list is denied', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url.includes('/devicebmcresets')
+      ? Response.json({ error: 'Permission denied' }, { status: 403 })
+      : Response.json({ data: { items: url.includes('/devicewipes?') ? [fixtures.running.raw] : [] } })));
+    const read = await fetchOperations();
+    expect(read.unreadable).toEqual(['DeviceBMCReset']);
+    expect(read.records.map((r) => r.name)).toEqual(['node7-wipe-run1']);
   });
 });

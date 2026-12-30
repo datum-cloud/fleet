@@ -1335,7 +1335,7 @@ and `server-page-history`.
 - **Operations (slice P4).** A Server page's Recent operations card reads
   each operation through `operationView` (`lib/operations.ts`), the same
   reading as the Servers list's Operation column and the Operations page. The
-  card reads the five operation kinds once (the same query as the Operations
+  card reads the six operation kinds once (the same query as the Operations
   page) and filters them to the Device. All servers and the Operations page are described in
   `ui/provider/README.md`.
 

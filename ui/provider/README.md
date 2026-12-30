@@ -429,10 +429,11 @@ Machine reads **In use**; API phase names stay in popovers.
   (`operations`, no rail item):
   every power operation, qualification (`DeviceCommissioning`), wipe
   (`DeviceWipe`, from a release or a wipe request), staff wipe request
-  (`DeviceWipeRequest`) and install (`DeviceInstallation`) that is
-  running or ended in the last 24 h, newest first, filtered by kind, facility
-  and request ID. A bulk batch running in this tab is one group above them,
-  and its power operations carry its request ID. One function, `operationView`
+  (`DeviceWipeRequest`), install (`DeviceInstallation`) and BMC reset
+  (`DeviceBMCReset`) that is running or ended in the last 24 h, newest
+  first, filtered by kind, facility and request ID. A bulk batch running in
+  this tab is one group above them, and its power operations carry its
+  request ID. One function, `operationView`
   in `lib/operations.ts`, reads an operation for the row's Operation column,
   the Server page's Recent operations card and the Operations page: "Qualifying · Sent to the
   site · 2 h 10 min", counted from when Fleet admitted it. Past the deadline
@@ -443,7 +444,7 @@ Machine reads **In use**; API phase names stay in popovers.
   `operationView` shows that state only for an operation that records an
   expected duration, and none does yet. The rows read the
   custody collection, one record per Device naming its active operation, every
-  10 s with one clock for every row; the five operation histories are read
+  10 s with one clock for every row; the six operation histories are read
   only while Operations is open. The Server page reads its Device's
   custody, which it already reads for power. A kind or a custody list that
   cannot be read is named, never shown as nothing running.

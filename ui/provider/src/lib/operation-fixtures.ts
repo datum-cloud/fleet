@@ -96,7 +96,7 @@ export function fixtureCustodyWithOperation(name: string, now = ANCHOR): DeviceC
 // ---- Status the shared readers take ----
 
 /** The synthetic device operations below, by what each shows. */
-export type DeviceOperationFixture = 'running' | 'stalled' | 'waiting' | 'succeeded' | 'failed' | 'refused' | 'interrupted' | 'unknown' | 'stopped' | 'cancelled';
+export type DeviceOperationFixture = 'running' | 'stalled' | 'waiting' | 'succeeded' | 'failed' | 'refused' | 'interrupted' | 'unknown' | 'stopped' | 'cancelled' | 'bmcReset';
 
 const STALLED = "Check the server's console.";
 const OVERDUE = 'Check the site.';
@@ -110,7 +110,8 @@ const raw = (name: string, device: string, now: number, startedMinutesAgo: numbe
 
 /**
  * One device operation per state the shared readers name: a run with kept
- * steps, a stalled one, one waiting for its site, and one per ended result. Each is the raw object, as the API
+ * steps, a stalled one, one waiting for its site, one per ended result, and a
+ * BMC reset, which declares no steps. Each is the raw object, as the API
  * writes it; operationRecord reads it. They are not in the preview's list.
  */
 export function fixtureDeviceOperations(now = ANCHOR): Record<DeviceOperationFixture, { kind: OperationKind; raw: RawOperation }> {
@@ -167,6 +168,10 @@ export function fixtureDeviceOperations(now = ANCHOR): Record<DeviceOperationFix
     cancelled: { kind: 'DeviceInstallation', raw: raw('ex1-install-cancel1', 'ex1', now, 700, {
       phase: 'Cancelled', finishedAt: at(now, 699),
       outcome: { result: 'Cancelled', cause: { reason: 'MachineGone', side: 'Customer', message: 'The machine was deleted before the install started.' }, diskEffect: 'NothingSent', diskProof: 'NotAdmitted', next: 'None' },
+    }) },
+    bmcReset: { kind: 'DeviceBMCReset', raw: raw('node7-bmcreset-1', 'node7', now, 15, {
+      ...ended(15, 20, 10), phase: 'Succeeded',
+      outcome: { result: 'Succeeded', next: 'None' },
     }) },
   };
 }

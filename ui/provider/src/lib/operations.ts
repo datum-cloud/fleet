@@ -1,6 +1,7 @@
 // Long-running operations (proposal slice P4): power operations,
 // qualifications (DeviceCommissioning), wipes (DeviceWipe, from a release or
-// a staff DeviceWipeRequest), wipe requests and installs (DeviceInstallation).
+// a staff DeviceWipeRequest), wipe requests, installs (DeviceInstallation)
+// and BMC resets (DeviceBMCReset).
 // A wipe request is no operation custody admits: it has its own phases
 // (Wiping while its wipes run) and no admission or deadline. Every kind carries the coordinator's
 // OperationStatus: its phase, when it was admitted, the deadline the
@@ -26,8 +27,8 @@ import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from 
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
 import { wasAdmitted } from './operation-admission';
 
-export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation';
-export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation'];
+export type OperationKind = 'DevicePowerOperation' | 'DeviceCommissioning' | 'DeviceWipe' | 'DeviceWipeRequest' | 'DeviceInstallation' | 'DeviceBMCReset';
+export const OPERATION_KINDS: OperationKind[] = ['DeviceCommissioning', 'DeviceInstallation', 'DeviceWipe', 'DeviceWipeRequest', 'DevicePowerOperation', 'DeviceBMCReset'];
 /** A phase of any kind: the operation phases, and a wipe request's Wiping. */
 export type RecordPhase = OperationPhase | 'Wiping';
 const PLURAL: Record<OperationKind, string> = {
@@ -36,6 +37,7 @@ const PLURAL: Record<OperationKind, string> = {
   DeviceWipe: 'devicewipes',
   DeviceWipeRequest: 'devicewiperequests',
   DeviceInstallation: 'deviceinstallations',
+  DeviceBMCReset: 'devicebmcresets',
 };
 
 // The status fields an ended or running operation carries for the shared
@@ -405,7 +407,7 @@ async function listKind(kind: OperationKind): Promise<OperationRecord[]> {
   return items.map((raw) => operationRecord(kind, raw));
 }
 
-/** Every operation of the five kinds; a kind that cannot be read is named, never shown as empty. */
+/** Every operation of the six kinds; a kind that cannot be read is named, never shown as empty. */
 export async function fetchOperations(): Promise<OperationsRead> {
   if (USE_FIXTURES) return { records: (await import('./operation-fixtures')).fixtureOperations(), unreadable: [] };
   const results = await Promise.allSettled(OPERATION_KINDS.map(listKind));
@@ -418,8 +420,8 @@ export async function fetchOperations(): Promise<OperationsRead> {
 export const OPERATIONS_QUERY_KEY = [PLUGIN_ID, 'operations', PROVIDER_PROJECT, INVENTORY_NAMESPACE] as const;
 
 /**
- * Every operation of the five kinds, for Servers › Operations only: it is
- * the whole history of five collections, so it is read while that tab is
+ * Every operation of the six kinds, for Servers › Operations only: it is
+ * the whole history of six collections, so it is read while that tab is
  * open, not for the rows.
  */
 export function useOperations(enabled = true) {
