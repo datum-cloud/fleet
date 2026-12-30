@@ -17,11 +17,11 @@ export function osStatusText(os: OsStatusView, withImage = true): string {
   return os.label;
 }
 
-function Tip({ tip, children }: { tip?: ReactNode; children: ReactNode }) {
+function Tip({ tip, children, className = 'inline-flex' }: { tip?: ReactNode; children: ReactNode; className?: string }) {
   if (!tip) return <>{children}</>;
   return (
     <Tooltip message={tip}>
-      <span className="inline-flex cursor-default" tabIndex={0}>
+      <span className={`${className} cursor-default`} tabIndex={0}>
         {children}
       </span>
     </Tooltip>
@@ -33,18 +33,21 @@ function Tip({ tip, children }: { tip?: ReactNode; children: ReactNode }) {
  * adds detail, never the only copy of it: the Machine page says what matters
  * as text too.
  */
-export function OsStatus({ os, withImage = true, tip, prominent = false }: {
+export function OsStatus({ os, withImage = true, tip, prominent = false, truncate = false }: {
   os: OsStatusView;
   withImage?: boolean;
   tip?: ReactNode;
   /** A settled state as the card's heading, on a page about the one Machine; muted text in a list. */
   prominent?: boolean;
+  /** A settled state ends in an ellipsis at its container's width, as in a list column. Keep the whole text in `tip`. */
+  truncate?: boolean;
 }) {
   const text = osStatusText(os, withImage);
   if (os.tone === 'settled') {
+    const cut = truncate ? ' block min-w-0 max-w-full truncate' : '';
     return (
-      <Tip tip={tip}>
-        <span className={prominent ? 'text-base font-semibold' : 'text-muted-foreground text-sm'} data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
+      <Tip tip={tip} className={truncate ? 'block min-w-0 max-w-full' : undefined}>
+        <span className={`${prominent ? 'text-base font-semibold' : 'text-muted-foreground text-sm'}${cut}`} data-testid="fleet-os-status" data-state={os.state} data-tone={os.tone}>
           {text}
         </span>
       </Tip>

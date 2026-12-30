@@ -11,18 +11,19 @@ list; the layout follows network-services-operator's NLB pages.
   profile's pinned cores and memory are in its tooltip. An **Address** column
   (the first interface address, the rest behind "+N") appears only when some
   Machine has an address. The status is the one the Machine's page shows,
-  without the power, which has its own column. Search matches the statuses shown
-  and the addresses. **Status**, **Location** and **Class** filters (datum-ui
-  `DataTable.SelectFilter`) offer the values the rows show. The table is as wide
-  as its columns and scrolls when the page is narrower. The table shows 50
-  machines a page, with a pager when there are more. Under the table,
-  **Available to deploy** shows a card for each profile the project can deploy
-  (each card is a datum-ui Button that opens the deploy dialog), and a muted,
-  disabled card for each class that isn't usable yet, with the reason in its
-  tooltip. A class published from another project (with `spec.source`) is read
-  from `status.resolvedClass` and stays unusable until Fleet resolves it; the
-  project's own class is read from its spec. A project with no Machines gets a
-  hero line, the Deploy button and the profile cards instead.
+  without the power, which has its own column. A settled operating system is cut
+  at 12rem with an ellipsis, and its tooltip names the image. Search matches the
+  statuses shown and the addresses. **Status**, **Location** and **Class**
+  filters (datum-ui `DataTable.SelectFilter`) offer the values the rows show.
+  The table is as wide as its columns and scrolls when the page is narrower. The
+  table shows 50 machines a page, with a pager when there are more. Under the
+  table, **Available to deploy** shows a card for each profile the project can
+  deploy (each card is a datum-ui Button that opens the deploy dialog), and a
+  muted, disabled card for each class that isn't usable yet, with the reason in
+  its tooltip. A class published from another project (with `spec.source`) is
+  read from `status.resolvedClass` and stays unusable until Fleet resolves it;
+  the project's own class is read from its spec. A project with no Machines gets
+  a hero line, the Deploy button and the profile cards instead.
 - Each name opens the Machine's page (`:machineName`); see
   [The Machine's page](#the-machines-page).
 
