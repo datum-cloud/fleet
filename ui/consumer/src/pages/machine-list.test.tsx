@@ -334,6 +334,23 @@ describe('MachineList', () => {
     expect(matchesSearch(machineRows([os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } })], [], true)[0], 'installing')).toBe(true);
   });
 
+  it('cuts a long settled image name short at the column width, and keeps the badge of one at work whole', () => {
+    const os = (operatingSystem: object) => toMachine({ ...FIXTURE_MACHINES[0], status: { ...FIXTURE_MACHINES[0].status, operatingSystem } as never });
+    const image = { name: 'image-with-a-name-far-longer-than-the-column' };
+    mockResult({
+      data: [
+        { ...os({ state: 'Installed', current: { installationRef: { name: 'a' }, image } }), name: 'settled' },
+        { ...os({ state: 'Installing', attempt: { installationRef: { name: 'b' }, image } }), name: 'working' },
+      ],
+    });
+    renderPage();
+    const table = screen.getByTestId('fleet-plugin-machine-table');
+    const cell = (name: string) => within(within(table).getByText(name).closest('tr') as HTMLElement).getByTestId('fleet-plugin-os-cell');
+    expect(cell('settled')).toHaveClass('truncate');
+    expect(cell('settled')).toHaveTextContent(image.name);
+    expect(cell('working')).not.toHaveClass('truncate');
+  });
+
   it('searches the status labels shown, not the phases behind them', () => {
     const machines = machineRows(FIXTURE_MACHINES.map(toMachine), [], true);
     const found = (q: string) => machines.filter((m) => matchesSearch(m, q)).map((m) => m.name);
