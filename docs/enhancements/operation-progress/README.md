@@ -503,7 +503,8 @@ and the later of `lastReportAt` and the step's start is more than 10 minutes
 ago. The portals and the command line apply it, and the wipe view moves to it.
 Counting from the later time keeps a report from an earlier step from
 stalling the next one at once. The status carries `reportExpected` and both
-messages; the portals and the command line moving to the rule is proposed.
+messages. The cloud portal applies the rule; the staff portal and the command
+line moving to it is proposed.
 Status stores no stalled flag, and a stall
 changes nothing in the run. A stalled step shows `stalledMessage`, and a step
 past its deadline shows `overdueMessage`, until the result replaces them with
