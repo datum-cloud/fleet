@@ -182,7 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@module-federation/dts-plugin>adm-zip': 0.6.1
+  '@module-federation/dts-plugin>adm-zip': 0.6.3
   '@module-federation/dts-plugin>undici': 7.30.5
   semver@6: ^6.3.2
   dompurify: '>=3.5.0'
@@ -1750,8 +1750,8 @@ packages:
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
 
-  adm-zip@0.6.1:
-    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+  adm-zip@0.6.3:
+    resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
     engines: {node: '>=14.0'}
 
   agent-base@7.1.4:
@@ -3204,7 +3204,7 @@ snapshots:
       '@module-federation/managers': 2.9.3
       '@module-federation/sdk': 2.9.3
       '@module-federation/third-party-dts-extractor': 2.9.3
-      adm-zip: 0.6.1
+      adm-zip: 0.6.3
       isomorphic-ws: 5.0.0(ws@8.21.3)
       typescript: 6.0.3
       undici: 7.30.5
@@ -4095,7 +4095,7 @@ snapshots:
 
   '@workflow/serde@4.1.0': {}
 
-  adm-zip@0.6.1: {}
+  adm-zip@0.6.3: {}
 
   agent-base@7.1.4: {}
 
