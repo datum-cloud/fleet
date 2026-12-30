@@ -27,7 +27,7 @@ appear. See
 | The BMC refuses it | `Datum started a power cycle of node7-rack9-ex1 · Power cycle failed: the BMC presented a key that is not approved` |
 | A customer's install finishes | `Datum installed Debian 12 on node7-rack9-ex1` |
 | A customer's install is cut off | `Datum started a Debian 12 install on node7-rack9-ex1 · Install interrupted` |
-| A wipe fails | `Datum started a wipe of node7-rack9-ex1 · Wipe failed` |
+| A wipe fails | `Datum started a wipe of node7-rack9-ex1 · Wipe failed: An erase began and failed, or its read-back did not match.` |
 | A server qualifies | `Datum qualified node7-rack9-ex1 · Passed` |
 | A provider opens a BMC session | `metal-provider@example.com opened an observe-only BMC session on server node7-rack9-ex1 for allocation alloc-8f2c1` |
 | Staff reconnect a cable | `alice@example.com reconnected cable node7 eth0 between node7-rack9-ex1 eth0 and sw9-rack9-ex1 Ethernet12: Moved to a spare switch port after port 11 failed` |
@@ -111,7 +111,10 @@ annotation to null in a merge patch when it has none.
   coordinator records (failed, refused, interrupted, result unknown, stopped or
   cancelled), and only an outcome of succeeded reads as success. An outcome
   without a result reads as result unknown. A qualification that succeeded
-  ends in "· Passed" on purpose, as the staff design asks. An operation
+  ends in "· Passed" on purpose, as the staff design asks. Every ending
+  except a cancellation is followed by the outcome's cause, as ": <cause>",
+  when it has one. The cause appears verbatim, as its fixed staff sentence,
+  so it starts with a capital letter. An operation
   that ended before outcomes were recorded, and the kinds without one, read
   from the phase, with the failure message after it. An install names the
   label of the image Fleet admitted, recorded on the operation, or else the

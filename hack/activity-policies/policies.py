@@ -380,7 +380,12 @@ def suffix(noun, marks, outcome):
         by_result = "{" + ", ".join(f"'{r}': '{noun} {w}'" for r, w in RESULT_WORDS) + "}" + key
     else:
         by_result = f"{noun[0]} + {{" + ", ".join(f"'{r}': ' {w}'" for r, w in RESULT_WORDS) + "}" + key
-    detail = (f"{{{{ {OUTCOME} ? '' : has({R}.status.message) ? ': ' + {R}.status.message"
+    # An outcome says why through its cause, which a cancellation carries too
+    # but does not need: the requester stopped it.
+    cause = f"{R}.status.outcome.cause"
+    because = (f"has({cause}) && has({cause}.message) && {cause}.message != ''"
+               f" && !(has({RESULT}) && {RESULT} == 'Cancelled') ? ': ' + {cause}.message : ''")
+    detail = (f"{{{{ {OUTCOME} ? ({because}) : has({R}.status.message) ? ': ' + {R}.status.message"
               f" : has({R}.status.reason) ? ': ' + {R}.status.reason : '' }}}}")
     return f"{{{{ {OUTCOME} ? {by_result} : {by_phase} }}}}{detail}"
 

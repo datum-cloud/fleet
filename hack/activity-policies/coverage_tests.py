@@ -473,22 +473,32 @@ def results(kind, name, spec, cancel_spec, done, run, noun, outcome, admitted, a
         end("outcome Succeeded", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted}, "succeeded", ok)
         for result, words in RESULT_WORDS:
             phase = "Cancelled" if result == "Cancelled" else "Failed"
+            # A cancellation's cause is not shown; every other result says why.
+            because = "" if result == "Cancelled" else ": synthetic cause"
             end(f"outcome {result} reads from the outcome, not the phase",
                 {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": outcome_of(result), **admitted},
+                "ended", f"{started} {words}{because}")
+            without_cause = {k: v for k, v in outcome_of(result).items() if k != "cause"}
+            end(f"outcome {result} without a cause",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": without_cause, **admitted},
+                "ended", f"{started} {words}")
+            empty_cause = dict(outcome_of(result), cause={"reason": "Interrupted", "side": "Site", "message": ""})
+            end(f"outcome {result} with an empty cause message",
+                {"phase": phase, "reason": "Synthetic", "message": "synthetic failure", "outcome": empty_cause, **admitted},
                 "ended", f"{started} {words}")
         end("outcome Unknown is never success, whatever the phase", {"phase": "Succeeded", "outcome": outcome_of("Unknown"), **admitted},
-            "ended", f"{started} result unknown")
+            "ended", f"{started} result unknown: synthetic cause")
         end("outcome without a result is never success, whatever the phase",
             {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended", f"{started} result unknown")
         end("outcome without a result, without the device-uid label",
             {"phase": "Succeeded", "outcome": {"next": "None"}, **admitted}, "ended-without-device-uid", f"{plain_started} result unknown",
             with_uid=False)
         end("outcome Refused after an admission reads refused", {"phase": "Failed", "outcome": outcome_of("Refused"), "admission": {"fence": 3}},
-            "ended", f"{started} refused")
+            "ended", f"{started} refused: synthetic cause")
         end("outcome Succeeded without the device-uid label", {"phase": "Succeeded", "outcome": outcome_of("Succeeded"), **admitted},
             "succeeded-without-device-uid", plain_ok, with_uid=False)
         end("outcome Interrupted without the device-uid label", {"phase": "Failed", "outcome": outcome_of("Interrupted"), **admitted},
-            "ended-without-device-uid", f"{plain_started} interrupted", with_uid=False)
+            "ended-without-device-uid", f"{plain_started} interrupted: synthetic cause", with_uid=False)
 
 
 for kind, word, spec, request, done, run, noun, outcome in ops:
@@ -540,11 +550,20 @@ for test, annotations, label in (("with the image's label", {LABEL_KEY: "Debian 
     a = "an" if label[0] in "AEIOUaeiou" else "a"
     for result, rule_name, summary in (
             ("Succeeded", "succeeded", f"Datum installed {label} on {dev}"),
-            ("Interrupted", "ended", f"Datum started {a} {label} install on {dev} · Install interrupted")):
+            ("Interrupted", "ended", f"Datum started {a} {label} install on {dev} · Install interrupted: synthetic cause")):
         t(f"{kind} {test}, outcome {result}", kind, audit(kind, "update", name, sub="status", user=COORDINATOR,
           resp=obj(kind, name, install_spec, labels=dev_uid, annotations=annotations,
                    status={"phase": "Succeeded" if result == "Succeeded" else "Failed", "outcome": outcome_of(result), **ADMITTED})),
           rule_name, summary)
+
+# A failed wipe ends with its cause's staff sentence, as the docs show it.
+wipe_name = f"{dev}-devicewipe-erase"
+erase = "An erase began and failed, or its read-back did not match."
+t("DeviceWipe failed with the cause's message", "DeviceWipe", audit("DeviceWipe", "update", wipe_name, sub="status", user=COORDINATOR,
+  resp=obj("DeviceWipe", wipe_name, {"deviceRef": {"name": dev}, "policy": {"name": "nist-clear"}, "step": 1, "authority": for_alloc},
+           labels=dev_uid, status={"phase": "Failed", "outcome": dict(outcome_of("Failed"), cause={"reason": "EraseFailed", "side": "Server",
+                                                                                                 "message": erase}), **ADMITTED})),
+  "ended", f"Datum started a wipe of {dev} · Wipe failed: {erase}")
 
 # A graceful restart is worded like the other power actions.
 graceful = {"deviceRef": {"name": dev}, "action": "GracefulRestart"}

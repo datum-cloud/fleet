@@ -159,7 +159,13 @@ spec:
         : audit.responseObject.status.phase == 'Cancelled' ? 'Qualification cancelled' :
         has(audit.responseObject.status.admittedAt) ||
         has(audit.responseObject.status.admission) ? 'Qualification failed'
-        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome) ? ''
+        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome)
+        ? (has(audit.responseObject.status.outcome.cause)
+        && has(audit.responseObject.status.outcome.cause.message)
+        && audit.responseObject.status.outcome.cause.message != ''
+        && !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Cancelled')
+        ? ': ' + audit.responseObject.status.outcome.cause.message : '')
         : has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
@@ -216,7 +222,13 @@ spec:
         : audit.responseObject.status.phase == 'Cancelled' ? 'Qualification cancelled' :
         has(audit.responseObject.status.admittedAt) ||
         has(audit.responseObject.status.admission) ? 'Qualification failed'
-        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome) ? ''
+        : 'Qualification refused' }}{{ has(audit.responseObject.status.outcome)
+        ? (has(audit.responseObject.status.outcome.cause)
+        && has(audit.responseObject.status.outcome.cause.message)
+        && audit.responseObject.status.outcome.cause.message != ''
+        && !(has(audit.responseObject.status.outcome.result)
+        && audit.responseObject.status.outcome.result == 'Cancelled')
+        ? ': ' + audit.responseObject.status.outcome.cause.message : '')
         : has(audit.responseObject.status.message)
         ? ': ' + audit.responseObject.status.message
         : has(audit.responseObject.status.reason)
