@@ -180,6 +180,112 @@ func TestAFailedSettingIsRetriedAfterAWait(t *testing.T) {
 	b.requireOperations(3)
 }
 
+// settle ends the running attempt, one minute after it started.
+func (b *bench) settle(succeeds bool) {
+	b.t.Helper()
+	b.now = b.now.Add(time.Minute)
+	if succeeds {
+		b.mark(ops.PhaseSucceeded, "", b.proved(ops.PowerStateOff))
+	} else {
+		b.mark(ops.PhaseFailed, custody.ReasonStepFailed, nil)
+	}
+	b.event()
+}
+
+// failUntilTheLongestWait fails every attempt until the wait is an hour.
+func (b *bench) failUntilTheLongestWait() {
+	b.t.Helper()
+	for attempts := 1; attempts <= 7; attempts++ {
+		for len(b.operations()) < attempts {
+			b.now = b.now.Add(5 * time.Minute)
+			b.read("On")
+			b.event()
+		}
+		b.settle(false)
+	}
+}
+
+// TestAServerThatKeepsLeavingItsSettingBacksOff reads a server every five
+// minutes for a day. It reaches Off on each command and is on again at the
+// next reading, which sent one command per reading, 288 in all.
+func TestAServerThatKeepsLeavingItsSettingBacksOff(t *testing.T) {
+	b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+	told := false
+	for start := b.now; b.now.Sub(start) < 24*time.Hour; {
+		b.read("On")
+		b.event()
+		if pendingOperation(b) {
+			b.settle(true)
+			b.now = b.now.Add(4 * time.Minute)
+			continue
+		}
+		if got := apimetaMessage(b.machine()); got != retryNotHeld.message {
+			t.Fatalf("message while it waits = %q", got)
+		}
+		told = true
+		b.now = b.now.Add(5 * time.Minute)
+	}
+	if got := len(b.operations()); got < 24 || got > 30 {
+		t.Fatalf("%d commands in a day, want about one an hour after the first few", got)
+	}
+	if !told {
+		t.Fatal("the Machine never said that Datum waits")
+	}
+}
+
+func pendingOperation(b *bench) bool {
+	return slices.ContainsFunc(b.operations(), func(o ops.DevicePowerOperation) bool { return !o.Status.Phase.Ended() })
+}
+
+// TestASettingMetLateResetsTheWait fails until the wait is an hour, then
+// reads the server at its setting with no command. Only a server that kept
+// the setting starts again at one minute. One that left it soon, or that
+// could not be read for as long, keeps the hour.
+func TestASettingMetLateResetsTheWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		met  bool
+		away time.Duration
+		wait time.Duration
+	}{
+		"it held":             {met: true, away: 3 * time.Hour, wait: time.Minute},
+		"it left soon":        {met: true, away: 10 * time.Minute, wait: time.Hour},
+		"it was never read":   {met: false, away: 3 * time.Hour, wait: time.Hour},
+		"it left at the hour": {met: true, away: time.Hour + time.Minute, wait: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+			b.event()
+			b.failUntilTheLongestWait()
+			ended := b.now
+			if c.met {
+				b.now = ended.Add(5 * time.Minute)
+				b.read("Off")
+				b.event()
+			}
+			b.now = ended.Add(c.away)
+			b.read("On")
+			b.event()
+			if c.away < time.Hour {
+				b.requireOperations(7)
+				b.now = ended.Add(time.Hour)
+				b.read("On")
+				b.event()
+			}
+			b.requireOperations(8)
+			b.settle(false)
+			ended = b.now
+			b.now = ended.Add(c.wait - time.Second)
+			b.read("On")
+			b.event()
+			b.requireOperations(8)
+			b.now = ended.Add(c.wait)
+			b.read("On")
+			b.event()
+			b.requireOperations(9)
+		})
+	}
+}
+
 // TestOneReadingSendsOneCommand ends an attempt before it ran. It is tried
 // again at once, but only on a new reading: the same reading names the same
 // operation.

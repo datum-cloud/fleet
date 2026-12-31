@@ -43,7 +43,8 @@ type PowerRequest struct {
 	// waits for it to end.
 	Busy bool
 	// Retry is when the setting may be tried again, after the last attempt
-	// ended without the setting shown. Zero means at once, or never.
+	// ended without the setting shown or the server left it again. Zero
+	// means at once, or never.
 	Retry time.Time
 	// Exhausted reports that the last attempt showed that the server does
 	// not offer the action, so nothing is tried until the setting changes.
@@ -107,9 +108,10 @@ func (a *Allocator) Power(ctx context.Context, allocation *fleetv1.MachineAlloca
 // operation unless one is pending or running, another operation holds the
 // server, or the retry wait has not passed. The operation is named from the
 // reading that showed the difference, so one reading never sends two
-// commands. After an attempt ends without the setting shown, the next waits
-// for a newer current reading that still differs and a wait that doubles
-// from a minute to an hour, counted from this generation's failed attempts.
+// commands. After an attempt ends, failed or not, the next waits for a newer
+// current reading that differs and a wait that doubles from a minute to an
+// hour, counted from this generation's attempts in a row. See retryAt for
+// what ends a row.
 // An attempt that never ran is tried again at once, and one that showed the
 // server does not offer the action is not tried again until the setting
 // changes. An unset powerState leaves the Machine's power unmanaged.
@@ -205,13 +207,13 @@ func (a *Allocator) RequestPower(ctx context.Context, allocation *fleetv1.Machin
 	if out.Busy = busy; busy {
 		return out, nil
 	}
-	if out.Last != nil && out.Last.Status.Phase != ops.PhaseSucceeded {
-		switch SettingRetry(out.Last.Status.Reason) {
+	if out.Last != nil {
+		switch retryClass(out.Last) {
 		case RetryNever:
 			out.Exhausted = true
 			return out, nil
 		case RetryAfterWait:
-			out.Retry = retryAt(operations, machine.Generation, action, out.Last)
+			out.Retry = retryAt(operations, machine.Generation, action, machine.Status.Power.PendingSince)
 			// Only a reading taken after the last attempt ended, and after
 			// the wait, asks again.
 			if reading.at.Before(out.Retry) {
@@ -302,10 +304,25 @@ func SettingRetry(reason string) SettingRetryClass {
 	return RetryAfterWait
 }
 
+// retryClass is SettingRetry for an ended attempt. One that succeeded waits
+// as a failed one does, because it is asked for again only when the server
+// has left the setting.
+func retryClass(attempt *ops.DevicePowerOperation) SettingRetryClass {
+	if attempt.Status.Phase == ops.PhaseSucceeded {
+		return RetryAfterWait
+	}
+	return SettingRetry(attempt.Status.Reason)
+}
+
 // Setting retry waits double from the first to the last.
 const (
 	FirstSettingRetry = time.Minute
 	LastSettingRetry  = time.Hour
+	// settingRowGap is the time between the end of one attempt and the
+	// reading that asked for the next that can end a row of attempts. A
+	// server that leaves its setting at once is asked again after at most
+	// the last wait and one hourly discovery read, so it stays under this.
+	settingRowGap = 2 * LastSettingRetry
 )
 
 // lastAttempt is the newest ended operation that applied this action in this
@@ -327,29 +344,48 @@ func isAttempt(operation *ops.DevicePowerOperation, generation int64, action ops
 	return operation.Spec.RestartRequest == "" && operation.Spec.MachineGeneration == generation && operation.Spec.Action == action
 }
 
-// retryAt is when the attempt after last may start: a minute after it ended
-// for the first failure that waits, doubling for each one since the last
-// attempt of this generation that succeeded, to at most an hour. No counter
-// is stored, so deleted operations restart the wait at a minute.
-func retryAt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction, last *ops.DevicePowerOperation) time.Time {
-	var succeeded time.Time
+// retryAt is when the next attempt may start: a minute after the first
+// attempt of a row ended, doubling for each further one, to at most an hour.
+// An attempt that never ran does not count. No counter is stored, so deleted
+// operations shorten the wait.
+//
+// Succeeded and failed attempts count alike, so a server that reaches its
+// setting and leaves it again backs off. A row ends when a reading showed the
+// setting met and the next attempt came settingRowGap or more after the last
+// one, so a brief return to the setting does not end it. PendingSince is
+// the first reading of the present difference, or nil when the reading being
+// decided is that one: the setting was met since every attempt that ended
+// before it. An attempt that ended later has not been followed by such a
+// reading, however long the server could not be read.
+func retryAt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction, pendingSince *metav1.Time) time.Time {
+	var attempts []*ops.DevicePowerOperation
 	for _, operation := range operations {
-		if isAttempt(operation, generation, action) && operation.Status.Phase == ops.PhaseSucceeded && endedAt(operation).After(succeeded) {
-			succeeded = endedAt(operation)
+		if isAttempt(operation, generation, action) && operation.Status.Phase.Ended() && retryClass(operation) == RetryAfterWait {
+			attempts = append(attempts, operation)
 		}
 	}
-	failures := 0
-	for _, operation := range operations {
-		if isAttempt(operation, generation, action) && operation.Status.Phase.Ended() && operation.Status.Phase != ops.PhaseSucceeded &&
-			SettingRetry(operation.Status.Reason) == RetryAfterWait && endedAt(operation).After(succeeded) {
-			failures++
+	slices.SortFunc(attempts, func(a, b *ops.DevicePowerOperation) int { return endedAt(a).Compare(endedAt(b)) })
+	var ended time.Time
+	wait := FirstSettingRetry
+	for index, attempt := range attempts {
+		met := pendingSince == nil || pendingSince.After(ended)
+		if index == 0 || met && askedAt(attempt).Sub(ended) >= settingRowGap {
+			wait = FirstSettingRetry
+		} else {
+			wait = min(2*wait, LastSettingRetry)
 		}
+		ended = endedAt(attempt)
 	}
-	wait := LastSettingRetry
-	if failures > 0 && failures <= 7 {
-		wait = min(FirstSettingRetry<<(failures-1), LastSettingRetry)
+	return ended.Add(wait)
+}
+
+// askedAt is the time of the reading that asked for an attempt, or when it
+// was created if it records none.
+func askedAt(operation *ops.DevicePowerOperation) time.Time {
+	if reading := operation.Spec.ReadingAt; reading != nil {
+		return reading.Time
 	}
-	return endedAt(last).Add(wait)
+	return operation.CreationTimestamp.Time
 }
 
 // endedAt is when an operation ended, or when it was created if custody
