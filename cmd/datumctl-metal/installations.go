@@ -20,8 +20,6 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/catalog"
-	"go.datum.net/fleet/internal/sshkeys"
 )
 
 // An Installation's phases, as the service writes them. An Installation
@@ -164,16 +162,27 @@ func (h *history) current(machine *fleetv1.Machine) (name string, stale bool) {
 	if ref == nil || ref.Name == "" {
 		return "", false
 	}
-	current := h.named(ref.Name)
+	return ref.Name, h.unknownSince(machine) != ""
+}
+
+// unknownSince names the newest Installation of the Machine that failed and
+// may have written the disk, after the current one completed or at a time not
+// known. It is "" when there is none.
+func (h *history) unknownSince(machine *fleetv1.Machine) string {
+	var name string
+	var current *fleetv1.Installation
+	if ref := machine.Status.CurrentInstallationRef; ref != nil {
+		name, current = ref.Name, h.named(ref.Name)
+	}
 	for _, other := range h.of(machine) {
-		if other.Name == ref.Name || !mayHaveWritten(other) {
+		if other.Name == name || !mayHaveWritten(other) {
 			continue
 		}
 		if other.Status.CompletedAt == nil || current == nil || current.Status.CompletedAt == nil || other.Status.CompletedAt.After(current.Status.CompletedAt.Time) {
-			return ref.Name, true
+			return other.Name
 		}
 	}
-	return ref.Name, false
+	return ""
 }
 
 // adoptedReasons are the reasons Fleet writes on Ready for a bound server
@@ -464,34 +473,47 @@ func loginLine(installation *fleetv1.Installation, stale bool) string {
 	return "-"
 }
 
-// Reasons for which another attempt with the same inputs cannot help.
-var noRetry = []string{
-	catalog.ReasonImageWithdrawn, catalog.ReasonImageIncompatible, catalog.ReasonImageNotEntitled, catalog.ReasonImageNotFound,
-	sshkeys.ReasonInvalid, "BootstrapUnsupported",
-	"ServerTakenBack", "MachineNotFound", "MachineDeleting", "MachineReplaced", "MachineConflict", "InstallationConflict",
-}
-
-// Reasons for which another installation got there first.
-var overtaken = []string{"PredecessorMismatch", "PredecessorUnknown"}
+// retrySafe is the retry safety, in an Installation's outcome, of an install
+// that may be asked for again as it was.
+const retrySafe = "Safe"
 
 // guidance explains a failed Installation: the service's reason and
-// sentence, what is known of the disk, and the command to try again when it
-// can help.
+// sentence, what is known of the disk, and the command its recorded outcome
+// calls for. It suggests the same request again only when the outcome says
+// that is safe, and gives no command for an Installation with no outcome.
 func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope string) {
 	reason, message := "InstallationFailed", ""
 	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
 		reason, message = ready.Reason, ready.Message
 	}
 	fmt.Fprintf(w, "Installation %s failed (%s). %s\n", installation.Name, reason, message)
+	outcome := installation.Status.Outcome
 	switch later := installedSince(h, installation); {
 	case mayHaveWritten(installation) && later != "":
 		fmt.Fprintf(w, "The disk may have been written, but %s has installed over it since.\n", later)
+	case mayHaveWritten(installation) && outcome != nil && outcome.Next != fleetv1.InstallNextReinstall:
+		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown.")
 	case mayHaveWritten(installation):
 		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine.")
 	default:
 		fmt.Fprintln(w, "The disk was not written.")
 	}
-	if slices.Contains(noRetry, reason) {
+	if outcome == nil {
+		fmt.Fprintln(w, "The service recorded no outcome for this Installation, so it does not say whether trying again is safe.")
+		return
+	}
+	again := outcome.Retry.Safety == retrySafe && !mayHaveWritten(installation)
+	switch {
+	case again, outcome.Next == fleetv1.InstallNextReinstall, outcome.Next == fleetv1.InstallNextReplaceWorkload:
+	default:
+		advice := outcome.Retry.Reason
+		if outcome.Cause != nil {
+			// The cause's words are the service's sentence, printed above.
+			advice = strings.TrimSpace(strings.TrimPrefix(advice, outcome.Cause.Message))
+		}
+		if advice != "" {
+			fmt.Fprintln(w, advice)
+		}
 		return
 	}
 	machine := h.machines[installation.Spec.MachineRef.Name]
@@ -504,16 +526,17 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	}
 	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
 	image := installation.Spec.ImageRef.Name
-	current, stale := h.current(machine)
+	current, _ := h.current(machine)
 	if warning := workloadWarning(h, machine); warning != "" {
 		fmt.Fprintln(w, strings.TrimSpace(warning))
 	}
 	var command string
 	switch {
-	case slices.Contains(overtaken, reason) || mayHaveWritten(installation):
-		// Act on the Machine as it is now.
-		if reason == "PredecessorUnknown" || stale {
-			fmt.Fprintln(w, "An install on this Machine may have written the disk, so its OS is unknown. Reinstall before using it.")
+	case !again && (outcome.Next == fleetv1.InstallNextReinstall || current != ""):
+		// Act on the Machine as it is now. One that never wrote was
+		// overtaken by a newer install.
+		if newer := h.unknownSince(machine); newer != "" && newer != installation.Name {
+			fmt.Fprintf(w, "Installation %s may have written the disk, so the Machine's OS is unknown. Reinstall before using it.\n", newer)
 		}
 		if current != "" {
 			fmt.Fprintf(w, "The Machine now runs %s. To replace it, run:\n", current)
@@ -522,7 +545,11 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 		}
 		command = suggestion(h, machine, current, image, keys, scope)
 	default:
-		fmt.Fprintln(w, "To try again, run:")
+		if again {
+			fmt.Fprintln(w, "To try again, run:")
+		} else {
+			fmt.Fprintln(w, "To install and replace the workload, run:")
+		}
 		replaces := predecessorOf(installation)
 		if replaces == noPredecessor {
 			replaces = ""
