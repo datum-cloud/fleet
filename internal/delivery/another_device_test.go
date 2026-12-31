@@ -64,7 +64,8 @@ func TestAnAssignmentAHubHoldsStaysWithItsOperation(t *testing.T) {
 // Device UIDs a delivery compares. A stop is delivered whatever they say, also
 // once the Device is gone. An active operation takes three API reads, and a
 // Device without one takes one, as before the UIDs were compared. A run whose
-// custody was lost and that was admitted again is not delivered a second time.
+// custody was lost and that was admitted again is not delivered a second time,
+// and neither is a stop of it.
 func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 	const admitted, another = "uid-1", "uid-2"
 	for name, test := range map[string]struct {
@@ -82,6 +83,7 @@ func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 		"a stop, the Device is gone":          {custody: admitted, operation: admitted, stop: true, delivered: 1, reads: 3},
 		"no operation runs":                   {device: another, custody: admitted, idle: true, reads: 1},
 		"a run whose custody was lost":        {device: admitted, custody: admitted, operation: admitted, lostRun: true, reads: 2},
+		"a stop of such a run":                {device: admitted, custody: admitted, operation: admitted, lostRun: true, stop: true, reads: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -136,7 +138,7 @@ func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 			if len(remote.delivered) != test.delivered || reads != test.reads {
 				t.Fatalf("delivered %d with %d reads, want %d with %d", len(remote.delivered), reads, test.delivered, test.reads)
 			}
-			if test.stop && remote.delivered[0].Stop == nil {
+			if test.stop && test.delivered != 0 && remote.delivered[0].Stop == nil {
 				t.Fatalf("delivered %+v, want a stop", remote.delivered[0])
 			}
 		})
