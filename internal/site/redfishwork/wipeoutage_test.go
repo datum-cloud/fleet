@@ -284,6 +284,40 @@ func TestAWipesResultOutlivesABMCOutage(t *testing.T) {
 	}
 }
 
+// Failed reads while the restored boot settings settle are a gap like any
+// other.
+func TestAWipeAccountsForAGapWhileItsBootSettingsSettle(t *testing.T) {
+	for name, tc := range map[string]struct {
+		start         func(*testing.T) *wipeOutageRun
+		restore       string
+		moves, hidden bool
+		message       string
+	}{
+		"disk wipe":                     {diskWipeOutage, wipeFlow.restore, false, false, ""},
+		"disk wipe, reset meanwhile":    {diskWipeOutage, wipeFlow.restore, true, false, "last reset time changed meanwhile"},
+		"disk wipe, no reset time":      {diskWipeOutage, wipeFlow.restore, false, true, "reports no last reset time"},
+		"release wipe":                  {releaseWipeOutage, releaseFlow.restore, false, false, ""},
+		"release wipe, reset meanwhile": {releaseWipeOutage, releaseFlow.restore, true, false, "the server was reset while the installer waited for the erase"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := tc.start(t)
+			r.clock.hidden = tc.hidden
+			r.newOutage(tc.restore, func() {
+				if tc.moves {
+					r.clock.move()
+				}
+			})
+			got := r.run(t)
+			if (got.Phase == ops.PhaseSucceeded) != (tc.message == "") || !strings.Contains(got.Message, tc.message) {
+				t.Fatalf("%+v, want %q", got, tc.message)
+			}
+			if reads, sends := r.outage.counts(); reads == 0 || sends != 0 {
+				t.Fatalf("the BMC was read %d times and sent %d commands in the outage", reads, sends)
+			}
+		})
+	}
+}
+
 // Some BMCs may move LastResetTime at a ForceOff. That is no gap, so the
 // wipe is recorded, unless the BMC stops answering before it reads off.
 func TestAWipeOnABMCWhoseResetTimeMovesAtForceOff(t *testing.T) {

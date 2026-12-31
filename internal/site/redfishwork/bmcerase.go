@@ -56,6 +56,13 @@ const (
 	// bmcListWait bounds the wait for the BMC to list the planned drives,
 	// within bmcEraseWait.
 	bmcListWait = 5 * time.Minute
+	// bmcReadOutage bounds how long the BMC may fail the reads that check a
+	// drive and the installer's hold around an erase, within bmcEraseWait, and
+	// those that show restored boot settings settled.
+	bmcReadOutage = 5 * time.Minute
+	// bmcRefusedRetry is how long after a refused login an erase task is
+	// read again.
+	bmcRefusedRetry = time.Minute
 )
 
 type bmcErasePayload struct {
@@ -253,7 +260,7 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 				// here on has a journaled step. A task an earlier run left on
 				// a drive before this one has ended by now, so it does not
 				// refuse these.
-				if err := k.waiting(ctx, work, core, plan, secret); err != nil {
+				if err := pastOutage(ctx, work, core, until, func() error { return k.waiting(ctx, work, core, plan, secret) }); err != nil {
 					return k.bmcFailed(work, plan, err)
 				}
 				if err := k.awaitBMCDrives(ctx, work, core, plan.bmc[index:], ready); err != nil {
@@ -261,10 +268,15 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 				}
 				checked, sent = true, core.now().UTC()
 			}
-			if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
-				return k.bmcFailed(work, plan, err)
-			}
-			if err := k.waiting(ctx, work, core, plan, secret); err != nil {
+			// Both checks run again after a failed read, so neither is old
+			// when the erase is sent.
+			if err := pastOutage(ctx, work, core, until, func() error {
+				var err error
+				if path, at, err = k.locateBMCDrive(ctx, work, drive); err != nil {
+					return err
+				}
+				return k.waiting(ctx, work, core, plan, secret)
+			}); err != nil {
 				return k.bmcFailed(work, plan, err)
 			}
 			if !core.now().Before(until) {
@@ -304,7 +316,10 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 			return k.bmcFailed(work, plan, &site.Cause{Message: fmt.Sprintf("the BMC's erase task for drive %s %s", drive.Name, taskWhy(err)), Err: err})
 		}
 		// Check the hold again before the erase counts.
-		if err := k.waiting(ctx, work, core, plan, secret); err != nil {
+		if err := pastOutage(ctx, work, core, until, func() error { return k.waiting(ctx, work, core, plan, secret) }); err != nil {
+			if errors.Is(err, site.ErrLeft) {
+				return err
+			}
 			return k.bmcFailed(work, plan, &site.Cause{Message: "the installer is not shown to hold the server after the BMC erase of drive " + drive.Name + ": " + causeMessage(err), Err: errors.Join(errBMCEraseEnded, err)})
 		}
 		evidence := ops.BMCTaskEvidence{Drive: path, SerialNumber: at.SerialNumber, CapacityBytes: at.CapacityBytes, Task: task.URI, State: outcome.State, Status: outcome.Status, SentAt: metaNow(sent), CompletedAt: metaNow(core.now())}
@@ -328,6 +343,27 @@ func (k HTTPSDeviceWipe) awaitBMCDrives(ctx context.Context, work *site.Work, co
 		}
 	}
 	return nil
+}
+
+// pastOutage runs look, which only reads, again while the BMC fails its reads
+// in passing, for up to bmcReadOutage and not past until. Any other error of
+// look is returned at once.
+func pastOutage(ctx context.Context, work *site.Work, core HTTPSInstall, until time.Time, look func() error) error {
+	outage := &readOutage{now: core.now, within: bmcReadOutage}
+	for {
+		err := look()
+		if err == nil || !outage.passing(err) || !core.now().Before(until) {
+			return err
+		}
+		select {
+		case <-work.Leaving():
+			return site.ErrLeft
+		default:
+		}
+		if err := sleep(ctx, core.poll()); err != nil {
+			return err
+		}
+	}
 }
 
 // untilBMCReady runs look again while it fails with errBMCNotReady, up to
@@ -399,11 +435,18 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 	return found[0], nil
 }
 
-// awaitBMCTask follows the task until it ends, until passes, or the
-// worker stops. A task that ended without completing, one the BMC reports
-// no state for, and one still running at the bound are each a failure: the
-// erase's outcome is not shown.
+// awaitBMCTask follows the task until it ends, until passes, or the worker
+// stops. It only reads: a read that fails in passing is made again, and the
+// erase is never sent again. A BMC may refuse a login for a moment, so after
+// a refusal the task is read once more, refusedRetry later. A second refusal
+// before a read succeeds ends the wait, as does one that leaves no time for
+// that read. A BMC that presents another key ends it at once. A task does not
+// name its system, so another system shows only at the next read of the
+// System, once the task ended. A task that ended without completing, one the
+// BMC reports no state for, and one still running at the bound are each a
+// failure: the erase's outcome is not shown.
 func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core HTTPSInstall, task redfish.EraseTask, until time.Time) (redfish.TaskOutcome, error) {
+	refusedBefore := false
 	for {
 		outcome, err := conn(work).BMC.EraseTaskState(ctx, task)
 		if redfish.Unrenderable(err) {
@@ -411,23 +454,39 @@ func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core
 		} else {
 			k.power.answer()
 		}
+		refused, wait := errors.Is(err, redfish.ErrUnauthorized), core.poll()
+		if refused {
+			wait = max(wait, k.refusedRetry())
+		}
 		switch {
-		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable)):
+		case refused && (refusedBefore || !core.now().Add(wait).Before(until)):
+			return outcome, err
+		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable) || !refused && refusedForGood(err)):
 			return outcome, err
 		case err == nil && outcome.Done:
 			return outcome, nil
 		case !core.now().Before(until):
 			return outcome, fmt.Errorf("%w: %s (last read %s)", errTaskWait, task.URI, orUnread(outcome.State, err))
 		}
+		refusedBefore = refused || refusedBefore && err != nil
+		next := time.NewTimer(wait)
 		select {
 		case <-work.Leaving():
+			next.Stop()
 			return outcome, site.ErrLeft
-		default:
-		}
-		if err := sleep(ctx, core.poll()); err != nil {
-			return outcome, err
+		case <-ctx.Done():
+			next.Stop()
+			return outcome, context.Cause(ctx)
+		case <-next.C:
 		}
 	}
+}
+
+func (k HTTPSDeviceWipe) refusedRetry() time.Duration {
+	if k.RefusedRetry > 0 {
+		return k.RefusedRetry
+	}
+	return bmcRefusedRetry
 }
 
 func causeMessage(err error) string {

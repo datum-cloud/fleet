@@ -55,7 +55,10 @@ type HTTPSDeviceWipe struct {
 	// the installer, for the BMC to list every planned drive behind a RAID
 	// controller and to run no task. It defaults to five minutes.
 	BMCListWait time.Duration
-	power       *wipePower
+	// RefusedRetry is how long after a refused login the worker reads a BMC
+	// erase task again, once. It defaults to one minute.
+	RefusedRetry time.Duration
+	power        *wipePower
 }
 
 var (
@@ -474,7 +477,11 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
-	if _, err := core.restore(ctx, work, plan.boot, run.record); err != nil {
+	// The reading that the ones around the erase are compared with.
+	if power, err := conn(work).Observe(ctx); err == nil {
+		k.power.before(power, nil)
+	}
+	if _, err := core.restore(ctx, work, plan.boot, run.record, k.power); err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
 	// The installer waits for its authorization and holds the server

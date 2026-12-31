@@ -267,7 +267,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
-	if _, err := core.restore(ctx, work, plan.boot, run.record); err != nil {
+	if _, err := core.restore(ctx, work, plan.boot, run.record, k.power); err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
 	if err := work.Step(ctx, site.Step{Name: stepWipeWritten, Payload: written, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
