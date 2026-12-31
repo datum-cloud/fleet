@@ -1442,13 +1442,17 @@ one; see the wipe's
 
 The installer creates one UEFI boot entry, labelled `Fleet Debian 12` or
 `Fleet Talos`, puts it first in `BootOrder` and sets `BootNext` to it. Before
-it creates the entry it deletes every entry whose label starts with either
-label, so a server keeps at most one Fleet entry however often it is
-installed. It also clears a `BootNext` that names a deleted entry. It reads
-the entries back and fails with `boot-entry-failed` if one is still there.
-Entries with any other label, such as one the server's earlier OS created,
-are left alone. A Fleet entry that starts an earlier install on another
-disk is deleted too. The console log names each entry it deleted.
+it creates the entry it deletes every entry whose label is exactly one of
+these and that starts from a disk, as a
+[release wipe](#the-boot-entries-a-release-wipe-deletes) does. So a server
+keeps at most one Fleet entry however often it is installed, unless its
+firmware rewrites labels: an entry with a rewritten label stays. It also
+clears a `BootNext` that names a deleted entry. It reads the entries back and
+fails with `boot-entry-failed` if one is still there.
+Every other entry is left alone, such as one the server's earlier OS created,
+a network entry, and one whose label only begins like Fleet's. A Fleet entry
+that starts an earlier install on another disk is deleted too. The console log
+names each entry it deleted.
 
 When the install then fails, the disarm deletes only the entry this install
 created, even when that entry took the number of a deleted one. It does not

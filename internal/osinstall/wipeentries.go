@@ -29,9 +29,9 @@ var (
 	networkPath = regexp.MustCompile(`(^|/)(MAC|Uri)\(`)
 )
 
-// fleetDiskEntries returns, by number, the entries an erase deletes: those
-// that start from a disk and whose label is exactly one that Fleet's installs
-// give theirs. efibootmgr separates the label from the device path by a tab.
+// fleetDiskEntries returns, by number, the entries that an erase, or an
+// install before it creates its own, deletes: those that start from a disk
+// and whose label is exactly one that Fleet's installs give theirs. efibootmgr separates the label from the device path by a tab.
 func fleetDiskEntries(state efiState) map[string]string {
 	found := map[string]string{}
 	for number, description := range state.Entries {
