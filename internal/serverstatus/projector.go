@@ -309,6 +309,7 @@ func (p *Projector) Inputs(ctx context.Context) ([]Inputs, error) {
 			}
 			in.Duplicate = duplicate(in.Device, devices.Items)
 			in.BurnInImageDigest = p.burnInDigest(ctx, in.Device)
+			in.Replaceable = p.replaceable(ctx, *in)
 		}
 		out = append(out, *in)
 	}
@@ -360,6 +361,42 @@ func (p *Projector) confirmHolder(ctx context.Context, in *Inputs) error {
 		}
 	}
 	return nil
+}
+
+// replaceable decides Inputs.Replaceable by the rule that accepts a recovery. It
+// reads only for an allocation that a recovery could release and whose policy
+// has no method for a drive. A read that fails costs one step of a summary, so it
+// fails nothing: the step then still names the policy as a condition.
+func (p *Projector) replaceable(ctx context.Context, in Inputs) map[string]bool {
+	var out map[string]bool
+	for index := range in.Allocations {
+		allocation := &in.Allocations[index]
+		if !mayRecover(allocation, in) || !noErasePath(allocation, in.Device) {
+			continue
+		}
+		if _, err := custody.ReplacementPolicy(ctx, p.Reader, in.Device, allocation); err != nil {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[allocation.Name] = true
+	}
+	return out
+}
+
+// mayRecover leaves out the allocations that no step asks to recover: one that is
+// over and no longer named by custody, and one whose customer has the server.
+func mayRecover(allocation *metal.MachineAllocation, in Inputs) bool {
+	state := releaseCustody(in)
+	named := state != nil && state.Holder.AllocationRef != nil && state.Holder.AllocationRef.Name == allocation.Name
+	switch allocation.Status.Phase {
+	case metal.AllocationReleased:
+		return named
+	case metal.AllocationActive:
+		return !named || state.Holder.Type != ops.HolderAllocation || in.Gone[allocation.Spec.ConsumerRef.Name]
+	}
+	return true
 }
 
 // maxConfirms bounds how often confirmHolder reads a server that changes hands.

@@ -339,7 +339,12 @@ When the allocation is gone, a capacity that names no cleaning policy, or one
 that does not exist, asks for the policy first. Whether a capacity is bound
 allocation-only is the site's configuration, which the projector does not
 read, so for an allocation that is gone the step says the recovery does not
-cover such a server. An allocation that a recovery took is not reported
+cover such a server. When the allocation's pinned policy has no rule for a
+drive behind a RAID controller, the step is to create the recovery only once the
+[capacity's policy may replace it](device-custody.md#recovery-cleaning-policy).
+Until then, and while that policy cannot be read, the step is to keep the server
+out of use until the drive is moved or the capacity names such a policy.
+An allocation that a recovery took is not reported
 `NotACustomer`: the recovery releases it without the project.
 
 While a recovery holds the server, only its outcome says whether the release has
