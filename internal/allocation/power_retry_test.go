@@ -58,7 +58,11 @@ func TestTheSettingWaitDoublesForAttemptsInARow(t *testing.T) {
 		"the setting met late and held": {
 			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(900, 901)}, 900, time.Minute},
 		"a slip after the setting was met late": {
-			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(900, 901), retrySucceeded(903, 904)}, -1, 2 * time.Minute},
+			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(900, 901), retrySucceeded(903, 904)}, -1, 8 * time.Minute},
+		"an old gap with no readings, then the setting met briefly": {
+			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(900, 901), retryFailed(920, 921)}, 920, 8 * time.Minute},
+		"an old gap with no readings, then a first differing reading": {
+			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(900, 901)}, -1, 4 * time.Minute},
 		"the setting met late and briefly": {
 			[]*ops.DevicePowerOperation{retryFailed(0, 1), retryFailed(3, 4), retryFailed(20, 21)}, 20, 4 * time.Minute},
 		"no reading for hours": {

@@ -81,6 +81,9 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 			want = powerCondition(updated, served.held, served.PowerRequest, read.device, fresh)
 		}
 		updated.Status.Power.PendingSince = pendingSince(current, updated, served, fresh, read)
+		if served == nil && want != nil {
+			updated.Status.Power.PendingSince = keptPendingSince(current, updated, fresh)
+		}
 	} else if updated.Status.Power != nil && current.Status.Power != nil {
 		updated.Status.Power.PendingSince = nil
 	}
@@ -186,16 +189,29 @@ func pendingSince(previous, updated *fleetv1.Machine, served *servedPower, fresh
 	if fresh && power.State == updated.Spec.PowerState {
 		return nil
 	}
-	if kept := previous.Status.Power; kept != nil && kept.PendingSince != nil {
-		if stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled); stated != nil && stated.ObservedGeneration == updated.Generation {
-			return kept.PendingSince
-		}
+	if kept := keptPendingSince(previous, updated, fresh); kept != nil {
+		return kept
 	}
 	if !fresh || served.Busy {
 		return nil
 	}
 	at := read.reading.At
 	return &at
+}
+
+// keptPendingSince is the stored pendingSince where it still holds: for this
+// generation, with no current reading that shows the setting. A refused
+// request keeps it too, because a refusal does not show the setting met.
+func keptPendingSince(previous, updated *fleetv1.Machine, fresh bool) *metav1.Time {
+	kept := previous.Status.Power
+	if kept == nil || updated.Spec.PowerState == "" || fresh && updated.Status.Power.State == updated.Spec.PowerState {
+		return nil
+	}
+	stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
+	if stated == nil || stated.ObservedGeneration != updated.Generation {
+		return nil
+	}
+	return kept.PendingSince
 }
 
 // powerWake is when the Machine must be handled again with no event to

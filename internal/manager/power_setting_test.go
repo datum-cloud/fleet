@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -225,11 +226,121 @@ func TestAServerThatKeepsLeavingItsSettingBacksOff(t *testing.T) {
 		told = true
 		b.now = b.now.Add(5 * time.Minute)
 	}
+	for _, event := range b.events() {
+		if event == EventPowerPending {
+			t.Fatal("a setting that took effect was reported as not in effect")
+		}
+	}
 	if got := len(b.operations()); got < 24 || got > 30 {
 		t.Fatalf("%d commands in a day, want about one an hour after the first few", got)
 	}
 	if !told {
 		t.Fatal("the Machine never said that Datum waits")
+	}
+}
+
+// slip applies Off and reads the server on again within the wait.
+func slip(t *testing.T) *bench {
+	t.Helper()
+	b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+	b.event()
+	b.settle(true)
+	b.now = b.now.Add(30 * time.Second)
+	b.read("On")
+	b.event()
+	b.requireOperations(1)
+	b.requireEvents(EventPowerApplied)
+	return b
+}
+
+// TestADelayedReapplyIsRecorded waits out the retry wait before the setting
+// is applied again. PowerReapplied is recorded once, through a failed status
+// write and a stale reading, and not after other work Datum finished.
+func TestADelayedReapplyIsRecorded(t *testing.T) {
+	reapplied := []string{EventPowerApplied, EventPowerReapplied + ":Off"}
+	t.Run("after the wait", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.statusErr = errors.New("the status write failed")
+		if outcome := b.pass(); outcome.RetryError == nil {
+			t.Fatal("a failed status write was not retried")
+		}
+		b.statusErr = nil
+		b.event()
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(reapplied...)
+		b.requireOneCopy()
+	})
+	t.Run("after the reading turned stale", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(time.Hour)
+		b.event()
+		b.read("On")
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(reapplied...)
+	})
+	t.Run("not after an install", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(time.Minute)
+		b.custody(func(state *ops.DeviceCustody) {
+			state.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-example"}, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(b.now)}
+		})
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(EventPowerApplied)
+	})
+}
+
+// TestAnOpenReapplyStillWarns leaves the operation after a success open. The
+// warning comes ten minutes after the reading that asked for it.
+func TestAnOpenReapplyStillWarns(t *testing.T) {
+	b := slip(t)
+	b.now = b.now.Add(5 * time.Minute)
+	b.read("On")
+	b.event()
+	b.now = b.now.Add(9 * time.Minute)
+	b.event()
+	b.requireEvents(EventPowerApplied, EventPowerReapplied+":Off")
+	b.now = b.now.Add(time.Minute)
+	b.event()
+	b.requireEvents(EventPowerApplied, EventPowerPending, EventPowerReapplied+":Off")
+}
+
+// TestARefusalKeepsPendingSince refuses the second attempt. The setting has
+// not been met since the first, so pendingSince stays, and goes once a
+// current reading shows the setting or the setting changes.
+func TestARefusalKeepsPendingSince(t *testing.T) {
+	refuse := func(t *testing.T) *bench {
+		b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+		b.event()
+		since := b.machine().Status.Power.PendingSince
+		b.settle(false)
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.deny = apierrors.NewForbidden(schema.GroupResource{Group: ops.GroupVersion.Group, Resource: "devicepoweroperations"}, "staff@example.com", nil)
+		b.event()
+		if got := b.machine().Status.Power.PendingSince; since == nil || got == nil || !got.Equal(since) {
+			t.Fatalf("pendingSince = %v, want %v kept", got, since)
+		}
+		return b
+	}
+	b := refuse(t)
+	b.now = b.now.Add(time.Minute)
+	b.read("Off")
+	b.event()
+	if got := b.machine().Status.Power.PendingSince; got != nil {
+		t.Fatalf("a met setting kept pendingSince %v", got)
+	}
+	b = refuse(t)
+	b.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	b.event()
+	if got := b.machine().Status.Power.PendingSince; got != nil {
+		t.Fatalf("a new generation kept pendingSince %v", got)
 	}
 }
 

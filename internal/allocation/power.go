@@ -183,6 +183,7 @@ func (a *Allocator) RequestPower(ctx context.Context, allocation *fleetv1.Machin
 	if err != nil {
 		return nil, err
 	}
+	out.Last = lastAttempt(operations, machine.Generation, action)
 	reading := a.reading(machine)
 	if pending := pendingPower(operations); pending != nil {
 		// A request for another action that has not run yet would undo the
@@ -196,7 +197,6 @@ func (a *Allocator) RequestPower(ctx context.Context, allocation *fleetv1.Machin
 		}
 		return a.applySetting(ctx, out, allocation, machine, action, reading.at)
 	}
-	out.Last = lastAttempt(operations, machine.Generation, action)
 	if !reading.current || reading.state == machine.Spec.PowerState {
 		return out, nil
 	}
@@ -350,13 +350,14 @@ func isAttempt(operation *ops.DevicePowerOperation, generation int64, action ops
 // operations shorten the wait.
 //
 // Succeeded and failed attempts count alike, so a server that reaches its
-// setting and leaves it again backs off. A row ends when a reading showed the
-// setting met and the next attempt came settingRowGap or more after the last
-// one, so a brief return to the setting does not end it. PendingSince is
-// the first reading of the present difference, or nil when the reading being
-// decided is that one: the setting was met since every attempt that ended
-// before it. An attempt that ended later has not been followed by such a
-// reading, however long the server could not be read.
+// setting and leaves it again backs off. A gap of settingRowGap or more
+// between an attempt's end and the reading that asked for the next one ends
+// the row, if a reading in that gap showed the setting met. A succeeded
+// attempt ended with such a reading. After a failed one only pendingSince
+// proves it: it is the first reading of the present difference, or nil when
+// the reading being decided is that one, and the setting was met right
+// before it. No record is kept of earlier gaps after a failed attempt, so
+// they do not end the row, and the wait is then longer rather than shorter.
 func retryAt(operations []*ops.DevicePowerOperation, generation int64, action ops.PowerAction, pendingSince *metav1.Time) time.Time {
 	var attempts []*ops.DevicePowerOperation
 	for _, operation := range operations {
@@ -368,8 +369,10 @@ func retryAt(operations []*ops.DevicePowerOperation, generation int64, action op
 	var ended time.Time
 	wait := FirstSettingRetry
 	for index, attempt := range attempts {
-		met := pendingSince == nil || pendingSince.After(ended)
-		if index == 0 || met && askedAt(attempt).Sub(ended) >= settingRowGap {
+		asked := askedAt(attempt)
+		met := index > 0 && attempts[index-1].Status.Phase == ops.PhaseSucceeded ||
+			pendingSince != nil && pendingSince.After(ended) && !pendingSince.After(asked)
+		if index == 0 || met && asked.Sub(ended) >= settingRowGap {
 			wait = FirstSettingRetry
 		} else {
 			wait = min(2*wait, LastSettingRetry)
