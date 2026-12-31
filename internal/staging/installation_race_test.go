@@ -500,6 +500,72 @@ func TestAReusedInstallationNameNeverErasesAnother(t *testing.T) {
 	}
 }
 
+// TestAnInstallOverAnOSNothingNames sends what the command line sends for a
+// Machine that has an OS, or may have one, and names no current installation:
+// None, after the person said that the OS may go. It installs, and never over a
+// named installation that succeeded in between.
+func TestAnInstallOverAnOSNothingNames(t *testing.T) {
+	i := startInstallations(t)
+	const after = custody.DefaultSkewMargin + time.Minute
+	// installed gives the Machine an OS from an earlier Fleet, which recorded
+	// no name, and deletes its Installation.
+	installed := func(t *testing.T, machine *fleetv1.Machine) {
+		t.Helper()
+		first := i.ask(machine, imageName, "")
+		i.reconcile(first)
+		i.until("the operation is admitted", func() bool { return i.operationFor(machine, first).Status.Admission != nil })
+		operation := i.operationFor(machine, first)
+		operation.Annotations = nil
+		if err := i.admin.Update(i.ctx, operation); err != nil {
+			t.Fatal(err)
+		}
+		i.remove(i.current(first))
+		i.until("the operation succeeds", func() bool { return i.operationFor(machine, first).Status.Phase == ops.PhaseSucceeded })
+		if name := i.names(machine); name != "" {
+			t.Fatalf("the Machine names %q", name)
+		}
+	}
+	// failed runs an install that may have changed the disk.
+	failed := func(t *testing.T, machine *fleetv1.Machine) {
+		t.Helper()
+		broken := i.make("broken-"+machine.Name, machine, imageName, "", after)
+		i.reconcile(broken)
+		i.end(i.operationFor(machine, broken), ops.PhaseFailed, custody.ReasonDeadlineExceeded, true)
+		i.reconcile(broken)
+		if got := i.current(broken); got.Status.Phase != InstallationFailed || untouched(got) || i.names(machine) != "" {
+			t.Fatalf("status = %+v, the Machine names %q", got.Status, i.names(machine))
+		}
+	}
+	for name, before := range map[string][]func(*testing.T, *fleetv1.Machine){
+		"installed": {installed}, "unknown": {failed}, "installed-then-unknown": {installed, failed},
+	} {
+		i.run(t, name, func(t *testing.T, machine *fleetv1.Machine) {
+			for _, step := range before {
+				step(t, machine)
+			}
+			i.finish(i.make("over-"+name, machine, imageName, "", 2*after), InstallationReady)
+		})
+		i.run(t, name+"-and-another-comes-first", func(t *testing.T, machine *fleetv1.Machine) {
+			for _, step := range before {
+				step(t, machine)
+			}
+			image := lateImage + "-" + name
+			seen := i.make("seen-"+name, machine, image, "", 2*after)
+			i.waitsFor(seen, "Delayed")
+			unseen := i.make("unseen-"+name, machine, imageName, "", 2*after)
+			i.finish(i.make("named-"+name, machine, imageName, "", 2*after), InstallationReady)
+			i.publishImage(image, fleetv1.ImageAvailable)
+			ran := len(i.operationsFor(machine))
+			i.refusedFor(seen, "PredecessorMismatch")
+			i.refusedFor(unseen, "PredecessorMismatch")
+			i.refusedFor(i.make("later-"+name, machine, imageName, "", 3*after), "PredecessorMismatch")
+			if now := len(i.operationsFor(machine)); now != ran {
+				t.Fatalf("%d operations, want %d", now, ran)
+			}
+		})
+	}
+}
+
 // TestAnInstallationKeepsToItsMachine covers Machines whose names are used
 // again, and what Fleet needs to record the one an Installation is for.
 func TestAnInstallationKeepsToItsMachine(t *testing.T) {

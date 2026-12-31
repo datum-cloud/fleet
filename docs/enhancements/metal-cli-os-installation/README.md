@@ -359,6 +359,11 @@ sent. To install anyway, run:
   datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
 ```
 
+Here the request says `expectedPredecessor.type: None`, not `ExistingWorkload`:
+the service takes `ExistingWorkload` only while no install has succeeded on the
+server. It refuses `None` once an install that the Machine can name has
+succeeded, so the request never replaces an installation the plan did not show.
+
 On a server without such a workload, `--replace-workload` is accepted, and the
 service installs as it does without it. The CLI reads all this from the Machine,
 so it cannot warn about a Machine that has no server yet, or one bound to an

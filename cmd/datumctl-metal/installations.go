@@ -200,6 +200,13 @@ const (
 	unknownOS
 )
 
+// fleetInstalled reports whether what an install would erase is, or may be, an
+// OS of Fleet's own. The person says that it may go, as for a workload, and the
+// request still says None: the service takes ExistingWorkload only while no
+// install has succeeded on the server. None is refused once an install the
+// Machine can name has succeeded, so it never replaces one not shown.
+func (s workloadState) fleetInstalled() bool { return s == unnamedOS || s == unknownOS }
+
 // workload reports whether the Machine's server was adopted with a workload,
 // and no Installation has succeeded on it since. The Ready reason alone does
 // not say so, because it stays after an install. The service also says so when
@@ -589,8 +596,10 @@ func suggestion(h *history, machine *fleetv1.Machine, replaces, image string, ke
 	}
 	if replaces != "" {
 		parts = append(parts, "--replaces", shellQuote(replaces))
-	} else if h.workload(machine) != noWorkload {
-		predecessor = overWorkload
+	} else if workload := h.workload(machine); workload != noWorkload {
+		if !workload.fleetInstalled() {
+			predecessor = overWorkload
+		}
 		parts = append(parts, "--replace-workload")
 	}
 	derived := derivedName(machine, predecessor, image)

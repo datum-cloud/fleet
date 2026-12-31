@@ -116,9 +116,11 @@ type request struct {
 	name        string
 	keys        []string
 	// replaceWorkload: the install may erase a workload Fleet did not
-	// install, or an OS the Machine names no installation of, and the
-	// Installation says so.
+	// install, and the Installation says so.
 	replaceWorkload bool
+	// replaceOS: the install may erase an OS the Machine names no
+	// installation of. The Installation has no way to say so.
+	replaceOS bool
 }
 
 func (r *request) installation() *fleetv1.Installation {
@@ -277,7 +279,9 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 	if !reinstall {
 		// At a terminal the plan names the workload and the prompt asks, as
 		// for a reinstall. --yes alone does not say the workload may go.
-		r.setWorkload(h, opts, opts.replaceWorkload || workload != noWorkload && !opts.yes)
+		replace := opts.replaceWorkload || workload != noWorkload && !opts.yes
+		r.replaceOS = replace && workload.fleetInstalled()
+		r.setWorkload(h, opts, replace && !r.replaceOS)
 	}
 
 	// A rerun of a reinstall without --replaces sees the new installation as
@@ -348,8 +352,10 @@ func runInstall(cmd *cobra.Command, opts *installOptions, machineName string, re
 			return fmt.Errorf("Installation %s on Machine %s has not finished, so its outcome is not known yet. Nothing was sent. Wait for it with:\n  datumctl metal installations wait %s%s", other.Name, machine.Name, other.Name, scope)
 		}
 	}
-	if !reinstall && workload != noWorkload && !r.replaceWorkload {
-		r.setWorkload(h, opts, true)
+	if !reinstall && workload != noWorkload && !r.replaceWorkload && !r.replaceOS {
+		if r.replaceOS = workload.fleetInstalled(); !r.replaceOS {
+			r.setWorkload(h, opts, true)
+		}
 		return fmt.Errorf("%sNothing was sent. To install anyway, run:\n  %s", workloadWarning(h, machine), rerunCommand(r, scope))
 	}
 
@@ -476,7 +482,7 @@ func (r *request) setWorkload(h *history, opts *installOptions, replace bool) {
 	case opts.name == "" && h.exists(overName):
 		replace = replace || belongs(h.named(overName), r.machine)
 	case earlier == nil:
-	case opts.name != "" && !opts.replaceWorkload && belongs(earlier, r.machine):
+	case opts.name != "" && (!opts.replaceWorkload || r.replaceOS) && belongs(earlier, r.machine):
 		replace = replacesWorkload(earlier)
 	case r.same(earlier) && !refusedForWorkload(earlier):
 		replace = false
@@ -639,7 +645,7 @@ func rerunCommand(r *request, scope string) string {
 	if r.reinstall {
 		parts = append(parts, "--replaces", shellQuote(r.predecessor))
 	}
-	if r.replaceWorkload {
+	if r.replaceWorkload || r.replaceOS {
 		parts = append(parts, "--replace-workload")
 	}
 	parts = append(parts, "--name", shellQuote(r.name))

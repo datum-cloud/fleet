@@ -356,6 +356,8 @@ func withOS(m *fleetv1.Machine, state string) *fleetv1.Machine {
 // --yes alone does not say that it may go, reinstall points at the command that
 // does, and a rerun of that command never installs a second time.
 func TestInstallOverAnOSNothingNames(t *testing.T) {
+	// The service refuses ExistingWorkload once an install has succeeded.
+	none := fleetv1.InstallationPredecessor{Type: "None"}
 	for state, test := range map[string]struct{ warns, plan string }{
 		fleetv1.OSInstalled: {"has an OS installed that Fleet can't tie to a named installation", "OS installed, by an installation Fleet can't name"},
 		fleetv1.OSUnknown:   {"can't tell which OS Machine worker-01 has", "OS unknown"},
@@ -377,7 +379,7 @@ func TestInstallOverAnOSNothingNames(t *testing.T) {
 				if code != 0 || w.creates != 1 || !strings.Contains(stderr, test.plan) || !strings.Contains(stderr, "replaces what is on the Machine's boot disk") || strings.Contains(stderr, "no installation recorded") {
 					t.Fatalf("%v = %d %q, creates %d", args, code, stderr, w.creates)
 				}
-				if items := w.installations(); len(items) != 1 || !replacesWorkload(&items[0]) {
+				if items := w.installations(); len(items) != 1 || items[0].Spec.ExpectedPredecessor != none {
 					t.Fatalf("installations = %+v", items)
 				}
 				if code, _, stderr := execute(args...); code != 0 || w.creates != 1 {
@@ -385,11 +387,41 @@ func TestInstallOverAnOSNothingNames(t *testing.T) {
 				}
 			}
 
+			// After the install succeeded, a rerun still finds it.
+			name := derivedName(machine("worker-01", ""), noPredecessor, "debian-12")
+			done := installation(name, "worker-01", noPredecessor, "debian-12", phaseReady, diskWritten, t0)
+			w := newAPIWorld(t, machine("worker-01", name), image("debian-12", imageAvailable, true), done)
+			if code, stdout, stderr := execute(args...); code != 0 || w.creates != 0 || !strings.Contains(stdout, name+" already exists and is ready") {
+				t.Fatalf("rerun once ready = %d %q %q, creates %d", code, stdout, stderr, w.creates)
+			}
+
+			// The command after a failure asks the same under a new name.
+			broken := failed(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, diskMayHaveChanged, t0), "StepFailed", "Synthetic.")
+			w = newAPIWorld(t, withOS(machine("worker-01", ""), state), image("debian-12", imageAvailable, true), broken)
+			_, stdout, _ := execute("installations", "describe", name)
+			again := append(printedCommand(t, stdout), "--yes")
+			if code, _, stderr := execute(again...); code != 0 || w.creates != 1 || !slices.Contains(again, "--replace-workload") {
+				t.Fatalf("%v = %d %q, creates %d", again, code, stderr, w.creates)
+			}
+			for _, item := range w.installations() {
+				if item.Spec.ExpectedPredecessor != none {
+					t.Fatalf("installations = %+v", w.installations())
+				}
+			}
+
+			// A request of the name that says ExistingWorkload is found too.
+			over := installation("worker-01-os", "worker-01", noPredecessor, "debian-12", "Installing", "", t0)
+			over.Spec.ExpectedPredecessor.Type = fleetv1.PredecessorExistingWorkload
+			w = newAPIWorld(t, withOS(machine("worker-01", ""), state), image("debian-12", imageAvailable, true), over)
+			if code, stdout, stderr := execute(append(slices.Clone(bare), "--name", "worker-01-os", "--replace-workload", "--yes")...); code != 0 || w.creates != 0 || !strings.Contains(stdout, "already exists") {
+				t.Fatalf("rerun by name = %d %q %q", code, stdout, stderr)
+			}
+
 			// At a terminal the plan says it and the Machine's name confirms it.
-			w := newAPIWorld(t, withOS(machine("worker-01", ""), state), image("debian-12", imageAvailable, true))
+			w = newAPIWorld(t, withOS(machine("worker-01", ""), state), image("debian-12", imageAvailable, true))
 			code, _, stderr := executeWith(context.Background(), "worker-01\n", bare...)
 			plan, _, asked := strings.Cut(stderr, "Type the Machine name")
-			if items := w.installations(); !asked || code != 0 || !strings.Contains(plan, "replaces what is on the Machine's boot disk") || len(items) != 1 || !replacesWorkload(&items[0]) {
+			if items := w.installations(); !asked || code != 0 || !strings.Contains(plan, "replaces what is on the Machine's boot disk") || len(items) != 1 || items[0].Spec.ExpectedPredecessor != none {
 				t.Fatalf("install = %d %q, installations %+v", code, stderr, items)
 			}
 		})
