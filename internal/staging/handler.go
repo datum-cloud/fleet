@@ -804,10 +804,12 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		// did and lost its finalizer is released once it is gone.
 		return manager.Outcome{}
 	}
-	// Both go before the release can finish or fail, and neither waits for the
-	// other.
-	if err := errors.Join(h.clearLogins(ctx, claim.Namespace, claim.UID), h.clearAddresses(ctx, claim)); err != nil {
-		return manager.Outcome{RetryError: err}
+	// The addresses go before the release can finish or fail. A failed write
+	// does not hold the release back, only the finalizer, so the clear is
+	// tried again until it succeeds.
+	addressErr := h.clearAddresses(ctx, claim)
+	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
@@ -815,8 +817,11 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil || !released {
 		if reportErr := h.reportRelease(ctx, claim, machine, err); reportErr != nil {
-			return manager.Outcome{RetryError: errors.Join(err, reportErr)}
+			return manager.Outcome{RetryError: errors.Join(err, reportErr, addressErr)}
 		}
+	}
+	if addressErr != nil {
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	if allocation.ReleaseStopped(err) {
 		// The allocation says why.

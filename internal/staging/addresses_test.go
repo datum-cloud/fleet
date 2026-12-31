@@ -1,12 +1,14 @@
 package staging
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
@@ -165,6 +167,56 @@ func TestAReleaseThatFailsClearsTheAddresses(t *testing.T) {
 	assertAddresses(t, got, nil)
 	if !contains(got.Finalizers, allocation.MachineFinalizer) {
 		t.Fatalf("finalizers = %v; a failed release keeps its own", got.Finalizers)
+	}
+}
+
+// TestAFailedAddressClearDoesNotHoldTheRelease deletes a Machine whose status
+// cannot be written. Its release runs to the end all the same, and the
+// finalizer stays until the addresses are gone.
+func TestAFailedAddressClearDoesNotHoldTheRelease(t *testing.T) {
+	s := startStack(t)
+	s.number(s.server(1).Name, numbered...)
+	claim, _ := s.bind(s.handler(), "unwritable")
+	const hold = "example.com/hold"
+	held := s.get(claim)
+	held.Finalizers = append(held.Finalizers, hold)
+	if err := s.public.Update(s.ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.public.Delete(s.ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	errStatus := errors.New("synthetic status outage")
+	refusing := interceptor.NewClient(s.public.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, name string, object client.Object, opts ...client.SubResourceUpdateOption) error {
+		if _, ok := object.(*fleetv1.Machine); ok {
+			return errStatus
+		}
+		return c.SubResource(name).Update(ctx, object, opts...)
+	}})
+	handler := s.handlerFor(refusing, consumerProject)
+	pass := func() {
+		t.Helper()
+		if out := handler.ReconcileEvent(s.ctx, projectRequest(consumerProject, claim)); !errors.Is(out.RetryError, errStatus) {
+			t.Fatalf("release = %+v, want a retry for %v", out, errStatus)
+		}
+	}
+	s.until("the allocation is released", func() bool {
+		pass()
+		record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
+		return err == nil && record != nil && record.Status.Phase == fleetv1.AllocationReleased
+	})
+	pass()
+	got := s.get(claim)
+	assertAddresses(t, got, numberedMachine)
+	if !contains(got.Finalizers, allocation.MachineFinalizer) {
+		t.Fatalf("finalizers = %v; the addresses still show", got.Finalizers)
+	}
+
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 1)
+	got = s.get(claim)
+	assertAddresses(t, got, nil)
+	if !reflect.DeepEqual(got.Finalizers, []string{hold}) {
+		t.Fatalf("finalizers = %v once the addresses are gone, want only %s", got.Finalizers, hold)
 	}
 }
 
