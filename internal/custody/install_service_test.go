@@ -125,7 +125,27 @@ func TestServiceInstallation(t *testing.T) {
 		}
 		for state, change := range map[string]func(*inventory.Device){
 			"Decommissioning": func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning },
-			"being deleted":   func(d *inventory.Device) { d.DeletionTimestamp = &metav1.Time{Time: env.clock.Now()} },
+			// A finalizer holds the Device, and the deletion changes its
+			// generation, so discovery is no longer current for it.
+			"being deleted": func(d *inventory.Device) {
+				if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(device), d); err != nil {
+					t.Fatal(err)
+				}
+				generation := d.Generation
+				d.Finalizers = append(d.Finalizers, "example.com/hold")
+				if err := env.admin.Update(env.ctx, d); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.admin.Delete(env.ctx, d); err != nil {
+					t.Fatal(err)
+				}
+				if err := env.admin.Get(env.ctx, client.ObjectKeyFromObject(device), d); err != nil {
+					t.Fatal(err)
+				}
+				if d.DeletionTimestamp.IsZero() || d.Generation == generation {
+					t.Fatalf("device = %+v, want one being deleted at a new generation", d.ObjectMeta)
+				}
+			},
 		} {
 			t.Run("the Device is "+state, func(t *testing.T) {
 				current := device.DeepCopyObject().(*inventory.Device)

@@ -152,6 +152,11 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 	if c == nil || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
 	}
+	// A deletion changes the Device's generation, so discovery is not current
+	// for it either. The deletion is the reason to give.
+	if state := NotActive(device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
+	}
 	now := c.now()
 	if refusal := identityRefusal(device, now, c.config().DiscoveryMaxAge); refusal != nil {
 		return refusal
