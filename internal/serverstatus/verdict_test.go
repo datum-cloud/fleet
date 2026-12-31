@@ -114,6 +114,14 @@ func holding(holder ops.HolderType) *ops.DeviceCustodySpec {
 	return spec
 }
 
+// releasingExample is holding(ops.HolderRelease) for newAllocation's allocation,
+// which custody names.
+func releasingExample() *ops.DeviceCustodySpec {
+	spec := holding(ops.HolderRelease)
+	spec.Holder.AllocationRef = &ops.LocalReference{Name: "example-allocation"}
+	return spec
+}
+
 func inputs(device *inventory.Device, capacities ...metal.MachineCapacity) Inputs {
 	return Inputs{Name: deviceName, Device: device, Capacities: capacities, Custody: holding(ops.HolderNone), Now: now}
 }
@@ -366,9 +374,11 @@ func TestEveryHealthReason(t *testing.T) {
 		queuedRecovery.Custody = working(ops.HolderRelease, "DeviceWipe")
 		onHung("recovery wiping, "+age, queuedRecovery, want{stage: ops.StageReleasing, next: "Watch recovery example-recovery"}, reasons...)
 		onHung("operation in use, "+age, heldBy(base, working(ops.HolderAllocation, "DeviceInstallation"), newAllocation(metal.AllocationActive)), want{stage: ops.StageInUse, next: waitFor("DeviceInstallation")}, "InUse", fault)
-		onHung("release stopped with a step, "+age, heldBy(base, holding(ops.HolderRelease), stoppedWipe), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
-		onHung("release stopped without a step, "+age, heldBy(base, holding(ops.HolderRelease), noStep), want{stage: ops.StageReleasing, next: reset}, "CleaningStopped", fault)
-		onHung("release stopped, a wipe still admitted, "+age, heldBy(base, working(ops.HolderRelease, "DeviceWipe"), noStep), want{stage: ops.StageReleasing, next: waitFor("DeviceWipe")}, "CleaningStopped", fault)
+		onHung("release stopped with a step, "+age, heldBy(base, releasingExample(), stoppedWipe), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
+		onHung("release stopped without a step, "+age, heldBy(base, releasingExample(), noStep), want{stage: ops.StageReleasing, next: reset}, "CleaningStopped", fault)
+		wipingExample := working(ops.HolderRelease, "DeviceWipe")
+		wipingExample.Holder.AllocationRef = &ops.LocalReference{Name: "example-allocation"}
+		onHung("release stopped, a wipe still admitted, "+age, heldBy(base, wipingExample, noStep), want{stage: ops.StageReleasing, next: waitFor("DeviceWipe")}, "CleaningStopped", fault)
 		onHung("in use, custody unreadable, "+age, heldBy(base, nil, newAllocation(metal.AllocationActive)), want{stage: ops.StageInUse, next: wait}, "InUse", fault)
 	}
 	onHung("for sale, custody unreadable", heldBy(inputs(newDevice(hung), ready()), nil), want{stage: ops.StageOffered, next: wait}, "Available", fault)
@@ -431,7 +441,7 @@ func TestEveryHealthReason(t *testing.T) {
 		orphaned.Gone = map[string]bool{"example-project": true}
 		onHung("releasing, project gone, "+age, orphaned, want{stage: ops.StageReleasing, next: "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server"}, "NotACustomer", fault)
 		failedWipe := cond(custody.ConditionCleaning, metav1.ConditionFalse, custody.ReasonWipeFailed, "")
-		onHung("release stopped, "+age, heldBy(base, holding(ops.HolderRelease), newAllocation(metal.AllocationReleasing, failedWipe)), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
+		onHung("release stopped, "+age, heldBy(base, releasingExample(), newAllocation(metal.AllocationReleasing, failedWipe)), want{stage: ops.StageReleasing, next: recoverNext}, custody.ReasonWipeFailed, fault)
 		// Verdicts that return before the evidence is read.
 		over := holding(ops.HolderAllocation)
 		over.Holder.AllocationRef = &ops.LocalReference{Name: "example-allocation"}
@@ -708,7 +718,7 @@ func TestEveryHealthReason(t *testing.T) {
 	for reason, stop := range stops {
 		for detail, shown := range map[string]string{"the detail.": " (the detail).", "": "."} {
 			stopped := bound(newAllocation(metal.AllocationReleasing, stoppedAt(reason, detail, custody.DefaultCleaningGrace)))
-			stopped.Custody = holding(ops.HolderRelease)
+			stopped.Custody = releasingExample()
 			stopped.Capacities[0].Status.Conditions[1] = health("IdentityChanged")
 			got = run(t, "Release stopped "+reason+detail, stopped, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: reason, next: stop.next, held: ops.HeldByRelease})
 			if got.Summary != "Taking the server back from example-machine in example-project has stopped: "+stop.message+shown || got.Reasons[1].Reason != "IdentityChanged" || stop.next == "" {
@@ -717,18 +727,18 @@ func TestEveryHealthReason(t *testing.T) {
 		}
 	}
 	unworded := bound(newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, "", "")))
-	unworded.Custody = holding(ops.HolderRelease)
+	unworded.Custody = releasingExample()
 	run(t, "Release stopped, no reason", unworded, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "CleaningStopped"})
 	for _, reason := range []string{custody.ReasonDriveMissing, custody.ReasonDriveUncovered} {
 		waiting := bound(newAllocation(metal.AllocationReleasing, stoppedAt(reason, "drive disk-0 cannot be cleaned", custody.DefaultCleaningGrace-time.Second)))
-		waiting.Custody = holding(ops.HolderRelease)
+		waiting.Custody = releasingExample()
 		got = run(t, "Release waits, "+reason, waiting, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "WaitingForDrive"})
 		if got.Summary != "Taking the server back from example-machine in example-project waits up to 10 min for a drive that cannot be wiped now (drive disk-0 cannot be cleaned)." || strandedStates[got.Reasons[0].Reason] != "" {
 			t.Errorf("waiting release = %+v", got)
 		}
 	}
 	releasing := bound(newAllocation(metal.AllocationReleasing))
-	releasing.Custody = holding(ops.HolderRelease)
+	releasing.Custody = releasingExample()
 	got = run(t, "Releasing", releasing, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Releasing", held: ops.HeldByRelease})
 	// The release holds the server, and the project it comes from is still named.
 	if got.Summary != "Released by example-project, wiping after example-machine was deleted." || got.HeldBy.Summary != "Release" || got.HeldBy.Project != "example-project" || got.HeldBy.ConsumerRef.Name != "example-project" || got.HeldBy.Machine.Name != "example-machine" {
@@ -872,7 +882,7 @@ func TestEveryHealthReason(t *testing.T) {
 		device := in.Device.DeepCopyObject().(*inventory.Device)
 		device.Status.Discovery.Inventory.Systems = []inventory.ObservedSystem{{UUID: device.Spec.Identity.SystemUUID, Storage: &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{
 			{ID: "disk-0", SerialNumber: "SN-EXAMPLE", Protocol: test.protocol, MediaType: "SSD", CapacityBytes: 1 << 30, BehindRAIDController: test.controller}}}}}
-		in.Device, in.Custody = device, holding(ops.HolderRelease)
+		in.Device, in.Custody = device, releasingExample()
 		if got := Derive(in); got.Next != test.next || got.Health != ops.HealthNeedsAction {
 			t.Errorf("%s, %s behind a controller %v: next %q, want %q", test.reason, test.protocol, test.controller, got.Next, test.next)
 		}
@@ -912,7 +922,7 @@ func TestEveryHealthReason(t *testing.T) {
 		return r
 	}
 	wiping := bound(newAllocation(metal.AllocationReleasing, stoppedAt(custody.ReasonWipeFailed, "", time.Hour)))
-	wiping.Custody = holding(ops.HolderRelease)
+	wiping.Custody = releasingExample()
 	wiping.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Hour), recovery("example-recovery-2", ops.RecoveryWiping, time.Minute)}
 	got = run(t, "A staff recovery wipes the server", wiping, want{stage: ops.StageReleasing, health: ops.HealthOK, reason: "Recovering", next: "Watch recovery example-recovery-2"})
 	if got.Summary != "Staff recovery example-recovery-2 is wiping and releasing the server." || got.Reasons[1].Reason != custody.ReasonWipeFailed {
@@ -930,7 +940,7 @@ func TestEveryHealthReason(t *testing.T) {
 	// One that still holds the server stops its release, even when the
 	// allocation does not say so.
 	kept := bound(newAllocation(metal.AllocationReleasing))
-	kept.Custody = holding(ops.HolderRelease)
+	kept.Custody = releasingExample()
 	kept.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery-1"}
 	kept.Recoveries = []ops.DeviceReleaseRecovery{recovery("example-recovery-1", ops.RecoveryFailed, time.Minute)}
 	if got = run(t, "A failed staff recovery holds the server", kept, want{stage: ops.StageReleasing, health: ops.HealthNeedsAction, reason: "RecoveryFailed", next: "Read why recovery example-recovery-1 failed, then create a new one"}); len(got.Reasons) != 1 || got.Summary != "Taking the server back from example-machine in example-project has stopped: staff recovery example-recovery-1 failed: synthetic failure." {
