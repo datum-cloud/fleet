@@ -1603,10 +1603,19 @@ operation. Admission refuses:
   With a definition older than the condition, the API server drops it, and the
   status reason and message still show the wait.
 
-  An operation whose custody record was lost while it ran is decided again. If
-  it has to wait, it keeps its phase, such as `Dispatched`, because a phase
-  never moves back. Its reason, message and `Waiting` condition say what it
+  An operation whose custody record was lost is decided again. If it has to
+  wait, it keeps its phase, because a phase never moves back. Its reason, message and `Waiting` condition say what it
   waits for. It keeps the record of its admission, because it may have run.
+
+  A management session whose site published its connection reads `Dispatched`.
+  After its custody was lost, what it did is unknown and its site may still serve
+  it, so it is not sent again. Custody admits it before any other operation, at a
+  higher fence, only to hold the server until the session's own deadline. It
+  keeps its phase with the reason `CustodyLost`, and its
+  connection is dropped, so it no longer reads as ready. A late result does not
+  count. A stop cannot end it earlier, because no site ran the new admission. The
+  session ends `Failed` with `DeadlineExceeded`. A `Verifying` operation is
+  treated the same way.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -4051,7 +4060,7 @@ a real API server:
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
 | A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
-| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission` |
+| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write. One that reads `Dispatched` or `Verifying` holds its server until its own deadline, is not sent again, and ends with its outcome unknown | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission`, `TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost`, `TestASessionWhoseCustodyWasLostHoldsItsServer`, `TestTheCourierDeliversOnlyForTheAdmittedDevice` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |

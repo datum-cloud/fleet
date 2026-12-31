@@ -11,6 +11,7 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	metal "go.datum.net/fleet/internal/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -415,6 +416,79 @@ func TestManagementSessions(t *testing.T) {
 			t.Fatalf("a staff session: %v", err)
 		}
 	})
+}
+
+// TestASessionWhoseCustodyWasLostHoldsItsServer loses custody of a session its
+// site serves, later than a session may wait to be admitted. Custody holds the
+// server until the session's own deadline, also when a stop was requested or
+// the allocation is being released.
+func TestASessionWhoseCustodyWasLostHoldsItsServer(t *testing.T) {
+	e := startEnv(t)
+	n := 1600
+	for name, test := range map[string]struct {
+		before, after func(*env, *ops.DeviceManagementSession)
+		phase         string
+		holder        ops.HolderType
+	}{
+		"lost late":                            {phase: metal.AllocationActive, holder: ops.HolderAllocation},
+		"a stop was requested":                 {before: (*env).requestStop, phase: metal.AllocationActive, holder: ops.HolderAllocation},
+		"a stop is requested while it is held": {after: (*env).requestStop, phase: metal.AllocationActive, holder: ops.HolderAllocation},
+		"its allocation is being released":     {phase: metal.AllocationReleasing, holder: ops.HolderRelease},
+		"released, and a stop was requested":   {before: (*env).requestStop, phase: metal.AllocationReleasing, holder: ops.HolderRelease},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := e.sub(t)
+			n++
+			name := fmt.Sprintf("alloc-session-lost-%d", n)
+			device := e.claimed(n, name)
+			allocation := e.allocation(device, name, metal.AllocationActive)
+			session := e.session(device, name, 1, ops.ProfileBoot, 45*time.Minute)
+			e.settle(device.Name)
+			connection := `{"connection":{"route":"route-0123456789abcdef","gatewayPin":"` + strings.Repeat("ab", 32) + `"}}`
+			if err := e.siteResult(device.Name, session, e.custody(device.Name).Spec.ActiveOperation.Fence, ops.PhaseDispatched, connection); err != nil {
+				t.Fatal(err)
+			}
+			e.settle(device.Name)
+			before := e.requirePhase(session, ops.PhaseDispatched, "")
+			e.clock.Advance(SessionAdmitWithin + time.Minute)
+			allocation.Status.Phase = test.phase
+			if err := e.admin.Status().Update(e.ctx, allocation); err != nil {
+				t.Fatal(err)
+			}
+			if test.before != nil {
+				test.before(e, session)
+			}
+			e.lose(device.Name)
+			e.settle(device.Name)
+			if test.after != nil {
+				test.after(e, session)
+				e.settle(device.Name)
+			}
+			held := func() {
+				t.Helper()
+				status := e.requirePhase(session, ops.PhaseDispatched, ReasonCustodyLost)
+				if status.Evidence != nil || status.Fence != before.Fence {
+					t.Fatalf("status = %+v, want the run at fence %d and no connection", status, before.Fence)
+				}
+				spec := e.custody(device.Name).Spec
+				if active := spec.ActiveOperation; spec.Holder.Type != test.holder || active == nil || active.Name != session.Name || active.Stop != nil || active.Fence <= before.Fence || !active.Deadline.Equal(before.Deadline) {
+					t.Fatalf("custody = %+v, want holder %s and the session until %v with no stop", spec, test.holder, before.Deadline)
+				}
+			}
+			held()
+			e.clock.Advance(before.Deadline.Add(DefaultSkewMargin).Sub(e.clock.Now()) - time.Second)
+			e.settle(device.Name)
+			held()
+			e.clock.Advance(2 * time.Second)
+			e.settle(device.Name)
+			if after := e.requirePhase(session, ops.PhaseFailed, ReasonDeadlineExceeded); !MayHaveRun(after) {
+				t.Fatalf("the end does not show that it may have run: %+v", after)
+			}
+			if spec := e.custody(device.Name).Spec; spec.ActiveOperation != nil || spec.Holder.Type != test.holder {
+				t.Fatalf("custody = %+v, want holder %s and no operation", spec, test.holder)
+			}
+		})
+	}
 }
 
 func TestSessionInputs(t *testing.T) {
