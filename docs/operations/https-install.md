@@ -372,6 +372,13 @@ leaves it out is armed on, powered on under the flow's arm step with
 `-power-on` added, inside the window. A server found off is read once,
 before the window opens, and powered on then under the same step.
 
+If a wipe or a burn-in then gets no window, the worker powers that server off
+again and the operation's message says so. It leaves the server as it is when
+the server already reads off, was reset by something else since, or reads a
+boot override Fleet did not arm. If the power off can't be shown, the
+operation ends `StepFailed` with its outcome unknown: check the server's power
+on its BMC.
+
 After that power on the worker waits for the BMC to show the server on,
 `HttpBootUri`, the firmware's HTTP boot option when the BMC lists device
 paths, and a `Boot.Certificates` collection it can read whole. Before the

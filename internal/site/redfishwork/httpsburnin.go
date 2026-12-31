@@ -346,6 +346,9 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
+		if !run.adopted && !work.Journaled(burnInFlow.window) {
+			err = core.returnArmPower(ctx, work, run.record, err)
+		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
@@ -530,8 +533,8 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 		case errors.Is(err, httpsboot.ErrBurnInImage):
 			return "the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image"
 		case errors.Is(err, httpsboot.ErrLoaderImage):
-			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
-				"and nothing was sent to the server. Commission again once both run the same build"
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds" +
+				core.sentNothing(work, ", and nothing was sent to the server") + ". Commission again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the burn-in window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -949,7 +952,9 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 	// sent to the server for it.
 	switch {
 	case !run.adopted && opened && !windowDone:
-		notes = append(notes, "nothing was sent to the server")
+		if note := core.sentNothing(work, "nothing was sent to the server"); note != "" {
+			notes = append(notes, note)
+		}
 	case k.superseded(work):
 		// The fence can move while the undo runs, and the power-off is sent
 		// outside the journal, so it is checked again here.

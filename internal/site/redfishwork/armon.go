@@ -137,6 +137,11 @@ func (k HTTPSInstall) readyToArmOn(ctx context.Context, work *site.Work, plan in
 		return fail(refuse(ReasonUnsupportedTarget, "the server did not stay on after the worker powered it on to read its HTTP boot settings; nothing was armed"))
 	}
 	now.ArmOn = true
+	// The reset time once the server is ready tells a later reset by someone
+	// else from this power on.
+	if power, err := conn(work).Observe(ctx); err == nil && power.State == "On" {
+		now.resetAt = power.LastResetTime
+	}
 	return now, nil
 }
 
@@ -398,26 +403,75 @@ func notReadyToArm(wait time.Duration, watch armWatch, err error) error {
 // override Fleet did not arm reads set. A worker that lost its fence sends
 // nothing.
 func (k HTTPSInstall) armPowerUndo(ctx context.Context, work *site.Work, record installRecord, cause error, powered bool) error {
-	noun := k.as().noun
 	if !powered || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
 		return cause
 	}
+	note, _ := k.armPowerOff(ctx, work, record)
+	return appendCauseOf(k.as().noun, ctx, cause, note)
+}
+
+// armPowerOff is the power off of armPowerUndo. It says what was done, and
+// whether the power off could not be shown.
+func (k HTTPSInstall) armPowerOff(ctx context.Context, work *site.Work, record installRecord) (note string, unknown bool) {
 	if superseded(work) {
-		return appendCauseOf(noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on")
+		return "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on", false
 	}
 	if !contains(connResetTypes(work), "ForceOff") {
-		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and the BMC offers no ForceOff, so it was left on")
+		return "the worker powered the server on to read its HTTP boot settings, and the BMC offers no ForceOff, so it was left on", false
 	}
 	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerOffObserve+6*site.BMCRequestTimeout)
 	defer cancel()
 	err := work.Step(undo, k.forceOffStep(work, k.as().arm+armPowerOnSuffix+armPowerUndoSuffix, firmwarePlan{Override: overrideDigest(record.Enabled, record.Target)}))
 	switch {
 	case errors.Is(err, errForeignOverride):
-		return appendCauseOf(noun, ctx, cause, "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on")
+		return "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on", false
 	case err != nil:
-		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and it could not be shown powered off again; it may still be on")
+		return "the worker powered the server on to read its HTTP boot settings, and it could not be shown powered off again; it may still be on", true
 	}
-	return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and powered it off again")
+	return "the worker powered the server on to read its HTTP boot settings, and powered it off again", false
+}
+
+// returnArmPower ends a run that failed with no window opened, after the
+// worker powered the server on to arm it on: it powers the server off, as it
+// was found. It sends nothing to a server that reads off, or whose reset time
+// shows a reset since, or that reads a boot override Fleet did not arm. A
+// server it cannot show off makes the outcome unknown, whatever cause was.
+func (k HTTPSInstall) returnArmPower(ctx context.Context, work *site.Work, record installRecord, cause error) error {
+	noun, name := k.as().noun, k.as().arm+armPowerOnSuffix
+	if !work.Journaled(name) || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
+		return cause
+	}
+	if _, undone, err := journalEntry(work, name+armPowerUndoSuffix); err != nil || undone {
+		return cause
+	}
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), site.BMCRequestTimeout)
+	defer cancel()
+	power, err := conn(work).Observe(read)
+	switch {
+	case err != nil:
+		// The power off reads the server again before it sends anything.
+	case power.State == "Off":
+		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and the server reads off again, which this worker did not do")
+	case !record.resetAt.IsZero() && !power.LastResetTime.IsZero() && !power.LastResetTime.Equal(record.resetAt):
+		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and something else reset the server since, so it was left as it is")
+	}
+	note, unknown := k.armPowerOff(ctx, work, record)
+	ended := appendCauseOf(noun, ctx, cause, note)
+	var refusal *custody.Refusal
+	if unknown && errors.As(ended, &refusal) {
+		// A refusal says that the server was left as it was found.
+		return &site.Cause{Message: refusal.Message + ", so the " + noun + "'s outcome is unknown"}
+	}
+	return ended
+}
+
+// sentNothing is clause for a run that sent the server nothing, and empty for
+// one that powered it on to arm it on.
+func (k HTTPSInstall) sentNothing(work *site.Work, clause string) string {
+	if _, powered, err := journalEntry(work, k.as().arm+armPowerOnSuffix); err != nil || powered {
+		return ""
+	}
+	return clause
 }
 
 // bootArmed boots the server into the armed one-time HTTP boot: a power on
