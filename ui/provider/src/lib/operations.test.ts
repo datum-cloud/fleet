@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FIXTURE_QUALIFICATION, fixtureOperations } from './operation-fixtures';
 import type { DeviceCustody } from '../../../shared/fleet-api';
-import { OPERATION_KINDS, custodyOperation, durationWords, goDurationMs, operationOutcome, operationRecord, operationView, recentOperations, runningFor, type OperationKind, type RawOperation } from './operations';
+import { OPERATION_KINDS, custodyOperation, durationWords, goDurationMs, operationOutcome, operationRecord, operationView, recentOperations, runningFor, type OperationKind, type OperationOutcomeStatus, type RawOperation } from './operations';
 
 const MIN = 60_000;
 
@@ -111,6 +111,45 @@ describe('reading the records', () => {
 
   it('words elapsed time in whole units', () => {
     expect([durationWords(45_000), durationWords(12 * MIN), durationWords(130 * MIN), durationWords(120 * MIN)]).toEqual(['45 s', '12 min', '2 h 10 min', '2 h']);
+  });
+});
+
+describe('how an operation with a recorded outcome ended', () => {
+  const ended = (kind: OperationKind, status: RawOperation['status']) => operationRecord(kind, { metadata: { name: 'r' }, spec: { deviceRef: { name: 'd' } }, status: { admittedAt: '2026-12-10T10:00:00Z', ...status } });
+  const outcome = (result: string, message?: string) => ({ result, next: 'None', ...(message && { cause: { reason: 'X', message } }) }) as OperationOutcomeStatus;
+
+  it.each([
+    ['Failed', 'Failed', 'fault'],
+    ['Refused', 'Refused', 'attention'],
+    ['Interrupted', 'Interrupted', 'attention'],
+    ['Unknown', 'Result unknown', 'attention'],
+    ['Stopped', 'Stopped', 'attention'],
+    ['Cancelled', 'Cancelled', 'unknown'],
+  ])('reads a BMC reset in phase Failed with result %s as %s', (result, label, tone) => {
+    const record = ended('DeviceBMCReset', { phase: 'Failed', reason: 'StepFailed', outcome: outcome(result) });
+    expect(operationOutcome(record)).toEqual({ label, tone, detail: 'StepFailed' });
+    expect(operationView(record, 0).phaseLabel).toBe(label);
+  });
+
+  it('reads the outcome for every kind that records one, with its cause', () => {
+    for (const kind of ['DeviceInstallation', 'DeviceWipe', 'DeviceCommissioning', 'DeviceBMCReset'] as const) {
+      expect(operationOutcome(ended(kind, { phase: 'Failed', reason: 'StepFailed', outcome: outcome('Interrupted', 'The site restarted.') }))).toEqual({ label: 'Interrupted', tone: 'attention', detail: 'The site restarted.' });
+      expect(operationOutcome(ended(kind, { phase: 'Failed', reason: 'DeadlineExceeded', outcome: outcome('Unknown') }))?.label).toBe('Result unknown');
+    }
+  });
+
+  it('reads a missing or unexpected result as unknown, as Activity does', () => {
+    for (const odd of [outcome('Later'), outcome('toString'), { next: 'None' } as OperationOutcomeStatus]) expect(operationOutcome(ended('DeviceWipe', { phase: 'Failed', outcome: odd }))?.label).toBe('Result unknown');
+  });
+
+  it('keeps what a qualification found, and reads its success as Passed', () => {
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Succeeded', evidence: { result: 'Passed' }, outcome: outcome('Succeeded') }))).toEqual({ label: 'Passed', tone: 'ok' });
+    expect(operationOutcome(ended('DeviceCommissioning', { phase: 'Succeeded', evidence: { result: 'Failed', failedPhase: 'BurnIn', mismatches: ['cpu'] }, outcome: outcome('Failed', 'The burn-in image ran and reported a failed verdict.') }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'Failed the burn-in: cpu' });
+  });
+
+  it('falls back to the phase without an outcome', () => {
+    expect(operationOutcome(ended('DeviceBMCReset', { phase: 'Failed', reason: 'StepFailed' }))).toEqual({ label: 'Failed', tone: 'fault', detail: 'StepFailed' });
+    expect(operationOutcome(ended('DeviceBMCReset', { phase: 'Succeeded' }))?.label).toBe('Succeeded');
   });
 });
 

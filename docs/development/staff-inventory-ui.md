@@ -1466,9 +1466,12 @@ words.
   so a request sent twice would qualify the server twice: after a reply that
   never came, the dialog does not offer to send again until the page is
   reloaded.
-- **Results.** A run whose server failed ends in phase `Succeeded` with
-  `status.evidence.result: Failed`. `operationOutcome` in `lib/operations.ts`
-  reads it as Failed, with the phase that failed and the mismatches. Phase
+- **Results.** `operationOutcome` in `lib/operations.ts` labels every ended
+  operation from `status.outcome`, in the words staff Activity uses, such as
+  Interrupted or Result unknown. A run whose server failed ends in phase
+  `Succeeded` with `status.evidence.result: Failed`, and reads as Failed, with
+  the phase that failed and the mismatches. An operation that ended before
+  outcomes were recorded reads from its phase. For a qualification, phase
   `Failed` means Fleet or the site refused the request (Refused) or never got
   a result (No result, by the reasons in `custody.Unproven`), and is not shown
   as a failed burn-in. Fleet records every diagnostic as Failed, as it never
