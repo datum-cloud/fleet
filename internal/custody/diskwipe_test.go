@@ -93,6 +93,15 @@ func TestOneAdminOrdersADiskWipe(t *testing.T) {
 		return e.wipeDevice(fmt.Sprintf("server-wipe-%03d", n), uid(n), fmt.Sprintf("%064x", n))
 	}
 
+	t.Run("a wipe of a Device being deleted is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		operation := e.diskWipe(diskWipeSpec(device))
+		e.beginDeletion(device)
+		e.settle(device.Name)
+		e.requireDeleting(operation)
+	})
+
 	t.Run("a wipe one admin orders is admitted, records who ordered it and ends with its evidence", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)

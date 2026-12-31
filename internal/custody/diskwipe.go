@@ -108,8 +108,8 @@ func checkDiskWipe(ctx context.Context, admission *Admission) *Refusal {
 	if err := httpsboot.WipeDisks(spec.InstallTarget, spec.Disks); err != nil {
 		return refuse(ReasonDiskWipeInputs, "%v", strings.TrimPrefix(err.Error(), "httpsboot: "))
 	}
-	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
+	if state := NotActive(admission.Device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	recorded := admission.Device.Spec.Identity.SystemUUID
 	switch {

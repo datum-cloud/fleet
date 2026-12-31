@@ -107,8 +107,8 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 	if !apiServerGeneratedName(installation.Name, installation.GenerateName) {
 		return refuse(ReasonNameMismatch, "a staff installation's name must be generated from its generateName %q", installation.GenerateName)
 	}
-	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
+	if state := NotActive(admission.Device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal

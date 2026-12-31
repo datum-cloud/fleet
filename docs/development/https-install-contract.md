@@ -149,7 +149,7 @@ A staff installation is refused, ending `Failed` with nothing sent, when:
 | Custody's holder is `None` but an `Active` or `Releasing` allocation still names the Device, as after custody was lost and recreated | `HolderMismatch` |
 | Created with a fixed `metadata.name`, or with a fixed name beside `generateName` (the name is not `generateName` plus the API server's 5-character suffix) | `NameMismatch` |
 | Another operation is running | `OperationInProgress` |
-| The Device is `Decommissioning` | `DeviceNotActive` |
+| The Device is `Decommissioning` or is being deleted | `DeviceNotActive` |
 | `spec.httpsInstall` set; a sealed payload in `spec.bootstrap`; a method other than plain `NetworkBoot`; a `bootNetwork`; `firmwareModes` other than exactly `[UEFI]`; downloads other than exactly one `os` at `https://…@sha256:<hex>` or `gs://<bucket>/<object>@sha256:<hex>`; `targetDisks` other than exactly one `serial:<serial>` | `ServiceInstallInputs` |
 | `spec.publicUserData` set, which only an allocation's install takes | `BootstrapUnsupported` |
 | The spec is over 16 KiB (16384 bytes) as JSON, the most a site takes | `ServiceInstallInputs` |

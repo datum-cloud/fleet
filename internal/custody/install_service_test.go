@@ -498,6 +498,17 @@ func TestServiceInstallation(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
+	t.Run("a Device being deleted is refused", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh()
+		fence := e.custody(device.Name).Spec.Fence
+		e.beginDeletion(device)
+		operation := e.serviceInstallation(device, nil)
+		e.settle(device.Name)
+		e.requireDeleting(operation)
+		e.requireUntouched(device.Name, fence)
+	})
+
 	t.Run("an allocation that still names a free Device blocks the install", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()
