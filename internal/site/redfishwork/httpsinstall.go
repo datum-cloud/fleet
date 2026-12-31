@@ -324,11 +324,12 @@ func (k HTTPSInstall) recoverLookup() time.Duration {
 }
 
 // lostJournal is the message of a recovery that could not look: the worker
-// sent nothing, so anything an earlier process left is still in place.
-func lostJournal(noun, why string) error {
+// sent the server nothing, so anything an earlier process left there is still
+// in place. window says what became of the operation's window.
+func lostJournal(noun, why, window string) error {
 	return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost, and " + why +
-		". This worker sent nothing: the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires. " +
-		"Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
+		". This worker sent the server nothing; " + window +
+		". Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
 }
 
 // Recover ends an install the site recorded as begun and holds no journal
@@ -337,17 +338,19 @@ func lostJournal(noun, why string) error {
 // operation's window. One it finds is the earlier process's: it clears a
 // boot override that is still this install's, closes the window and reports
 // the outcome unknown. It never changes power and never continues the
-// install.
+// install. When it cannot look, it still closes the operation's window, so a
+// retry does not wait for that window to expire. A site that stops cancels
+// that close, and the next process makes it.
 //
 // It never reports that nothing ran. With no window left it reads the server
 // only to say what it shows, as began describes.
 func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	plan, refusal := k.plan(work)
 	if refusal != nil {
-		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	// A journal of this operation was written by this process: an earlier
 	// run here was stopped and this one starts after the deadline. What it
@@ -375,11 +378,11 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 		if status, found, err = k.Endpoint.Window(ctx, plan.key); err == nil {
 			break
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !superseded(work) {
 			return err
 		}
 		if !time.Now().Before(until) || sleep(ctx, k.poll()) != nil {
-			return lostJournal(installFlow.noun, "the worker could not reach the boot endpoint to learn what it left")
+			return lostJournal(installFlow.noun, "the worker could not reach the boot endpoint to learn what it left", k.closeUnread(ctx, work))
 		}
 	}
 	switch {

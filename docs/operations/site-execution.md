@@ -1647,7 +1647,7 @@ recovery looks for them:
 | What the recovery finds | What it does | Outcome |
 | --- | --- | --- |
 | The boot endpoint still holds the operation's window | Clears a boot override that is still the operation's and closes the window, also for a customer install. Powers a burn-in's server off | Unknown |
-| The boot endpoint or the BMC cannot be reached | Sends nothing. The message names what it could not check | Unknown |
+| The boot endpoint or the BMC cannot be reached | Sends the server nothing, and asks the endpoint to close the operation's window. The message names what it could not check and whether the window was shown closed | Unknown |
 | No window, and a boot override or HTTP boot URI is pending | Sends nothing and leaves the override in place | Unknown |
 | No window, no override pending, and the server is powered on | Sends nothing: the server may be running what the earlier process booted | Unknown |
 | No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |

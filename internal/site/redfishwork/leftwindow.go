@@ -35,18 +35,55 @@ func (k HTTPSInstall) CloseLeftWindow(ctx context.Context, work *site.Work) stri
 	return k.closeLeftWindow(ctx, work, k.recoverLookup())
 }
 
+// untilShutdown is ctx for a close that only a site shutdown may cut short:
+// the next process then makes it. Nothing repeats a close that a newer
+// operation or the recovery's own time limit cut short, and the window would
+// keep that operation's own window out.
+func untilShutdown(ctx context.Context, work *site.Work) (context.Context, context.CancelFunc) {
+	closing, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || superseded(work) {
+			select {
+			case <-work.Leaving():
+			case <-closing.Done():
+			}
+		}
+		cancel()
+	})
+	return closing, func() { stop(); cancel() }
+}
+
+// recordUnclosed keeps the window for closeUnclosed. A newer operation may
+// hold the Device by now, and it is the one that needs the record.
+func recordUnclosed(work *site.Work) error {
+	fence, err := work.Store().Current(work.Device)
+	if err != nil {
+		return err
+	}
+	return work.Store().PutRecord(work.Device, max(fence, work.Fence), unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
+}
+
 func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, within time.Duration) string {
 	const unread = ". The server's power and boot override were not read"
 	noun := k.as().noun
+	ctx, cancel := untilShutdown(ctx, work)
+	defer cancel()
 	found, err := k.closeLeft(ctx, work.Key(), work.Fence, within)
 	switch {
 	case err != nil:
-		_ = work.Store().PutRecord(work.Device, work.Fence, unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
-		return "the " + noun + " window at the boot endpoint could not be shown closed: until it expires, what it booted may go on, and the endpoint may refuse this server another window" + unread
+		_ = recordUnclosed(work)
+		return "the " + noun + " window at the boot endpoint could not be shown closed, so it may stay open until it expires" + unread
 	case found:
 		return "the " + noun + " window at the boot endpoint was closed" + unread
 	}
 	return "the boot endpoint shows this site no window of this " + noun + unread
+}
+
+// closeUnread is closeLeftWindow for a caller that already asked the endpoint
+// for the window for as long as it may: it looks once more, briefly, and sends
+// the close as closeLeft does.
+func (k HTTPSInstall) closeUnread(ctx context.Context, work *site.Work) string {
+	return k.closeLeftWindow(ctx, work, min(proofReadWithin, k.recoverLookup()))
 }
 
 // closeLeft closes the window the operation left at the boot endpoint under
@@ -56,8 +93,10 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 // When the window could not be shown closed, or the endpoint shows none, it
 // sends a close all the same, so what the window booted does not go on because
 // its status could not be read. That close proves nothing, and the caller
-// still gets the error. A window shown to belong to another fence is left
-// alone. Looking is limited to within, and that last close to wipeUndoTimeout.
+// still gets the error. It names only the operation, since the owner and the
+// fence were not read: the endpoint refuses it for a window that closes only
+// for its owner, as a customer install's does, and a window of another fence
+// is left alone only when the endpoint shows it. Looking is limited to within, and that last close to wipeUndoTimeout.
 func (k HTTPSInstall) closeLeft(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
 	looking, cancel := context.WithTimeout(ctx, within)
 	defer cancel()

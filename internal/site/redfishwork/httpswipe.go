@@ -171,7 +171,10 @@ func (k HTTPSWipe) RecoverWithin() time.Duration {
 
 func (k HTTPSWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return lostJournal(wipeFlow.noun, "the worker could not read the wipe's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err
@@ -220,11 +223,11 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, &site.Cause{Message: "an earlier run of this disk wipe was interrupted, and a disk wipe is never resumed; which disks it wiped is unknown"}
 	}
 	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && !(recovering && superseded(work)):
 		return nil, err
 	case err != nil && recovering:
 		return nil, &site.Cause{Message: "an earlier site process began this disk wipe and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn what it left. This worker sent nothing: check that the server is off and its boot override is clear; which disks were wiped is unknown"}
+			" to learn what it left. This worker sent the server nothing; " + core.closeUnread(ctx, work) + ". Check that the server is off and its boot override is clear; which disks were wiped is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	case found && !ownWindow(work, status):
