@@ -319,10 +319,10 @@ func holdingRecovery(in Inputs) (recovery *ops.DeviceReleaseRecovery, blocks boo
 	holder := state.Holder
 	index := slices.IndexFunc(in.Recoveries, func(r ops.DeviceReleaseRecovery) bool { return r.Name == holder.Recovery.Name })
 	open := slices.Contains(holder.OpenGates, ops.GateCleaning)
-	if index < 0 {
-		return nil, open
+	if index >= 0 {
+		recovery = &in.Recoveries[index]
 	}
-	return &in.Recoveries[index], open && in.Recoveries[index].Status.Phase == ops.RecoveryFailed
+	return recovery, open && custody.RecoveryBlocks(recovery)
 }
 
 // blockedByRecovery is why the recovery that holds the server blocks its
@@ -364,27 +364,18 @@ func blockedByRecovery(in Inputs, allocation *metal.MachineAllocation, what stri
 }
 
 // releaseStop is why the allocation's release cannot go on, as stopOf says it.
-// Custody decides first, because the allocation can keep a stop that no longer
-// holds: a recovery makes its own wipes and removes only some stops. While a
-// recovery holds the server only its outcome counts. No stop counts once the
-// server is clean, or once custody has returned it or is gone.
+// custody.StandingOf decides whether it does.
 func releaseStop(allocation *metal.MachineAllocation, who string, in Inputs) (f finding, stopped, ok bool) {
-	state := releaseCustody(in)
-	if state == nil && allocation.Status.Phase == metal.AllocationReleasing {
-		return finding{}, false, false
+	holder := ops.Holder{}
+	if state := releaseCustody(in); state != nil {
+		holder = state.Holder
 	}
-	if state != nil {
-		holder := state.Holder
-		ours := holds(holder, allocation.Name)
-		switch {
-		case !ours && allocation.Status.Phase == metal.AllocationReleasing:
-			return finding{}, false, false
-		case ours && holder.Type == ops.HolderRelease && !slices.Contains(holder.OpenGates, ops.GateCleaning):
-			return finding{}, false, false
-		case ours && holder.Recovery != nil:
-			f, blocked := blockedByRecovery(in, allocation, "Taking the server back from "+who+" has stopped: staff recovery ")
-			return f, blocked, blocked
-		}
+	switch custody.StandingOf(holder, allocation, custody.DefaultCleaningGrace, in.Now) {
+	case custody.ReleaseNotStopped:
+		return finding{}, false, false
+	case custody.ReleaseHeldByRecovery:
+		f, blocked := blockedByRecovery(in, allocation, "Taking the server back from "+who+" has stopped: staff recovery ")
+		return f, blocked, blocked
 	}
 	return stopOf(allocation, who, in)
 }
