@@ -12,6 +12,19 @@ const ConditionCleaning = "Cleaning"
 // ReasonDriveMissing and ReasonDriveUncovered mean that it waits.
 const DefaultCleaningGrace = 10 * time.Minute
 
+// RecoveryCannotResolve reports whether a staff recovery is refused for a release
+// that stopped, or waits, for the reason: its wipe would not resolve the cause,
+// or the release goes on by itself. The release controller refuses by it, and the
+// server's status asks for no such recovery. A recovery that takes over from
+// another is not refused for it.
+func RecoveryCannotResolve(reason string) bool {
+	switch reason {
+	case ReasonNoWipeMethod, ReasonDriveMissing, ReasonDriveUncovered, ReasonNoDriveToWipe, ReasonDeviceRecreated:
+		return true
+	}
+	return false
+}
+
 // Reasons of the Cleaning condition, beside ReasonDriveMissing and
 // ReasonDriveUncovered.
 const (

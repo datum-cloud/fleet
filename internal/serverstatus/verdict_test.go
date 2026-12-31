@@ -882,11 +882,16 @@ func TestEveryHealthReason(t *testing.T) {
 			in.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery"}
 			for _, recoveries := range [][]ops.DeviceReleaseRecovery{nil, {{ObjectMeta: metav1.ObjectMeta{Name: "example-recovery"}, Status: ops.DeviceReleaseRecoveryStatus{Phase: ops.RecoveryFailed}}}, {{ObjectMeta: metav1.ObjectMeta{Name: "example-recovery-2"}, Status: ops.DeviceReleaseRecoveryStatus{Phase: ops.RecoveryFailed}}}} {
 				in.Recoveries = recoveries
+				in.Replaceable = nil
 				if got := Derive(in); got.Next != moveDriveRecoverNext || got.Reasons[0].Reason != "RecoveryFailed" {
 					t.Errorf("recoveries %+v: next %q, want %q", recoveries, got.Next, moveDriveRecoverNext)
 				}
+				in.Replaceable = map[string]bool{"example-allocation": true}
+				if got := Derive(in); got.Next == moveDriveRecoverNext || !strings.Contains(strings.ToLower(got.Next), "create a") {
+					t.Errorf("recoveries %+v, and the capacity's policy qualifies: next %q, want a new recovery", recoveries, got.Next)
+				}
 			}
-			in.Recoveries = nil
+			in.Recoveries, in.Replaceable = nil, nil
 		}
 		// A recovery is refused for an ended allocation's policy too, but not
 		// for that of an allocation of an earlier incarnation of the Device.
@@ -1228,7 +1233,7 @@ func TestHowAReleaseStands(t *testing.T) {
 		"project gone":                 {custody: release("", false, open), gone: true, reasons: []string{"NotACustomer"}, summary: departed, next: ask},
 		"project gone, and a problem":  {custody: release("", false, open), gone: true, problem: true, reasons: []string{"NotACustomer", "IdentityChanged"}, summary: departed, next: ask},
 		"project gone, and a stop":     {custody: release("", false, open), conditions: []metav1.Condition{stop}, gone: true, problem: true, reasons: []string{"NoWipeMethod", "NotACustomer", "IdentityChanged"}, summary: noBoot, next: giveBoot},
-		"project gone, and a drive":    {custody: release("", false, open), conditions: []metav1.Condition{waits}, gone: true, reasons: []string{"NotACustomer", "WaitingForDrive"}, summary: departed, next: ask},
+		"project gone, and a drive":    {custody: release("", false, open), conditions: []metav1.Condition{waits}, gone: true, reasons: []string{"NotACustomer", "WaitingForDrive"}, summary: departed, next: "Make the project a customer again"},
 		"a reclaim that has stopped":   {custody: release("", false, open), conditions: []metav1.Condition{stop, reclaimed}, reasons: []string{"NoWipeMethod", "Reclaiming"}, summary: noBoot, next: giveBoot},
 		"a reclaim waits for a drive":  {custody: release("", false, open), conditions: []metav1.Condition{waits, reclaimed}, reasons: []string{"WaitingForDrive", "Reclaiming"}},
 		"no custody, an old stop":      {conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},
