@@ -276,10 +276,23 @@ func (m machinePower) status(previous *fleetv1.PowerStatus) *fleetv1.PowerStatus
 	}
 	at := metav1.NewTime(m.reading.At.UTC().Truncate(time.Second))
 	out.State, out.ObservedAt = string(m.reading.State), &at
-	if override := m.reading.BootOverride; override != nil && override.Enabled != "" {
-		out.BootOverride = &fleetv1.BootOverrideStatus{Enabled: override.Enabled, Target: override.Target}
-	}
+	out.BootOverride = bootOverride(m.reading.BootOverride)
 	return out
+}
+
+// bootOverride is the boot override a Machine reports, or nil when the BMC
+// reported none or a value the Machine API does not accept. The API server
+// would refuse the whole status for such a value. The Device keeps it as
+// read.
+func bootOverride(read *inventory.ObservedBootOverride) *fleetv1.BootOverrideStatus {
+	if read == nil {
+		return nil
+	}
+	switch read.Enabled {
+	case "Disabled", "Once", "Continuous":
+		return &fleetv1.BootOverrideStatus{Enabled: read.Enabled, Target: read.Target}
+	}
+	return nil
 }
 
 // current reports a reading no older than the stale limit. A reading time

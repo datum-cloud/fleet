@@ -447,6 +447,35 @@ func TestTheMachineReportsTheBootOverride(t *testing.T) {
 	}
 }
 
+// TestAnUnknownBootOverrideLeavesThePowerCurrent reads a boot override the
+// Machine API does not accept, from each kind of discovery read. The Machine
+// omits it and keeps reporting power, and the Device keeps the value.
+func TestAnUnknownBootOverrideLeavesThePowerCurrent(t *testing.T) {
+	for _, enabled := range []string{"Enabled", "once", "UefiHttp"} {
+		raw := inventory.ObservedBootOverride{Enabled: enabled, Target: "Pxe"}
+		b := startBench(t, fleetv1.MachineSpec{PowerState: "On"}, "On")
+		b.device(func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].BootOverride = &raw })
+		b.require("On", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
+		if got := b.machine().Status.Power.BootOverride; got != nil {
+			t.Fatalf("%s: boot override = %+v, want none", enabled, got)
+		}
+		b.now = b.now.Add(5 * time.Minute)
+		b.device(func(d *inventory.Device) {
+			d.Status.Discovery.Power = &inventory.ObservedPower{State: "On", ObservedAt: metav1.NewTime(b.now), SystemUUID: d.Spec.Identity.SystemUUID, BootOverride: &raw}
+		})
+		b.event()
+		if got := b.machine().Status.Power; got.State != "On" || got.ObservedAt == nil || !got.ObservedAt.Time.Equal(b.now) || got.BootOverride != nil {
+			t.Fatalf("%s: power = %+v", enabled, got)
+		}
+		b.requireOperations(0)
+		b.device(func(d *inventory.Device) {
+			if got := d.Status.Discovery.Power.BootOverride; got == nil || *got != raw {
+				t.Fatalf("%s: the Device reports %+v", enabled, got)
+			}
+		})
+	}
+}
+
 // TestEveryPowerReasonHasACustomerAnswer fails when a reason is added that a
 // power operation may carry and a customer is told nothing about, for a
 // restart and for a setting.

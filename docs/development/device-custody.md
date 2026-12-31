@@ -1175,7 +1175,9 @@ current BMC endpoint; a discovery reading must also name the recorded system.
 When any operation finished at or after the newest discovery reading, and its
 final reading does not win, power is `Unknown` until the server is read
 again, because that operation may have changed it. `bootOverride` comes from
-the newest discovery read that counts.
+the newest discovery read that counts. The Machine omits it when the BMC
+reports an `enabled` value other than `Disabled`, `Once` or `Continuous`; the
+Device keeps the value as read.
 
 In the manager, custody, allocation, power operation and Device events in
 the provider project wake the consumer's Machines. The projector also names
