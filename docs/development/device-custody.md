@@ -3762,9 +3762,10 @@ and why, and the release controller writes the plan.
   stays in use until the wipe's deadline. A wipe that custody names and
   that has not ended keeps the request `Wiping` until its result or its deadline.
   If custody is lost while the wipe runs and the Device is then deleted, neither
-  comes. The wipe ends `Failed` with the same reason, keeps the record of its
-  admission and says that nothing shows whether the disks were erased. The
-  request then ends `Failed`.
+  comes. The wipe ends `Failed` with the same reason, keeps what its admission
+  recorded and says that nothing shows whether the disks were erased. The
+  request then ends `Failed`. The site may still be working on the server until
+  the wipe's deadline.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
   a failed wipe. A server nobody held may be claimed, and the next wipe is then

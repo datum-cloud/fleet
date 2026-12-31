@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -461,7 +462,10 @@ func TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone(t *testing.T) {
 			t.Run(name+", "+string(phase), func(t *testing.T) {
 				r := newRequestedWipe(t)
 				at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
-				r.wipe.Status = ops.OperationStatus{Phase: phase, Fence: fence, Admission: &ops.OperationAdmission{Fence: fence}, AdmittedAt: &at}
+				until := metav1.NewTime(at.Add(time.Hour))
+				r.wipe.Status = ops.OperationStatus{Phase: phase, Fence: fence, Admission: &ops.OperationAdmission{Fence: fence}, AdmittedAt: &at, Deadline: &until, InputDigest: "example-digest", Snapshot: &ops.DeviceSnapshot{SystemUUID: "00000000-0000-4000-8000-0000000000a7"},
+					Waiting: &ops.OperationWaiting{Reason: ops.WaitingForSite, Since: at}}
+				before := r.wipe.Status
 				r.gone = true
 				test.change(r)
 				api := r.client(t)
@@ -491,6 +495,12 @@ func TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone(t *testing.T) {
 				}
 				if status.Phase != ops.PhaseFailed || status.Reason != ReasonDeviceIdentityMismatch || !MayHaveRun(status) {
 					t.Fatalf("wipe = %+v, want Failed, and a record that it may have run", status)
+				}
+				if status.Fence != before.Fence || status.InputDigest != before.InputDigest || status.Snapshot == nil || !reflect.DeepEqual(*status.Snapshot, *before.Snapshot) || !status.Deadline.Equal(before.Deadline) || !status.AdmittedAt.Equal(before.AdmittedAt) || status.Waiting != nil {
+					t.Fatalf("wipe = %+v, want what the admission recorded: %+v", status, before)
+				}
+				if !strings.Contains(status.Message, "until the wipe's deadline") {
+					t.Fatalf("message = %q, want it to say that the site may still be working", status.Message)
 				}
 				if status.Outcome == nil || status.Outcome.Result == ops.ResultSucceeded || status.Outcome.DiskEffect != ops.DiskMayHaveChanged {
 					t.Fatalf("outcome = %+v, want the disk effect unknown", status.Outcome)

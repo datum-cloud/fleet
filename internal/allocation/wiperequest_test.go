@@ -945,6 +945,9 @@ func TestAWipeRequestEndsOnceItsWipesCustodyAndDeviceAreGone(t *testing.T) {
 	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, wipe); err != nil {
 		t.Fatal(err)
 	}
+	if wipe.Status.Fence == 0 || wipe.Status.Deadline == nil || wipe.Status.InputDigest == "" || wipe.Status.Snapshot == nil {
+		t.Fatalf("wipe = %+v, want what its admission recorded", wipe.Status)
+	}
 	if !custody.MayHaveRun(wipe.Status) || !strings.Contains(wipe.Status.Message, "nothing shows whether the disks were erased") {
 		t.Fatalf("wipe = %+v, want it to say that it may have run", wipe.Status)
 	}
