@@ -44,7 +44,7 @@ export function NetworkCard({ machine }: { machine: MachineDetail }) {
             aria-label={NETWORK_WORDS.addresses}
             data-testid="fleet-plugin-server-addresses">
             {addresses.map((a) => (
-              <AddressRow key={a.address} address={a} />
+              <AddressRow key={`${a.address}/${a.prefixLength}`} address={a} />
             ))}
           </ul>
         )}
