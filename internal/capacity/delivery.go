@@ -100,6 +100,9 @@ func (p *Projector) Delivery(ctx context.Context, capacity *metal.MachineCapacit
 	case !MatchesClaim(claim, candidates[0]):
 		return condition(metav1.ConditionFalse, metal.ReasonMismatch, ModelMismatch(claim, candidates[0])+"."), nil
 	}
+	if missing := inventory.MissingIdentity(candidates[0]); len(missing) > 0 {
+		return condition(metav1.ConditionFalse, metal.ReasonIdentityIncomplete, fmt.Sprintf("Device %s is recorded at the slot, but cannot be attached until it records %s.", candidates[0].Name, strings.Join(missing, " and "))), nil
+	}
 	return condition(metav1.ConditionFalse, metal.ReasonArrived, fmt.Sprintf("Device %s is recorded at the slot and is the expected model; it is not attached.", candidates[0].Name)), nil
 }
 

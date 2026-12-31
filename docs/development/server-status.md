@@ -128,7 +128,7 @@ proves.
 
 Planned slots without any Device (DeviceClaims nothing fulfils) and planned
 capacity get no summary, by design: the Servers page reads their state from the
-capacity's Delivered condition (Awaiting delivery, Arrived, Mismatch), as it
+capacity's Delivered condition (Awaiting delivery, Arrived, Identity incomplete, Mismatch), as it
 always has, and shows them in their own filter group. The Planned slots page
 lists the slots.
 

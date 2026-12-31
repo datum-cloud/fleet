@@ -255,8 +255,12 @@ duplicates and Devices already backing capacity. It also requires:
 - the Device is the only candidate at the claim: no other Device recorded at
   the claim is identified, not `Retired` and not being deleted.
 
-These are the rules the capacity projector uses for the `Delivered`
-condition, so a capacity that reports `Arrived` can be attached. Two attaches
+The capacity projector uses these rules, and the identity rule of registration,
+for the `Delivered` condition. A slot whose one Device is the right model but
+lacks a serial, a system UUID or part of its provider host reference reports
+`IdentityIncomplete`, not `Arrived`, and the message names what is missing. The
+condition does not check the Device's lifecycle or search for duplicate
+identities; attaching does. Two attaches
 of one capacity race on its resourceVersion: one persists, the other gets a
 conflict, and a retry is refused because the Device is already attached.
 

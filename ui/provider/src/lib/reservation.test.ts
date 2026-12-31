@@ -295,11 +295,12 @@ describe('a planned capacity\'s actions', () => {
   const view = (key: PlannedStateKey, reason = 'r') => ({ state: stage, planned: { key, reason } });
   const act = (capacity: Parameters<typeof capacityActions>[0], v: ReturnType<typeof view>) => capacityActions(capacity, v.state, v.planned);
 
-  it('reserves whatever its delivery says, attaches only an arrived server, and lists Attach disabled with the reason on a mismatch', () => {
+  it('reserves whatever its delivery says, attaches only an arrived server, and lists Attach disabled with the reason on a mismatch or an incomplete identity', () => {
     expect(act(planned, view('awaiting-delivery'))).toEqual({ reserve: {} });
     expect(act(planned, view('unknown'))).toEqual({ reserve: {} });
     expect(act(planned, view('arrived'))).toEqual({ reserve: {}, attach: {} });
     expect(act(planned, view('mismatch', 'the Device at the slot is another model'))).toEqual({ reserve: {}, attach: { reason: 'the Device at the slot is another model' } });
+    expect(act(planned, view('identity-incomplete', 'the Device records no system UUID'))).toEqual({ reserve: {}, attach: { reason: 'the Device records no system UUID' } });
     expect(act({ ...planned, reservedFor: 'example-project' }, view('arrived'))).toEqual({ change: {}, release: {}, attach: {} });
     // An installed server still needs to be Available to be reserved, and is never attached.
     expect(act({ ...planned, planned: undefined }, view('arrived'))).toEqual({ reserve: { reason: 'x' } });
