@@ -54,6 +54,7 @@ import (
 
 	"crypto/tls"
 
+	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/rest"
@@ -72,7 +73,10 @@ func main() {
 		}
 		return
 	}
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	encoder := newEncoder(os.Stdout)
+	// The process has one global logger, so it is set here and not by serve.
+	ctrllog.SetLogger(encoder.logger())
+	if err := run(os.Args[1:], encoder); err != nil {
 		fmt.Fprintln(os.Stderr, "fleet-boot-https:", err)
 		os.Exit(1)
 	}
@@ -289,7 +293,7 @@ func (c config) buckets() ([]string, error) {
 	return buckets, nil
 }
 
-func run(args []string, stdout io.Writer) error {
+func run(args []string, encoder *lockedEncoder) error {
 	c, err := parseFlags(args, os.Getenv)
 	if err != nil {
 		return err
@@ -298,13 +302,13 @@ func run(args []string, stdout io.Writer) error {
 	defer cancel()
 	// A second signal stops the process at once.
 	context.AfterFunc(ctx, cancel)
-	return serve(ctx, c, clusterconfig.GetConfig, stdout)
+	return serve(ctx, c, clusterconfig.GetConfig, encoder)
 }
 
 // serve runs the endpoint until ctx ends or a listener, the certificate
 // watch or the window store fails. cluster returns the access to the API the
 // windows are kept in; it is asked only when the endpoint serves windows.
-func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), stdout io.Writer) error {
+func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), encoder *lockedEncoder) error {
 	if err := httpsboot.ListenerAddress(c.listen); err != nil {
 		return err
 	}
@@ -338,7 +342,6 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 	if err != nil {
 		return errors.New("the root is unreadable")
 	}
-	encoder := &lockedEncoder{encoder: json.NewEncoder(stdout)}
 	event := func(event map[string]string) { encoder.Encode(event) }
 	tokens, err := httpsboot.NewEvidenceTokens(c.tokenFile, c.siteTokensFile, event)
 	if err != nil {
@@ -370,10 +373,8 @@ func serve(ctx context.Context, c config, cluster func() (*rest.Config, error), 
 		}
 		// What the store cannot answer a caller with goes to the same stream
 		// as the endpoint's events.
-		logger := funcr.NewJSON(func(line string) { encoder.Encode(json.RawMessage(line)) }, funcr.Options{})
-		ctrllog.SetLogger(logger)
 		storeOptions := c.storeOptions()
-		storeOptions.Log = logger.WithName("boot-window-store")
+		storeOptions.Log = encoder.logger().WithName("boot-window-store")
 		store, err = apistore.New(access, storeOptions)
 		if err != nil {
 			return err
@@ -819,6 +820,15 @@ func (l *lockedEncoder) Encode(v any) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.encoder.Encode(v)
+}
+
+func newEncoder(out io.Writer) *lockedEncoder {
+	return &lockedEncoder{encoder: json.NewEncoder(out)}
+}
+
+// logger writes its lines to the same stream as the endpoint's events.
+func (l *lockedEncoder) logger() logr.Logger {
+	return funcr.NewJSON(func(line string) { l.Encode(json.RawMessage(line)) }, funcr.Options{})
 }
 
 // eventWriter turns net/http's error log, mostly TLS handshake failures from
