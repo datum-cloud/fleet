@@ -49,6 +49,13 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 	return "the boot endpoint shows this site no window of this " + noun + unread
 }
 
+// closeUnread is closeLeftWindow for a caller that already asked the endpoint
+// for the window for as long as it may: it looks once more, briefly, and sends
+// the close whatever the answer.
+func (k HTTPSInstall) closeUnread(ctx context.Context, work *site.Work) string {
+	return k.closeLeftWindow(context.WithoutCancel(ctx), work, min(proofReadWithin, k.recoverLookup()))
+}
+
 // closeLeft closes the window the operation left at the boot endpoint under
 // its own key and fence, and reports whether there was one. It sends the
 // server nothing.

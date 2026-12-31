@@ -308,7 +308,7 @@ func (k HTTPSBurnIn) RecoverWithin() time.Duration {
 // describes.
 func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err
@@ -373,7 +373,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 		// Nothing says what the earlier process sent the server, so nothing
 		// is powered off blind.
 		return nil, &site.Cause{Message: "an earlier site process began this burn-in and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn what it left. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
+			" to learn what it left. This worker sent the server nothing; " + core.closeUnread(ctx, work) + ". " +
 			"Check that the server is off and its boot override is clear before commissioning again; the burn-in's outcome is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")

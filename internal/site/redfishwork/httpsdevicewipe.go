@@ -331,7 +331,7 @@ func (k HTTPSDeviceWipe) Recover(ctx context.Context, work *site.Work, refused *
 	work.Report(ops.StepResuming, nil)
 	plan, unplanned := k.plan(work.Assignment)
 	if unplanned != nil {
-		return lostJournal(releaseFlow.noun, "the worker could not read the wipe's plan ("+unplanned.Message+")")
+		return lostJournal(releaseFlow.noun, "the worker could not read the wipe's plan ("+unplanned.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
 	}
 	core := k.core()
 	if refused != nil {
