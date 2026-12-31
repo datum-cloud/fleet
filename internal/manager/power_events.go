@@ -99,7 +99,7 @@ func powerWarningAt(served *servedPower, since time.Time) time.Time {
 			held = open
 		}
 	}
-	if held.After(at) {
+	if at.Before(held) {
 		return held
 	}
 	return at
