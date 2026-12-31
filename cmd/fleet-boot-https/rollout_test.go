@@ -272,7 +272,7 @@ func (s *site) start(t *testing.T, name, namespace, image string, g *gate, setti
 	r.cancel = cancel
 	go func() {
 		defer close(r.done)
-		r.err = serve(ctx, c, func() (*rest.Config, error) { return access, nil }, r.out)
+		r.err = serve(ctx, c, func() (*rest.Config, error) { return access, nil }, newEncoder(r.out))
 	}()
 	t.Cleanup(func() {
 		if !r.stopped {
@@ -565,6 +565,10 @@ func TestRollout(t *testing.T) {
 			t.Fatal("a replica that cannot reach the API server is not live")
 		}
 
+		// A load must fail before the gate opens, or none ever does.
+		wait(t, "the failed load to be logged", func() bool {
+			return strings.Contains(late.out.String(), "the windows could not be loaded from the API server")
+		}, late)
 		away.shut.Store(false)
 		wait(t, "the late replica to be ready", late.ready, late)
 		// The replica turns ready and then writes the event, so the event
@@ -572,7 +576,7 @@ func TestRollout(t *testing.T) {
 		wait(t, "the event for the loaded windows", func() bool {
 			return strings.Contains(late.out.String(), `"event":"windows-loaded"`)
 		}, late)
-		for _, want := range []string{`"logger":"boot-window-store"`, "the windows could not be loaded from the API server", "the API server is away", "loaded from the API server after failed attempts"} {
+		for _, want := range []string{`"logger":"boot-window-store"`, "the API server is away", "loaded from the API server after failed attempts"} {
 			if !strings.Contains(late.out.String(), want) {
 				t.Fatalf("the late replica's output lacks %q:\n%s", want, late.out.String())
 			}

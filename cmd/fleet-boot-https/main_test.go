@@ -26,6 +26,8 @@ import (
 	"time"
 
 	"go.datum.net/fleet/internal/httpsboot"
+	"k8s.io/client-go/rest"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 )
 
@@ -108,7 +110,7 @@ func TestStartupRefusals(t *testing.T) {
 		"IPv6 boot address": base("-boot-address", "2001:db8::1"),
 	} {
 		var out bytes.Buffer
-		if err := run(args, &out); err == nil {
+		if err := run(args, newEncoder(&out)); err == nil {
 			t.Errorf("%s: started", name)
 		}
 		if out.Len() != 0 {
@@ -135,7 +137,7 @@ func TestStartupRefusals(t *testing.T) {
 		"removed evidence source list":          {base("-evidence-allow", "192.0.2.31"), "the flag is removed: the endpoint takes no source address list"},
 	} {
 		var out bytes.Buffer
-		if err := run(scenario.args, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {
+		if err := run(scenario.args, newEncoder(&out)); err == nil || !strings.Contains(err.Error(), scenario.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if out.Len() != 0 {
@@ -243,6 +245,37 @@ func TestProbeFailsWhileARotationIsRefused(t *testing.T) {
 	}
 }
 
+// Two endpoints may run in one process, as the rollout tests run them. So an
+// endpoint that serves windows must not take the process's global logger.
+func TestServeLeavesTheGlobalLoggerAlone(t *testing.T) {
+	dir := t.TempDir()
+	p := issue(t, dir)
+	loader, token, installer := filepath.Join(dir, "ipxe.efi"), filepath.Join(dir, "token"), filepath.Join(dir, "installer")
+	os.WriteFile(loader, []byte("loader"), 0o600)
+	os.WriteFile(token, []byte(strings.Repeat("x", 40)), 0o600)
+	os.Mkdir(installer, 0o700)
+	os.WriteFile(filepath.Join(installer, "vmlinuz"), []byte("kernel"), 0o600)
+	os.WriteFile(filepath.Join(installer, "installer.cpio.gz"), []byte("initrd"), 0o600)
+	os.WriteFile(filepath.Join(installer, "SHA256SUMS"), []byte(hexSum("kernel")+"  vmlinuz\n"+hexSum("initrd")+"  installer.cpio.gz\n"), 0o600)
+	c, err := parseFlags([]string{"-loader=" + loader, "-root=" + p.root, "-boot-address=192.0.2.200", "-tls-cert=" + p.cert, "-tls-key=" + p.key,
+		"-listen=127.0.0.1:18443", "-evidence-listen=127.0.0.1:19443", "-health-file=" + filepath.Join(dir, "health"), "-evidence-token-file=" + token,
+		"-installer-dir=" + installer, "-burnin-dir="}, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The endpoint gets as far as its listeners, after it made its store.
+	stop := errors.New("no listener")
+	c.bind = func(string, string) (net.Listener, error) { return nil, stop }
+	var out bytes.Buffer
+	if err := serve(t.Context(), c, func() (*rest.Config, error) { return &rest.Config{Host: "https://127.0.0.1:1"}, nil }, newEncoder(&out)); !errors.Is(err, stop) {
+		t.Fatalf("serve: %v", err)
+	}
+	ctrllog.Log.Info("a line for the global logger")
+	if strings.Contains(out.String(), "a line for the global logger") {
+		t.Fatalf("serve set the global logger: %s", out.String())
+	}
+}
+
 func TestBurnInStartupRefusals(t *testing.T) {
 	dir := t.TempDir()
 	p := issue(t, dir)
@@ -281,7 +314,7 @@ func TestBurnInStartupRefusals(t *testing.T) {
 		"no directory":                         {append(append([]string{}, installs...), "-burnin-digest="+burnInDigest), "the burn-in image SHA256SUMS is unreadable"},
 	} {
 		var out bytes.Buffer
-		if err := run(scenario.args, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {
+		if err := run(scenario.args, newEncoder(&out)); err == nil || !strings.Contains(err.Error(), scenario.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if out.Len() != 0 {
@@ -561,7 +594,7 @@ func TestTheEndpointTakesItsSettingsFromTheEnvironment(t *testing.T) {
 			t.Setenv(setting.env, scenario.env[setting.env])
 		}
 		var out bytes.Buffer
-		if err := run([]string{"-loader=" + loader}, &out); err == nil || !strings.Contains(err.Error(), scenario.want) {
+		if err := run([]string{"-loader=" + loader}, newEncoder(&out)); err == nil || !strings.Contains(err.Error(), scenario.want) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
