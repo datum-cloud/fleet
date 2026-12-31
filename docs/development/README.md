@@ -1156,8 +1156,12 @@ current again. A status that an earlier discovery wrote has no
 `observedSpec`, and discovery records it on its next pass when the
 conditions are at the Device's generation. An address edit before then is
 stale as before, so roll out discovery before the importer first fills the
-addresses. The staff portal compares generations itself, and catches up once
-discovery carries the conditions.
+addresses. The Device CRD must reach the API server with discovery or before
+it: an older schema prunes `observedSpec`, and address edits stay stale. The
+staff portal compares generations itself and does not compute the digest.
+Discovery reconciles on the Device's update event and writes the carried
+conditions before any BMC read that pass would make, so the portal catches
+up within seconds.
 No metal role grants inventory access.
 
 The staff portal plugin's Inventory tab pages through the nine kinds with Go

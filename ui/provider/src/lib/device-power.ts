@@ -72,6 +72,7 @@ export function powerBlock(device: Device, { custody, custodyError, operations =
   if (!powerSystem(device)) return `Discovery has not read system ${device.spec.identity.systemUUID}`;
   if (!offeredActions(device).length) return 'The BMC offers no power actions';
   // The coordinator's identity rule: a matched identity at this generation, and a unique key read from this endpoint.
+  // The coordinator also accepts a match from before an address-only edit; discovery moves it to this generation within seconds.
   const condition = (type: string) => device.status?.conditions?.find(item => item.type === type);
   const identity = condition('IdentityMatched');
   if (identity?.status !== 'True' || (device.metadata.generation !== undefined && identity.observedGeneration !== device.metadata.generation)) return 'Identity not matched';

@@ -471,8 +471,10 @@ lowercase canonical. Power state is an observation; discovery never changes it.
 `observedSpec` names the Device generation the conditions at that generation
 were computed against, with a SHA-256 digest of every spec field except
 `addresses`. When the spec has changed since only in `addresses`, the
-conditions stay current: discovery moves them to the new generation on its
-next pass without contacting the BMC, and readers accept them before it does.
+conditions stay current: discovery moves them to the new generation on the
+Device's update event without contacting the BMC, and readers accept them
+before it does. When a BMC read is due on that pass, discovery writes the
+moved conditions first and reads on the pass right after.
 Host addresses are the inventory source's bookkeeping and say nothing about
 the server or its BMC. Any other spec edit, alone or with the addresses,
 leaves the conditions a read set at their generation until the next attempt.

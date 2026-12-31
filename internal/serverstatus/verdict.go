@@ -525,7 +525,10 @@ func withCode(table map[string]finding, reason string) (finding, bool) {
 
 // discoveryCause ports discoveryCause (device-discovery.ts): the first
 // failing discovery condition, else why the evidence is stale, else a check
-// that has not caught up.
+// that has not caught up. Unlike the portal, it takes the identity match as
+// current by inventory.ConditionCurrent, so it also accepts a match from
+// before an address-only edit. The portal requires the Device's generation
+// and catches up on discovery's pass for the edit's update event.
 func discoveryCause(device *inventory.Device, in Inputs) finding {
 	if f, ok := discoveryProblem(device, in); ok {
 		return f

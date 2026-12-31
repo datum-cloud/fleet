@@ -519,17 +519,21 @@ func derive(status *inventory.DeviceStatus, device *inventory.Device, sharing []
 // records to the Device's generation when the spec has changed since only in
 // spec.addresses, so they stay current without a BMC read. A condition from
 // any other generation keeps its generation and stays stale until a read
-// replaces it. It runs before an attempt is applied.
-func carry(status *inventory.DeviceStatus, device *inventory.Device) {
+// replaces it. It runs before an attempt is applied, and reports whether it
+// moved a condition.
+func carry(status *inventory.DeviceStatus, device *inventory.Device) bool {
 	observed := status.ObservedSpec
 	if observed == nil || observed.Generation == device.Generation || observed.SHA256 != inventory.EvidenceSpecSHA256(&device.Spec) {
-		return
+		return false
 	}
+	moved := false
 	for i := range status.Conditions {
 		if status.Conditions[i].ObservedGeneration == observed.Generation {
 			status.Conditions[i].ObservedGeneration = device.Generation
+			moved = true
 		}
 	}
+	return moved
 }
 
 // observeSpec records the spec of the Device's generation as the one its

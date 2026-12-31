@@ -248,7 +248,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	afterPower, recheck := r.powerRefresh(ctx, &device, now)
 	contactNow, refresh, wait := r.due(req.NamespacedName, endpoint, cred.Version, &device.Status, now, requested, afterPower)
 	observed := r.unwritten(req.NamespacedName, endpoint, cred.Version)
-	carry(status, &device)
+	// A BMC read can take as long as its request timeouts. When this pass
+	// carries conditions to the new generation, it writes them first and
+	// reads the BMC on the next pass, so readers that compare generations,
+	// such as the staff portal, see an address edit within seconds.
+	deferred := carry(status, &device) && contactNow
+	if deferred {
+		contactNow, wait = false, time.Millisecond
+	}
 	if contactNow {
 		a := contact(ctx, r.BMC, endpoint, cred, credErr, now)
 		wait = r.record(req.NamespacedName, endpoint, cred.Version, &a, requested, refresh, now)
@@ -257,7 +264,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	if observed != nil {
 		apply(status, *observed, device.Generation)
 	}
-	if !contactNow {
+	if !contactNow && !deferred {
 		read, powerWait := r.powerRead(ctx, &device, cred, credErr, now)
 		if read != nil {
 			status.Discovery.Power = read

@@ -268,6 +268,7 @@ export function checkQualify(target: { uid?: string }, facts: QualifyFacts): Qua
   if (!identity.serial?.trim()) block('no-serial', Q.blocked.noSerial);
   if (bmc?.endpoint && identity.systemUUID) {
     const matched = device.status?.conditions?.find(condition => condition.type === 'IdentityMatched');
+    // Stricter than admission, which also accepts a match from before an address-only edit; discovery moves it to this generation within seconds.
     const current = matched?.observedGeneration === device.metadata.generation;
     if (matched?.status === 'False' && current) block('identity-mismatch', Q.blocked.identity);
     else if (matched?.status !== 'True' || !current) wait('identity', Q.waits.identity);

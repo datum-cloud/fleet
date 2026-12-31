@@ -169,3 +169,28 @@ func TestDiscoveryRecordsTheSpecOfAnEarlierWrite(t *testing.T) {
 	h.reconcile(t, name)
 	requireStale(t, h.get(t, name))
 }
+
+// TestAnAddressEditDueForAReadIsCarriedFirst edits a Device's addresses when
+// its BMC read is due. Discovery writes the carried conditions before it
+// reads the BMC, which can take as long as its request timeouts, and reads
+// on the pass right after.
+func TestAnAddressEditDueForAReadIsCarriedFirst(t *testing.T) {
+	const name = "example-device-01"
+	h := newHarness(t, device(name, "https://192.0.2.10:443"), secret(name, pinA))
+	h.reconcile(t, name)
+	h.now = h.now.Add(time.Hour)
+	h.edit(t, name, func(d *inventory.Device) { d.Spec.Addresses = hostAddresses })
+	res := h.reconcile(t, name)
+	if probes, _ := h.bmc.calls(); probes != 1 {
+		t.Fatalf("probes = %d; the carry is written before the read", probes)
+	}
+	requireCurrent(t, h.get(t, name), true)
+	if res.RequeueAfter <= 0 || res.RequeueAfter > time.Second {
+		t.Fatalf("requeue after %v, want the read right after", res.RequeueAfter)
+	}
+	h.reconcile(t, name)
+	if probes, _ := h.bmc.calls(); probes != 2 {
+		t.Fatalf("probes = %d; the due read follows the carry", probes)
+	}
+	requireCurrent(t, h.get(t, name), true)
+}
