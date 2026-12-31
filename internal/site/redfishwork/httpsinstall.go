@@ -378,7 +378,7 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 		if status, found, err = k.Endpoint.Window(ctx, plan.key); err == nil {
 			break
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !superseded(work) {
 			return err
 		}
 		if !time.Now().Before(until) || sleep(ctx, k.poll()) != nil {

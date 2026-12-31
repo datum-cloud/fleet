@@ -223,7 +223,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, &site.Cause{Message: "an earlier run of this disk wipe was interrupted, and a disk wipe is never resumed; which disks it wiped is unknown"}
 	}
 	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && !(recovering && superseded(work)):
 		return nil, err
 	case err != nil && recovering:
 		return nil, &site.Cause{Message: "an earlier site process began this disk wipe and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +

@@ -370,7 +370,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
 	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && !(recovering && superseded(work)):
 		return nil, err
 	case err != nil && recovering:
 		// Nothing says what the earlier process sent the server, so nothing

@@ -197,8 +197,8 @@ func TestAStoppedTakeoverLeavesTheCloseToTheNext(t *testing.T) {
 	work := assignment(r.bmc.lab, "DeviceInstallation", "begun", 1, struct{}{})
 	begunBefore(t, r.endpoint, r.runner, work, 1)
 	r.endpoint.closeFailures = math.MaxInt
-	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer stop()
+	ctx, stop := context.WithCancel(context.Background())
+	defer time.AfterFunc(300*time.Millisecond, stop).Stop()
 	started := time.Now()
 	if result, err := r.runner.Run(ctx, work); err == nil {
 		t.Fatalf("a stopped worker stored %+v", result)
@@ -217,5 +217,84 @@ func TestAStoppedTakeoverLeavesTheCloseToTheNext(t *testing.T) {
 	requireUnknown(t, result, "window at the boot endpoint was closed")
 	if status, _ := r.endpoint.window(httpsboot.WindowKey(work.Key())); !status.Closed {
 		t.Fatal("the window is still open")
+	}
+}
+
+// A newer operation that takes the server while the window is closed, or
+// looked for, does not cut the close short, since nothing would repeat it. A
+// site shutdown still does, and a window that stays open is kept for the
+// next wipe to close.
+func TestASupersededTakeoverStillClosesItsWindow(t *testing.T) {
+	const until = 300 * time.Millisecond
+	for _, kind := range []string{"DeviceInstallation", "DeviceCommissioning", "DeviceDiskWipe"} {
+		for _, name := range []string{"while it closes", "while it looks", "then a shutdown"} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				var endpoint *fakeEndpoint
+				var bmc *installLab
+				var runner *site.Runner
+				var work site.Assignment
+				var boot *HTTPSInstall
+				switch kind {
+				case "DeviceInstallation":
+					r := newInstallRun(t)
+					endpoint, bmc, runner, work, boot = r.endpoint, r.bmc, r.runner, r.work, &r.worker
+				case "DeviceCommissioning":
+					r := newBurnInTest(t)
+					endpoint, bmc, runner, work, boot = r.endpoint, r.bmc, r.runner, r.work, r.worker.Boot
+				default:
+					r := newWipeTest(t)
+					endpoint, bmc, runner, work, boot = r.endpoint, r.bmc, r.runner, r.work, r.worker.Boot
+				}
+				boot.RecoverLookup, boot.EndpointWait, boot.EndpointRetry = time.Minute, time.Minute, 5*time.Millisecond
+				runner.Poll = 5 * time.Millisecond
+				runner.Kinds[kind] = map[string]site.Kind{
+					"DeviceInstallation":  *boot,
+					"DeviceCommissioning": HTTPSBurnIn{Boot: boot, WindowLookup: time.Minute},
+					"DeviceDiskWipe":      HTTPSWipe{Boot: boot, WindowLookup: time.Minute},
+				}[kind]
+				if name != "while it looks" {
+					// Inputs the kind cannot read refuse the check of the server.
+					work = assignment(bmc.lab, kind, "begun", 1, struct{}{})
+				}
+				begunBefore(t, endpoint, runner, work, 1)
+				fail := func(failing bool) {
+					endpoint.mu.Lock()
+					defer endpoint.mu.Unlock()
+					endpoint.unreachable, endpoint.closeFailures = failing && name == "while it looks", 0
+					if failing && name != "while it looks" {
+						endpoint.closeFailures = math.MaxInt
+					}
+				}
+				fail(true)
+				ctx, stop := context.WithTimeout(context.Background(), runBound)
+				defer stop()
+				defer time.AfterFunc(until, func() {
+					if err := runner.Store.Raise(work.Device, work.Fence+1); err != nil {
+						t.Error(err)
+					}
+				}).Stop()
+				defer time.AfterFunc(2*until, func() {
+					if name == "then a shutdown" {
+						runner.Leave()
+						return
+					}
+					fail(false)
+				}).Stop()
+				started := time.Now()
+				if _, err := runner.Run(ctx, work); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(started); took > 20*time.Second {
+					t.Fatalf("it took %s", took)
+				}
+				closed := name != "then a shutdown"
+				if status, _ := endpoint.window(httpsboot.WindowKey(work.Key())); status.Closed != closed {
+					t.Fatalf("closed = %v", status.Closed)
+				}
+				if records, err := runner.Store.Records(unclosedCollection); err != nil || (len(records) == 0) != closed {
+					t.Fatalf("records %v, %v", records, err)
+				}
+			})
+		}
 	}
 }

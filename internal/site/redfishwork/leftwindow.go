@@ -35,13 +35,43 @@ func (k HTTPSInstall) CloseLeftWindow(ctx context.Context, work *site.Work) stri
 	return k.closeLeftWindow(ctx, work, k.recoverLookup())
 }
 
+// untilShutdown is ctx for a close that only a site shutdown may cut short:
+// the next process then makes it. Nothing repeats a close that a newer
+// operation or the recovery's own time limit cut short, and the window would
+// keep that operation's own window out.
+func untilShutdown(ctx context.Context, work *site.Work) (context.Context, context.CancelFunc) {
+	closing, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || superseded(work) {
+			select {
+			case <-work.Leaving():
+			case <-closing.Done():
+			}
+		}
+		cancel()
+	})
+	return closing, func() { stop(); cancel() }
+}
+
+// recordUnclosed keeps the window for closeUnclosed. A newer operation may
+// hold the Device by now, and it is the one that needs the record.
+func recordUnclosed(work *site.Work) error {
+	fence, err := work.Store().Current(work.Device)
+	if err != nil {
+		return err
+	}
+	return work.Store().PutRecord(work.Device, max(fence, work.Fence), unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
+}
+
 func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, within time.Duration) string {
 	const unread = ". The server's power and boot override were not read"
 	noun := k.as().noun
+	ctx, cancel := untilShutdown(ctx, work)
+	defer cancel()
 	found, err := k.closeLeft(ctx, work.Key(), work.Fence, within)
 	switch {
 	case err != nil:
-		_ = work.Store().PutRecord(work.Device, work.Fence, unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
+		_ = recordUnclosed(work)
 		return "the " + noun + " window at the boot endpoint could not be shown closed, so it may stay open until it expires" + unread
 	case found:
 		return "the " + noun + " window at the boot endpoint was closed" + unread
