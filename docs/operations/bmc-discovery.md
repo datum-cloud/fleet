@@ -406,6 +406,9 @@ on those BMCs where the firmware allows it.
 ```yaml
 status:
   observedGeneration: 3
+  observedSpec:
+    generation: 3
+    sha256: <64 hex digits>
   discovery:
     lastAttemptAt: "2026-01-02T03:04:05Z"
     lastAttemptEndpoint: https://192.0.2.10:443
@@ -464,6 +467,16 @@ endpoint and is replaced only by a newer observation of the same kind. A
 failed or refused attempt updates `lastAttemptAt` and the conditions and
 keeps every earlier observation. MACs are lowercase colon form and UUIDs
 lowercase canonical. Power state is an observation; discovery never changes it.
+
+`observedSpec` names the Device generation the conditions at that generation
+were computed against, with a SHA-256 digest of every spec field except
+`addresses`. When the spec has changed since only in `addresses`, the
+conditions stay current: discovery moves them to the new generation on its
+next pass without contacting the BMC, and readers accept them before it does.
+Host addresses are the inventory source's bookkeeping and say nothing about
+the server or its BMC. Any other spec edit, alone or with the addresses,
+leaves the conditions a read set at their generation until the next attempt.
+`IdentityMatched` and `PublicKeyUnique` are recomputed from spec on every pass.
 
 `storage` lists every Drive under each System's Storage collection, read once
 even when two Storage resources link it. A drive's `id` is its path under the
@@ -562,6 +575,7 @@ is `StaleObservation`.
   (`BMCRedfishStuck`) waits `interval` but leaves the credential's accepted
   state as it was.
 - A Secret change or an endpoint change triggers an attempt at once.
+  Another spec change does not; the next attempt follows the schedule.
 - With `refreshForInstallations`, a `DeviceInstallation` for the Device that
   waits in `Pending` with `DiscoveryNotCurrent` triggers an attempt at once,
   if none was made since the installation was created, and restarts the

@@ -4,32 +4,36 @@ import (
 	"errors"
 	"reflect"
 	"testing"
-	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/site/fixture"
 )
 
 // number records host addresses on the Device, as the importer does. The
-// spec change moves the Device's generation, so discovery reads the BMC
-// again, as the discovery controller does on every Device change.
+// spec change moves the Device's generation, but discovery does not read the
+// BMC again: an edit to spec.addresses alone leaves its evidence current.
 func (s *stack) number(name string, addresses ...inventory.DeviceAddress) {
+	s.t.Helper()
+	s.editDevice(name, func(device *inventory.Device) { device.Spec.Addresses = addresses })
+}
+
+// editDevice updates the Device's spec and fails unless its generation moved.
+func (s *stack) editDevice(name string, edit func(*inventory.Device)) {
 	s.t.Helper()
 	device := &inventory.Device{}
 	if err := s.admin.Get(s.ctx, client.ObjectKey{Namespace: providerNamespace, Name: name}, device); err != nil {
 		s.t.Fatal(err)
 	}
-	device.Spec.Addresses = addresses
+	before := device.Generation
+	edit(device)
 	if err := s.admin.Update(s.ctx, device); err != nil {
 		s.t.Fatal(err)
 	}
-	key := providerNamespace + "/" + name
-	if err := fixture.Discover(s.ctx, s.admin, fixture.Enrollment{key: s.servers[key]}, time.Now()); err != nil {
-		s.t.Fatal(err)
+	if device.Generation == before {
+		s.t.Fatalf("the edit left generation %d", before)
 	}
 }
 

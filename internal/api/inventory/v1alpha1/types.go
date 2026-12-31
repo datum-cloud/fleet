@@ -343,6 +343,10 @@ type DeviceStatus struct {
 	// ObservedGeneration is the spec generation the conditions were computed
 	// against.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ObservedSpec records which spec the conditions at its generation were
+	// computed against, so that a change to spec.addresses alone leaves them
+	// current. See ConditionCurrent.
+	ObservedSpec *ObservedSpec `json:"observedSpec,omitempty"`
 	// Discovery holds the latest observations. A failed attempt never clears
 	// them: each keeps its own time and endpoint.
 	Discovery *DeviceDiscovery `json:"discovery,omitempty"`

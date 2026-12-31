@@ -83,8 +83,8 @@ func TestInventoryCRDContract(t *testing.T) {
 		if status.XPreserveUnknownFields != nil || (kind != "Device" && len(status.Properties) != 0) {
 			t.Fatalf("%s status must stay empty until a collector or verifier owns it", kind)
 		}
-		if kind == "Device" && (len(status.Properties) != 3 || status.Properties["discovery"].Type != "object" || status.Properties["conditions"].Type != "array") {
-			t.Fatalf("Device status must hold exactly observedGeneration, discovery and conditions")
+		if kind == "Device" && (len(status.Properties) != 4 || status.Properties["discovery"].Type != "object" || status.Properties["observedSpec"].Type != "object" || status.Properties["conditions"].Type != "array") {
+			t.Fatalf("Device status must hold exactly observedGeneration, observedSpec, discovery and conditions")
 		}
 		if crd.Annotations["discovery.miloapis.com/parent-contexts"] != "Project" {
 			t.Fatalf("%s must be served in Milo project control planes", kind)

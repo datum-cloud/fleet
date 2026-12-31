@@ -251,6 +251,7 @@ func RunOnce(ctx context.Context, c Config, devices, secrets client.Reader, bmc 
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			status := device.DeepCopyObject().(*inventory.Device).Status
+			carry(&status, device)
 			apply(&status, contact(ctx, bmc, device.Spec.BMC.Endpoint, cred, credErr, time.Now().UTC().Truncate(time.Second)), device.Generation)
 			results[i] = &OnceResult{Namespace: device.Namespace, Name: device.Name, Status: status}
 		}()
@@ -268,7 +269,7 @@ func RunOnce(ctx context.Context, c Config, devices, secrets client.Reader, bmc 
 			continue
 		}
 		derive(&r.Status, &all[i], sharingKey(&all[i], &r.Status, all), metav1.NewTime(time.Now().UTC().Truncate(time.Second)))
-		r.Status.ObservedGeneration = all[i].Generation
+		observeSpec(&r.Status, &all[i])
 		printed = append(printed, *r)
 	}
 	enc := json.NewEncoder(out)

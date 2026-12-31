@@ -515,6 +515,32 @@ func derive(status *inventory.DeviceStatus, device *inventory.Device, sharing []
 	setCondition(status, uniqueCondition(status, sharing), device.Generation, now)
 }
 
+// carry moves the conditions computed against the spec status.observedSpec
+// records to the Device's generation when the spec has changed since only in
+// spec.addresses, so they stay current without a BMC read. A condition from
+// any other generation keeps its generation and stays stale until a read
+// replaces it. It runs before an attempt is applied.
+func carry(status *inventory.DeviceStatus, device *inventory.Device) {
+	observed := status.ObservedSpec
+	if observed == nil || observed.Generation == device.Generation || observed.SHA256 != inventory.EvidenceSpecSHA256(&device.Spec) {
+		return
+	}
+	for i := range status.Conditions {
+		if status.Conditions[i].ObservedGeneration == observed.Generation {
+			status.Conditions[i].ObservedGeneration = device.Generation
+		}
+	}
+}
+
+// observeSpec records the spec of the Device's generation as the one its
+// conditions at that generation were computed against. It runs with the
+// status write that sets observedGeneration, after carry and derive, so a
+// condition at an older generation that carry left never matches it.
+func observeSpec(status *inventory.DeviceStatus, device *inventory.Device) {
+	status.ObservedGeneration = device.Generation
+	status.ObservedSpec = &inventory.ObservedSpec{Generation: device.Generation, SHA256: inventory.EvidenceSpecSHA256(&device.Spec)}
+}
+
 func normalize(s string) string { return strings.Join(strings.Fields(strings.ToLower(s)), " ") }
 
 // modelMatches allows a vendor family prefix on either side ("PowerEdge X1"

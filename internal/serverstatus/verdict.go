@@ -762,8 +762,8 @@ func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	if f, ok := bmcNotRecorded(device); ok {
 		return f, true
 	}
-	matched := apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	if matched == nil || matched.Status != metav1.ConditionTrue || matched.ObservedGeneration != device.Generation {
+	matched := inventory.CurrentCondition(device, inventory.ConditionIdentityMatched)
+	if matched == nil || matched.Status != metav1.ConditionTrue {
 		return stale("IdentityNotChecked", "Discovery has not matched the hardware to this version of the record.")
 	}
 	discovery := device.Status.Discovery

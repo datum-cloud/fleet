@@ -248,6 +248,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	afterPower, recheck := r.powerRefresh(ctx, &device, now)
 	contactNow, refresh, wait := r.due(req.NamespacedName, endpoint, cred.Version, &device.Status, now, requested, afterPower)
 	observed := r.unwritten(req.NamespacedName, endpoint, cred.Version)
+	carry(status, &device)
 	if contactNow {
 		a := contact(ctx, r.BMC, endpoint, cred, credErr, now)
 		wait = r.record(req.NamespacedName, endpoint, cred.Version, &a, requested, refresh, now)
@@ -270,7 +271,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, err
 	}
 	derive(status, &device, sharingKey(&device, status, all.Items), metav1.NewTime(now.UTC().Truncate(time.Second)))
-	status.ObservedGeneration = device.Generation
+	observeSpec(status, &device)
 	if !sameStatus(&device.Status, status) {
 		patch := client.MergeFromWithOptions(device.DeepCopyObject().(*inventory.Device), client.MergeFromWithOptimisticLock{})
 		device.Status = *status
