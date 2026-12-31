@@ -151,3 +151,34 @@ func TestRunRefusesASharedCompleterIdentity(t *testing.T) {
 		}
 	}
 }
+
+// TestRunRequiresANamedProjector takes the placeholder from the manifest the
+// service ships in, so the two cannot drift apart.
+func TestRunRequiresANamedProjector(t *testing.T) {
+	manifest, err := os.ReadFile("../../config/base/registration/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(string(manifest), "- --capacity-projectors=")
+	if !found {
+		t.Fatal("the base manifest sets no --capacity-projectors")
+	}
+	placeholder, _, _ := strings.Cut(after, "\n")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("{apiVersion: "+projectdiscovery.ConfigAPIVersion+", kind: "+projectdiscovery.ConfigKind+", authorityID: milo, discovery: {mode: single, project: project-a, discoveryKubeconfigPath: /absent}}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for value, want := range map[string]string{
+		"":                          "must name the capacity projector",
+		" , ":                       "must name the capacity projector",
+		placeholder:                 "still holds the placeholder",
+		"projector, " + placeholder: "still holds the placeholder",
+		// A named projector gets past the check, to the absent kubeconfig.
+		"projector": "/absent",
+	} {
+		err := run(context.Background(), &options{configFile: path, providers: "project-a", projectors: value})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("--capacity-projectors=%q: got %v, want %q", value, err, want)
+		}
+	}
+}

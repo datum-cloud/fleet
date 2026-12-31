@@ -52,7 +52,8 @@ spec:
             - --provider-projects=datum-cloud
             # Environment-owned: the subjects of the API-server webhook
             # client certificates, and the capacity projector's username.
-            # The placeholders accept no real caller.
+            # The first placeholder accepts no real caller. The service
+            # refuses to start while the second is in place.
             - --client-identities=replace-with-api-server-webhook-client
             - --capacity-projectors=replace-with-capacity-projector
           ports:
