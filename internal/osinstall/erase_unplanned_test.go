@@ -15,9 +15,9 @@ func vpdSerial(serial string) []byte {
 	return append([]byte{0x00, 0x80, byte(len(serial) >> 8), byte(len(serial))}, serial...)
 }
 
-// blockDevice adds a disk of another kind than NVMe under bus, as sysfs links
+// addBlockDisk adds a disk of another kind than NVMe under bus, as sysfs links
 // it: sys/block/<name> leads to the device's directory.
-func blockDevice(sys fstest.MapFS, name, bus, sectors string, files map[string]string) {
+func addBlockDisk(sys fstest.MapFS, name, bus, sectors string, files map[string]string) {
 	dir := "devices/" + bus + "/block/" + name
 	sys["sys/block/"+name] = &fstest.MapFile{Data: []byte("../" + dir), Mode: fs.ModeSymlink}
 	sys["sys/"+dir+"/size"] = &fstest.MapFile{Data: []byte(sectors + "\n")}
@@ -45,17 +45,17 @@ func TestAnUnplannedDiskIsNamedWithTheRefusal(t *testing.T) {
 			l.sys["sys/class/nvme/nvme7/model"] = &fstest.MapFile{Data: []byte("Example M.2 SSD\n")}
 		}, httpsboot.UnplannedDisk{Device: "nvme7", Serial: "SYNTH0007", Model: "Example M.2 SSD", Transport: httpsboot.TransportNVMe}},
 		"a SATA disk": {func(l *eraseLab) {
-			blockDevice(l.sys, "sda", sataPath, "468862128", map[string]string{"model": "Example SSD     \n", "vendor": "ATA     \n", "vpd_pg80": string(vpdSerial("    SYNTH0001"))})
+			addBlockDisk(l.sys, "sda", sataPath, "468862128", map[string]string{"model": "Example SSD     \n", "vendor": "ATA     \n", "vpd_pg80": string(vpdSerial("    SYNTH0001"))})
 		}, httpsboot.UnplannedDisk{Device: "sda", SizeBytes: 468862128 * 512, Serial: "SYNTH0001", Model: "Example SSD", Vendor: "ATA", Transport: httpsboot.TransportSATA}},
 		"a USB stick": {func(l *eraseLab) {
-			blockDevice(l.sys, "sdb", usbPath, "60437492", map[string]string{"model": "Example Stick\n", "vendor": "Example\n"})
+			addBlockDisk(l.sys, "sdb", usbPath, "60437492", map[string]string{"model": "Example Stick\n", "vendor": "Example\n"})
 		}, httpsboot.UnplannedDisk{Device: "sdb", SizeBytes: 60437492 * 512, Model: "Example Stick", Vendor: "Example", Transport: httpsboot.TransportUSB}},
 		"a virtio disk": {func(l *eraseLab) {
 			l.sys["sys/block/vda/size"] = &fstest.MapFile{Data: []byte("8192\n")}
 			l.sys["sys/block/vda/serial"] = &fstest.MapFile{Data: []byte("SYNTH0002\n")}
 		}, httpsboot.UnplannedDisk{Device: "vda", SizeBytes: 8192 * 512, Serial: "SYNTH0002"}},
 		"a disk whose model the record does not take": {func(l *eraseLab) {
-			blockDevice(l.sys, "sda", sataPath, "8192", map[string]string{"model": "Example\x01SSD\n", "serial": strings.Repeat("S", 80) + "\n"})
+			addBlockDisk(l.sys, "sda", sataPath, "8192", map[string]string{"model": "Example\x01SSD\n", "serial": strings.Repeat("S", 80) + "\n"})
 		}, httpsboot.UnplannedDisk{Device: "sda", SizeBytes: 8192 * 512, Serial: strings.Repeat("S", httpsboot.MaxUnplannedText), Transport: httpsboot.TransportSATA}},
 	} {
 		t.Run(name, func(t *testing.T) {
