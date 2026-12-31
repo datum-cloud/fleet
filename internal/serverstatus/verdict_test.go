@@ -1233,7 +1233,7 @@ func TestHowAReleaseStands(t *testing.T) {
 		"project gone":                 {custody: release("", false, open), gone: true, reasons: []string{"NotACustomer"}, summary: departed, next: ask},
 		"project gone, and a problem":  {custody: release("", false, open), gone: true, problem: true, reasons: []string{"NotACustomer", "IdentityChanged"}, summary: departed, next: ask},
 		"project gone, and a stop":     {custody: release("", false, open), conditions: []metav1.Condition{stop}, gone: true, problem: true, reasons: []string{"NoWipeMethod", "NotACustomer", "IdentityChanged"}, summary: noBoot, next: giveBoot},
-		"project gone, and a drive":    {custody: release("", false, open), conditions: []metav1.Condition{waits}, gone: true, reasons: []string{"NotACustomer", "WaitingForDrive"}, summary: departed, next: ask},
+		"project gone, and a drive":    {custody: release("", false, open), conditions: []metav1.Condition{waits}, gone: true, reasons: []string{"NotACustomer", "WaitingForDrive"}, summary: departed, next: "Make the project a customer again"},
 		"a reclaim that has stopped":   {custody: release("", false, open), conditions: []metav1.Condition{stop, reclaimed}, reasons: []string{"NoWipeMethod", "Reclaiming"}, summary: noBoot, next: giveBoot},
 		"a reclaim waits for a drive":  {custody: release("", false, open), conditions: []metav1.Condition{waits, reclaimed}, reasons: []string{"WaitingForDrive", "Reclaiming"}},
 		"no custody, an old stop":      {conditions: []metav1.Condition{stop}, reasons: []string{"Releasing"}, summary: "Released by example-project after example-machine was deleted."},

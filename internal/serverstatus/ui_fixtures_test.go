@@ -217,7 +217,7 @@ func TestThePortalKnowsEveryRecoveryStep(t *testing.T) {
 	}
 	failed := &ops.DeviceReleaseRecovery{ObjectMeta: metav1.ObjectMeta{Name: "node7-recovery-1"}}
 	busy := &ops.DeviceCustodySpec{ActiveOperation: &ops.ActiveOperation{Kind: "DeviceWipe", Name: "example-wipe"}}
-	for _, step := range []string{recoverNext, recoverMaybeNext, failedRecovery(failed, "").next, withoutProject(metal.AllocationReleasing)} {
+	for _, step := range []string{recoverNext, recoverMaybeNext, recoverPolicyNext, failedRecovery(failed, "").next, withoutProject(metal.AllocationReleasing)} {
 		if !asks.MatchString(step) {
 			t.Errorf("the portal does not offer a recovery for %q", step)
 		}

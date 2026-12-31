@@ -12,6 +12,7 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
@@ -366,7 +368,8 @@ func (p *Projector) confirmHolder(ctx context.Context, in *Inputs) error {
 // replaceable decides Inputs.Replaceable by the rule that accepts a recovery. It
 // reads only for an allocation that a recovery could release and whose policy
 // has no method for a drive. A read that fails costs one step of a summary, so it
-// fails nothing: the step then still names the policy as a condition.
+// fails nothing: the step then still names the policy as a condition. What the
+// server's site erases is not read here, so the step says that it can refuse.
 func (p *Projector) replaceable(ctx context.Context, in Inputs) map[string]bool {
 	var out map[string]bool
 	for index := range in.Allocations {
@@ -375,6 +378,9 @@ func (p *Projector) replaceable(ctx context.Context, in Inputs) map[string]bool 
 			continue
 		}
 		if _, err := custody.ReplacementPolicy(ctx, p.Reader, in.Device, allocation); err != nil {
+			if !errors.Is(err, cleaning.ErrNotReplaceable) {
+				log.FromContext(ctx).V(1).Info("whether a recovery may use the capacity's cleaning policy could not be read", "device", in.Name, "allocation", allocation.Name, "error", err.Error())
+			}
 			continue
 		}
 		if out == nil {

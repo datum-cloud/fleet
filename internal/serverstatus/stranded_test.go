@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -18,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // TestTheGaugeCountsEachReasonAsItsOwnState counts one server for one reason
@@ -249,7 +251,7 @@ func TestAStoppedReleaseAsksForARecoveryOnceItsCapacityPolicyQualifies(t *testin
 		unread bool
 		next   string
 	}{
-		"adds only the missing rule":     {policy: &covers, next: "Create a DeviceReleaseRecovery to wipe and release it"},
+		"adds only the missing rule":     {policy: &covers, next: "Create a DeviceReleaseRecovery to wipe and release it, which Fleet refuses if the server's site cannot erase every drive"},
 		"has no rule either":             {policy: &pinned, next: moveDriveRecoverNext},
 		"changes how a drive is cleaned": {policy: &differs, next: moveDriveRecoverNext},
 		"does not exist":                 {next: moveDriveRecoverNext},
@@ -266,12 +268,67 @@ func TestAStoppedReleaseAsksForARecoveryOnceItsCapacityPolicyQualifies(t *testin
 				}
 				return c.Get(ctx, key, object, options...)
 			}}).Build()
-		inputs, err := (&Projector{Reader: reader, Namespace: namespace, Now: func() time.Time { return now }}).Inputs(context.Background())
+		logged := 0
+		ctx := log.IntoContext(context.Background(), funcr.New(func(string, string) { logged++ }, funcr.Options{Verbosity: 1}))
+		inputs, err := (&Projector{Reader: reader, Namespace: namespace, Now: func() time.Time { return now }}).Inputs(ctx)
 		if err != nil || len(inputs) != 1 {
 			t.Fatalf("%s: %d servers, %v", name, len(inputs), err)
 		}
 		if got := Derive(inputs[0]); got.Next != test.next || got.Reasons[0].Reason != custody.ReasonWipeFailed {
 			t.Errorf("the capacity's policy %s: next %q for %+v, want %q", name, got.Next, got.Reasons, test.next)
+		}
+		if (logged != 0) != test.unread {
+			t.Errorf("the capacity's policy %s: %d lines logged, want some only for a read that failed", name, logged)
+		}
+	}
+}
+
+// TestNoRecoveryIsAskedForWhereItWouldBeRefused stops the release of a server
+// whose project is gone for each reason. The step offers a recovery only where
+// the release controller would not refuse one for that reason. One that takes
+// over from a failed recovery is not refused for it.
+func TestNoRecoveryIsAskedForWhereItWouldBeRefused(t *testing.T) {
+	const back = "Make the project a customer again"
+	refused := map[string]bool{custody.ReasonNoWipeMethod: true, custody.ReasonDriveMissing: true, custody.ReasonDriveUncovered: true, custody.ReasonNoDriveToWipe: true, custody.ReasonDeviceRecreated: true}
+	for reason := range stops {
+		if reason == custody.ReasonReleaseUnproven {
+			continue // An allocation-only server, which no wipe cleans.
+		}
+		allocation := newAllocation(metal.AllocationReleasing, cond(custody.ConditionCleaning, metav1.ConditionFalse, reason, ""))
+		in := inputs(newDevice(), newCapacity(preparedTrue, healthyTrue, held(ops.HolderRelease)))
+		in.Custody, in.Allocations, in.Gone = holding(ops.HolderRelease), []metal.MachineAllocation{allocation}, map[string]bool{"example-project": true}
+		in.Custody.Holder.AllocationRef = &ops.LocalReference{Name: allocation.Name}
+		step := func() string {
+			v := withoutCustomer(verdict{findings: []finding{{reason: "Releasing"}}}, binding{allocation: &allocation, phase: metal.AllocationReleasing}, &in.Capacities[0], in)
+			return v.primary().next
+		}
+		offer := back + ", or create a DeviceReleaseRecovery to wipe and release the server"
+		if want := map[bool]string{true: back, false: offer}[refused[reason]]; step() != want {
+			t.Errorf("%s: next %q, want %q", reason, step(), want)
+		}
+		in.Custody.Holder.Recovery = &ops.LocalReference{Name: "example-recovery"}
+		if step() != offer {
+			t.Errorf("%s, and a recovery holds the server: next %q, want %q", reason, step(), offer)
+		}
+	}
+}
+
+// TestARecoveryUnderTheCapacityPolicySaysTheSiteCanRefuse reads a server in use by
+// a project that is gone, with a drive that only the capacity's policy covers.
+func TestARecoveryUnderTheCapacityPolicySaysTheSiteCanRefuse(t *testing.T) {
+	allocation := newAllocation(metal.AllocationActive)
+	allocation.Spec.CleaningPolicy.Spec = ops.CleaningPolicySpec{Assurance: ops.AssuranceClear, Rules: []ops.CleaningRule{{Name: "nvme-ssd", Match: ops.DriveMatch{Protocol: ops.ProtocolNVMe, MediaType: ops.MediaSSD}, Methods: []ops.CleaningMethod{ops.MethodOverwrite}}}}
+	device := newDevice()
+	device.Status.Discovery.Inventory.Systems[0].Storage = &inventory.ObservedStorage{Drives: []inventory.ObservedDrive{{ID: "disk-0", SerialNumber: "SN-EXAMPLE", Protocol: "NVMe", MediaType: "SSD", CapacityBytes: 1 << 30, BehindRAIDController: true}}}
+	in := inputs(device, newCapacity(preparedTrue, healthyTrue, held(ops.HolderAllocation)))
+	in.Custody, in.Allocations, in.Gone = holding(ops.HolderAllocation), []metal.MachineAllocation{allocation}, map[string]bool{"example-project": true}
+	for replaceable, want := range map[bool]string{
+		false: "Make the project a customer again",
+		true:  "Make the project a customer again, or create a DeviceReleaseRecovery to wipe and release the server, which Fleet refuses if the server's site cannot erase every drive",
+	} {
+		in.Replaceable = map[string]bool{allocation.Name: replaceable}
+		if got := Derive(in); got.Next != want {
+			t.Errorf("replaceable %v: next %q, want %q", replaceable, got.Next, want)
 		}
 	}
 }

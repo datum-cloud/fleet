@@ -187,9 +187,13 @@ const (
 	// A drive behind a RAID controller that the allocation's policy has no
 	// method for: a release wipes with that policy, and so does a recovery,
 	// unless the capacity's policy differs only by covering such drives. Once
-	// it does (Inputs.Replaceable), the step is recoverNext.
+	// it does (Inputs.Replaceable), the step is recoverPolicyNext.
 	moveDriveNext        = "Keep it out of use until the drive behind its RAID controller is in a bay that the host reaches directly"
 	moveDriveRecoverNext = moveDriveNext + ", or its capacity names a cleaning policy that adds only a rule for that drive, then create a DeviceReleaseRecovery"
+	// The projector does not read what the server's site erases, which can
+	// still refuse a recovery that uses the capacity's policy.
+	siteMayRefuse     = ", which Fleet refuses if the server's site cannot erase every drive"
+	recoverPolicyNext = recoverNext + siteMayRefuse
 )
 
 // recoveryNext is the step to create a recovery of the server, from the
@@ -198,7 +202,10 @@ func recoveryNext(allocation *metal.MachineAllocation, capacity *metal.MachineCa
 	switch {
 	case allocation != nil && allocation.Spec.AllocationOnly && !allocation.Spec.Adopted():
 		return unwipeableNext
-	case allocation != nil && !in.Replaceable[allocation.Name] && noErasePath(allocation, in.Device):
+	case allocation != nil && noErasePath(allocation, in.Device):
+		if in.Replaceable[allocation.Name] {
+			return recoverPolicyNext
+		}
 		return moveDriveRecoverNext
 	case allocation != nil:
 		return recoverNext
@@ -442,6 +449,18 @@ func holderEnded(in Inputs) (finding, *metal.MachineAllocation, bool) {
 	return f, nil, true
 }
 
+// recoveryRefused reports whether the release controller refuses a recovery for the
+// allocation's stop. It does not while another recovery holds the server, which
+// the new one then takes over from.
+func recoveryRefused(allocation *metal.MachineAllocation, in Inputs) bool {
+	state := releaseCustody(in)
+	if state == nil || state.Holder.Type != ops.HolderRelease || state.Holder.Recovery != nil {
+		return false
+	}
+	stop := apiMeta.FindStatusCondition(allocation.Status.Conditions, custody.ConditionCleaning)
+	return isStatus(stop, metav1.ConditionFalse) && custody.RecoveryCannotResolve(stop.Reason)
+}
+
 // withoutCustomer adds that the project an allocation was made for is gone, or
 // is no longer a customer: leaving the customer set releases nothing. A release
 // that a Machine's deletion started needs that project to go on. A reclaim does
@@ -458,8 +477,10 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 	if apiMeta.FindStatusCondition(bound.allocation.Status.Conditions, "Recovered") != nil {
 		return v
 	}
-	// A recovery of an allocation no wipe cleans is refused.
-	recoverable := recoveryNext(bound.allocation, capacity, in) == recoverNext
+	// A recovery of an allocation no wipe cleans is refused, and so is one of a
+	// release that stopped for a cause it cannot resolve.
+	recovery := recoveryNext(bound.allocation, capacity, in)
+	recoverable := (recovery == recoverNext || recovery == recoverPolicyNext) && !recoveryRefused(bound.allocation, in)
 	next, stopped := "Make the project a customer again", false
 	if recoverable {
 		next += ", or create a DeviceReleaseRecovery to wipe and release the server"
@@ -482,6 +503,9 @@ func withoutCustomer(v verdict, bound binding, capacity *metal.MachineCapacity, 
 		}
 	default:
 		return v
+	}
+	if recoverable && recovery == recoverPolicyNext {
+		next += siteMayRefuse
 	}
 	v.warning = true
 	if stopped {
