@@ -1973,7 +1973,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
-	restored, err := k.restore(ctx, work, plan, record)
+	restored, err := k.restore(ctx, work, plan, record, nil)
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
 	}
@@ -2852,7 +2852,10 @@ func installerCode(code string) string {
 // until they have read back as cleared for the settle window. BootOrder and
 // BootNext are the installer's to change, so they are not compared; the last
 // read is returned so the evidence can name them.
-func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (redfish.BootSettings, error) {
+//
+// power, when set, is the caller's record of the server's power. Each read
+// that fails counts as a gap in it, as any other request does.
+func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan installPlan, record installRecord, power *wipePower) (redfish.BootSettings, error) {
 	connection := conn(work)
 	err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan)))
 	var status redfish.Status
@@ -2869,8 +2872,16 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan install
 		return redfish.BootSettings{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
 	watch := (&readOutage{now: k.now, within: bmcReadOutage}).settling(k.settle())
+	if power != nil {
+		power.start()
+	}
 	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
+		if err != nil {
+			power.missed(err)
+		} else {
+			power.answer()
+		}
 		if !watch.read(err) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}

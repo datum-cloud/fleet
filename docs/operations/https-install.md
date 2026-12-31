@@ -1391,8 +1391,9 @@ evidence, if the BMC returns no task, the task ends in `Exception`,
 not end in time, or a monitor answers another code below 500, or 501. While a
 read gets no answer or another 5xx, the site reads again until the 25 minutes
 end, and sends no second erase. So a monitor that never answers anything but
-500 costs those 25 minutes, unless its path names a task the site can read
-instead. A wrong TLS key fails the wipe at once. After a refused login the site
+500 costs those 25 minutes. When its path names a task, the site reads that
+task meanwhile and stops early if it failed. It takes a completed erase only
+from the monitor. A wrong TLS key fails the wipe at once. After a refused login the site
 reads the task again a minute later, within the 25 minutes, and a second refusal
 before a read succeeds fails the wipe. A task does
 not name its server, so another system's identity fails the wipe at the next

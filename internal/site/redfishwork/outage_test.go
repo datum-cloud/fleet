@@ -50,6 +50,30 @@ func TestReadOutageIsBounded(t *testing.T) {
 	}
 }
 
+// The last two good reads have no gap between them, and a gap restarts the
+// window once.
+func TestSettlingNeedsTwoReadsInARow(t *testing.T) {
+	now := time.Now()
+	watch := (&readOutage{now: func() time.Time { return now }, within: time.Minute}).settling(10 * time.Second)
+	busy := redfish.Status{Code: http.StatusServiceUnavailable}
+	read := func(after time.Duration, err error, goesOn, settled bool) {
+		t.Helper()
+		now = now.Add(after)
+		if got := watch.read(err); got != goesOn || (err == nil && watch.settled() != settled) {
+			t.Fatalf("goes on %v, settled %v", got, watch.settled())
+		}
+	}
+	read(0, nil, true, false)
+	read(9*time.Second, busy, true, false)
+	read(time.Second, nil, true, false)
+	read(time.Second, nil, true, false)
+	read(9*time.Second, busy, true, false)
+	read(time.Second, nil, true, false)
+	read(time.Second, nil, true, true)
+	read(57*time.Second, busy, true, false)
+	read(2*time.Second, busy, false, false)
+}
+
 // failSystemReads answers each System read that due picks with status.
 func failSystemReads(l *lab, status int, due func() bool) (failed func() int) {
 	next, count := l.server.Config.Handler, 0

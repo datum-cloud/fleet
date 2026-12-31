@@ -49,12 +49,14 @@ func refusedForGood(err error) bool {
 }
 
 // settling follows restored boot settings until they have read back as
-// restored for a whole window. A gap in the reads starts the window again,
-// once, and nothing restarts it past limit.
+// restored for a whole window, the last two reads with no gap between them. A
+// gap in the reads starts the window again, once, and no read that fails past
+// limit is made again.
 type settling struct {
-	outage         *readOutage
-	window         time.Duration
-	end, limit     time.Time
+	outage     *readOutage
+	window     time.Duration
+	end, limit time.Time
+	// reads counts the reads in a row that succeeded.
 	reads          int
 	gap, restarted bool
 }
@@ -71,15 +73,15 @@ func (s *settling) read(err error) bool {
 		return false
 	}
 	if err != nil {
-		s.gap = true
+		s.gap, s.reads = true, 0
 		return s.outage.now().Before(s.limit)
 	}
 	if s.gap && !s.restarted {
-		s.restarted, s.reads, s.end = true, 0, s.outage.now().Add(s.window)
+		s.restarted, s.end = true, s.outage.now().Add(s.window)
 	}
 	s.reads++
 	return true
 }
 
-// settled reports whether the window passed with at least two reads in it.
+// settled reports whether the window passed and the last two reads succeeded.
 func (s *settling) settled() bool { return s.reads >= 2 && !s.outage.now().Before(s.end) }

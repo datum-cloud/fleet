@@ -275,8 +275,9 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // state with Done false. A task that ended without completing, or completed
 // with a Critical status, wraps ErrTaskFailed; an answer with no readable
 // TaskState wraps ErrTaskUnreadable. A task monitor that answers 5xx, except
-// 501, is read through its task when its path names one. When that gives no
-// task, it returns the monitor's Status, which Unrenderable reports: the
+// 501, is read through its task when its path names one, which tells only
+// that the task runs or failed: completion is taken from the monitor alone.
+// Otherwise it returns the monitor's Status, which Unrenderable reports: the
 // error may be the BMC's own and pass, so the caller reads again until its
 // wait ends. A refused login returns an error that wraps ErrUnauthorized,
 // from the monitor or from its task. Any other answer but 200, 202 or 204
@@ -326,11 +327,13 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 		}
 		if task, ok := monitoredTask(path); ok {
 			state, status, taskErr := readTask(api, task)
-			switch {
-			case taskErr == nil && state != "":
-				return taskOutcome(state, status)
-			case errors.Is(taskErr, ErrUnauthorized):
+			if errors.Is(taskErr, ErrUnauthorized) {
 				return TaskOutcome{}, taskErr
+			}
+			if taskErr == nil {
+				if outcome, ended := taskOutcome(state, status); errors.Is(ended, ErrTaskFailed) || ended == nil && !outcome.Done {
+					return outcome, ended
+				}
 			}
 		}
 		return TaskOutcome{}, err

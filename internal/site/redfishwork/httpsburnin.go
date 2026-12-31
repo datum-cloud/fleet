@@ -436,7 +436,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	}
 	// The image is running or has refused to: the armed boot is spent, and
 	// the boot settings go back before the long wait.
-	restored, err := core.restore(ctx, work, plan.boot, run.record)
+	restored, err := core.restore(ctx, work, plan.boot, run.record, nil)
 	if err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
