@@ -963,6 +963,9 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 		// The fence can move while the undo runs, and the power-off is sent
 		// outside the journal, so it is checked again here.
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(ctx, work, &run.unsent, cause)
 	case core.forceOff(ctx, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

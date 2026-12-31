@@ -575,6 +575,9 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 		}
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(ctx, work, &run.unsent, cause)
 	case k.power.leave(ctx):
 		notes = append(notes, k.power.left())
 	case k.forceOff(ctx, work, core) == nil:

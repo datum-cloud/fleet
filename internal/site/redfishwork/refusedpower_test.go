@@ -88,7 +88,7 @@ func TestARunWithNoWindowReturnsThePowerItChanged(t *testing.T) {
 			l.diagBMC.mu.Lock()
 			l.set("Once", "BiosSetup", nil)
 			l.diagBMC.mu.Unlock()
-		}, []string{"On"}, "On", custody.ReasonMediaWindowRefused, "a boot override Fleet did not arm"},
+		}, []string{"On"}, "On", custody.ReasonMediaWindowRefused, "another boot override than before"},
 		"power off not shown": {refused, func(l *installLab, _ *resetClock) {
 			l.diagBMC.mu.Lock()
 			l.resetStatus = map[string]int{"ForceOff": http.StatusInternalServerError}
@@ -288,6 +288,80 @@ func TestAServerThatDoesNotGetReadyReturnsItsPower(t *testing.T) {
 				}
 				if _, resets := labRequests(r.bmc); !slices.Equal(resets, tc.resets) {
 					t.Fatalf("resets %v, want %v", resets, tc.resets)
+				}
+			})
+		}
+	}
+}
+
+// A server found on is powered off and on again inside its open window. When
+// it does not get ready, or takes no arm, the undo that closes the window
+// follows the same rule: it sends no power off unless nothing changed since.
+func TestAnOpenWindowsUndoReturnsOnlyThePowerItCanShow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*resetClock)
+		// arms is true for a server that gets ready and refuses the arm.
+		arms   bool
+		forced bool
+		says   string
+	}{
+		"unchanged":                   {nil, false, true, "powered it off again"},
+		"reset by someone":            {(*resetClock).move, false, false, "something else reset the server since"},
+		"no reset time":               {(*resetClock).hide, false, false, "nothing shows whether someone else reset it since"},
+		"arm refused, unchanged":      {nil, true, true, "powered it off again"},
+		"arm refused, reset by other": {(*resetClock).move, true, false, "something else reset the server since"},
+	} {
+		for kind, start := range refusedPowerKinds() {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				r := start(t)
+				r.bmc.likeAST2600()
+				clock := withResetClock(r.bmc)
+				r.bmc.lab.mu.Lock()
+				r.bmc.lab.power = "On"
+				r.bmc.lab.mu.Unlock()
+				r.boot.ShutdownWait, r.boot.ArmReady = 300*time.Millisecond, 300*time.Millisecond
+				seen := make(chan struct{})
+				r.bmc.onReset = func(kind string) {
+					if kind == "On" {
+						r.bmc.hideURI(true)
+						close(seen)
+					}
+				}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					<-seen
+					for range 5000 {
+						journal, _ := r.runner.Store.Journal(r.work.Device)
+						if slices.ContainsFunc(journal, func(entry site.Entry) bool {
+							return entry.Step == r.arm+armPowerOnSuffix+armPowerSeenSuffix && entry.State == site.StepDone
+						}) {
+							if tc.change != nil {
+								tc.change(clock)
+							}
+							if tc.arms {
+								r.bmc.hideURI(false)
+							}
+							return
+						}
+						time.Sleep(time.Millisecond)
+					}
+				}()
+				if tc.arms {
+					r.bmc.armFault = "fail"
+				}
+				result := r.run(t)
+				<-done
+				if result.Phase != ops.PhaseFailed || strings.Count(result.Message, tc.says) != 1 || !strings.Contains(result.Message, "window was closed") || strings.Contains(result.Message, "shown powered off") {
+					t.Fatalf("result %+v, want one that says %q once", result, tc.says)
+				}
+				want, power := []string{"GracefulShutdown", "On"}, "On"
+				if tc.forced {
+					want, power = append(want, "ForceOff"), "Off"
+				}
+				if _, resets := labRequests(r.bmc); !slices.Equal(resets, want) || r.bmc.power() != power {
+					t.Fatalf("resets %v, power %s, want %v and %s; %s", resets, r.bmc.power(), want, power, result.Message)
 				}
 			})
 		}

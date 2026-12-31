@@ -277,6 +277,9 @@ func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record in
 				case err != nil:
 					return powerOnWait, nil
 				case settings.PowerState == "On":
+					// After an answer that the BMC was busy, a server that
+					// reads on counts as this run's power on, although
+					// someone else may have powered it on.
 					return powerOnBegan, nil
 				case settings.PowerState != "Off":
 					return powerOnWait, nil
@@ -476,7 +479,7 @@ func (k HTTPSInstall) armPowerOff(ctx context.Context, work *site.Work, shown bo
 	err = work.Step(undo, k.forceOffStep(work, name+armPowerUndoSuffix, firmwarePlan{Override: seen.Override}))
 	switch {
 	case errors.Is(err, errForeignOverride):
-		return "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on", false
+		return "the server reads on with another boot override than before the worker powered it on, as when a person boots it into firmware setup, and was left on", false
 	case err != nil:
 		return poweredOn + "it could not be shown powered off again; it may still be on", true
 	}
@@ -491,6 +494,20 @@ func (k HTTPSInstall) armPowerLeft(work *site.Work) string {
 		return ""
 	}
 	return "an earlier run of this " + k.as().noun + " may have powered the server on to read its HTTP boot settings, and this one left its power as it is"
+}
+
+// onOnlyToArm reports whether the last power command this run sent the server
+// is the power on that arms it on, so the run's undo leaves the server's
+// power to returnArmPower. Once the restart into the armed boot was sent or
+// may have been, it does not hold.
+func (k HTTPSInstall) onOnlyToArm(work *site.Work, cause error) bool {
+	flow := k.as()
+	_, powered, err := journalEntry(work, flow.arm+armPowerOnSuffix)
+	if err != nil || !powered {
+		return false
+	}
+	_, restarted, err := journalEntry(work, flow.powerOn)
+	return err == nil && (!restarted || errors.Is(cause, errNotRestarted))
 }
 
 // sentNothing is clause for a run that sent the server nothing, and empty for
@@ -579,11 +596,11 @@ func (k HTTPSInstall) restart(ctx context.Context, work *site.Work, plan install
 	case err == nil:
 		return nil
 	case unsent && errors.Is(err, errNotRestarted):
-		return &site.Cause{Message: "the server did not read on with this " + flow.noun + "'s boot override armed just before the restart; the restart was not sent"}
+		return &site.Cause{Message: "the server did not read on with this " + flow.noun + "'s boot override armed just before the restart; the restart was not sent", Err: errNotRestarted}
 	case unsent:
-		return &site.Cause{Message: "the restart into the armed HTTP boot was not sent", Err: err}
+		return &site.Cause{Message: "the restart into the armed HTTP boot was not sent", Err: errors.Join(errNotRestarted, err)}
 	case answer != nil && (errors.Is(answer, redfish.ErrUnsupported) || (errors.As(answer, &status) && status.Code >= 400 && status.Code < 500)):
-		return &site.Cause{Message: "the BMC refused the " + payload.ResetType + " into the armed HTTP boot; the server was not restarted", Err: err}
+		return &site.Cause{Message: "the BMC refused the " + payload.ResetType + " into the armed HTTP boot; the server was not restarted", Err: errors.Join(errNotRestarted, err)}
 	}
 	return unproven("the "+payload.ResetType+" into the armed HTTP boot was sent and was not shown taken", err)
 }

@@ -971,6 +971,9 @@ func (k HTTPSDeviceWipe) undo(ctx context.Context, work *site.Work, core HTTPSIn
 		}
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(undo, work, &run.unsent, cause)
 	case k.power.leave(undo):
 		notes = append(notes, k.power.left())
 	case bmcMayErase(undo, work, plan, run.adopted, cause):
