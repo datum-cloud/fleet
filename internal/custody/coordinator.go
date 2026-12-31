@@ -1082,6 +1082,7 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 		if current.AdmittedAt != nil {
 			want.Admission, want.AdmittedAt = current.Admission, current.AdmittedAt
 			// What it was given may be the only record left of the run.
+			want.Conditions = custodyLost(operation, d.reason, finished)
 			want.Fence, want.Deadline, want.InputDigest, want.Snapshot = current.Fence, current.Deadline, current.InputDigest, current.Snapshot
 			// It may have run, so it keeps the steps it took, and nobody saw
 			// the last one end.

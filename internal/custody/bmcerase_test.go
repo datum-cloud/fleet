@@ -226,7 +226,20 @@ func TestWhetherABMCEraseMayStillRun(t *testing.T) {
 		return func(w *ops.DeviceWipe) {
 			at := metav1.NewTime(now.Add(deadline))
 			w.Status.Reason, w.Status.Deadline = reason, &at
+			w.Status.Conditions = custodyLost(w, reason, metav1.NewTime(now))
 			w.Status.Outcome = lostOutcome(&Kind{Outcome: OutcomeWipe}, w, ops.PhaseFailed, reason, now)
+		}
+	}
+	// interrupted ends the wipe with a site's own report of that reason, whose
+	// cause no kind named.
+	interrupted := func(reason string) func(*ops.DeviceWipe) {
+		return func(w *ops.DeviceWipe) {
+			deadline := metav1.NewTime(now.Add(24 * time.Hour))
+			w.Status.Reason, w.Status.Deadline = reason, &deadline
+			w.Status.Outcome, _ = decideOutcome(outcomeEnd{family: OutcomeWipe, phase: ops.PhaseFailed, reason: reason, admitted: true, site: &SiteResult{Phase: ops.PhaseFailed, Reason: reason, Cause: ops.CauseInterrupted}})
+			if w.Status.Outcome.Result != ops.ResultInterrupted || CustodyWasLost(w.Status) {
+				t.Fatalf("site's %s: outcome %+v, custody lost %v; want Interrupted with custody kept", reason, w.Status.Outcome, CustodyWasLost(w.Status))
+			}
 		}
 	}
 	refused := func(w *ops.DeviceWipe) {
@@ -261,6 +274,9 @@ func TestWhetherABMCEraseMayStillRun(t *testing.T) {
 		"it was lost, and its site has time left":             {wipes: []*ops.DeviceWipe{wipe("a", 6*time.Hour, lost(ReasonDeviceIdentityMismatch, 2*time.Hour))}, want: "a"},
 		"it was lost, and the time since its deadline passed": {wipes: []*ops.DeviceWipe{wipe("a", 6*time.Hour, lost(ReasonDeviceIdentityMismatch, -5*time.Hour))}},
 		"it was lost and cancelled":                           {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) { lost(ReasonExpired, time.Hour)(w); w.Status.Phase = ops.PhaseCancelled })}, want: "a"},
+		"the site refused it when it could not read the BMC":  {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, interrupted(ReasonBMCUnavailable))}},
+		"the site lost its journal":                           {wipes: []*ops.DeviceWipe{wipe("a", 3*time.Hour, interrupted(ReasonStepFailed))}, want: "a"},
+		"the site lost its journal long ago":                  {wipes: []*ops.DeviceWipe{wipe("a", 5*time.Hour, interrupted(ReasonStepFailed))}},
 		"it was refused before it was admitted":               {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, refused)}},
 		"the site refused it for the same reason": {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) {
 			because(ReasonDeviceIdentityMismatch)(w)

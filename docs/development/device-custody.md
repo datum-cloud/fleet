@@ -3766,7 +3766,9 @@ and why, and the release controller writes the plan.
   recorded and says that nothing shows whether the disks were erased. The
   request then ends `Failed`. The site may still be working on the server until
   the wipe's deadline. The wipe's outcome and the request's message say to wait
-  until then, and give the time.
+  until then, and give the time. The wipe also keeps a `CustodyLost` condition,
+  which only the coordinator sets. Its reason or outcome alone does not show that
+  custody was lost, because a site's own failure can read the same.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
   a failed wipe. A server nobody held may be claimed, and the next wipe is then

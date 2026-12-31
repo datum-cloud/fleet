@@ -215,7 +215,7 @@ func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
 		status := &wipe.Status
 		status.Phase, status.Reason, status.Message, status.FinishedAt = ops.PhaseFailed, ReasonDeviceIdentityMismatch, lostRunningWipe, &finished
 		status.Steps = CloseSteps(status.Steps, ops.StepUnknown, finished)
-		status.Progress, status.Waiting, status.Conditions = nil, nil, nil
+		status.Progress, status.Waiting, status.Conditions = nil, nil, custodyLost(wipe, ReasonDeviceIdentityMismatch, finished)
 		status.Outcome = lostOutcome(c.Registry.Kind("DeviceWipe"), wipe, ops.PhaseFailed, ReasonDeviceIdentityMismatch, c.now())
 		return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))
 	}
