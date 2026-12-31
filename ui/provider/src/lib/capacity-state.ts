@@ -120,7 +120,7 @@ export function capacityRefusal(capacity: CapacityStateInput, request: CapacityR
  * 'planned' for a slot no capacity names. No server is attached, so there is
  * no stage or health to read.
  */
-export type PlannedStateKey = 'planned' | 'awaiting-delivery' | 'arrived' | 'mismatch' | 'unknown' | 'retired';
+export type PlannedStateKey = 'planned' | 'awaiting-delivery' | 'arrived' | 'identity-incomplete' | 'mismatch' | 'unknown' | 'retired';
 
 export interface PlannedStateView {
   key: PlannedStateKey;
@@ -139,15 +139,16 @@ export const PLANNED_STATE_LABEL: Record<PlannedStateKey, string> = {
   planned: 'Planned',
   'awaiting-delivery': 'Awaiting delivery',
   arrived: 'Arrived',
+  'identity-incomplete': 'Identity incomplete',
   mismatch: 'Mismatch',
   unknown: 'Unknown',
   retired: 'Retired',
 };
 
 /** The planned states staff filter on, in the order they act on them. */
-export const PLANNED_STATE_ORDER: PlannedStateKey[] = ['mismatch', 'arrived', 'awaiting-delivery', 'planned'];
+export const PLANNED_STATE_ORDER: PlannedStateKey[] = ['mismatch', 'identity-incomplete', 'arrived', 'awaiting-delivery', 'planned'];
 
-const PLANNED_TONE: Record<PlannedStateKey, CapacityTone> = { planned: 'neutral', 'awaiting-delivery': 'neutral', arrived: 'attention', mismatch: 'fault', unknown: 'attention', retired: 'neutral' };
+const PLANNED_TONE: Record<PlannedStateKey, CapacityTone> = { planned: 'neutral', 'awaiting-delivery': 'neutral', arrived: 'attention', 'identity-incomplete': 'attention', mismatch: 'fault', unknown: 'attention', retired: 'neutral' };
 
 /**
  * A planned capacity's state, from its Delivered condition alone: no server
@@ -168,6 +169,7 @@ export function plannedState(capacity: Pick<CapacityStateInput, 'deleting' | 'de
   if (capacity.deleting) return view('retired', "The planned server's record is being deleted.", { label: 'Deleting' });
   if (delivered?.state === 'False' && delivered.reason === 'AwaitingDelivery') return view('awaiting-delivery', 'No server is recorded at its slot yet.');
   if (delivered?.state === 'False' && delivered.reason === 'Arrived') return view('arrived', 'A server of the planned model is recorded at its slot.', { next: 'Attach server' });
+  if (delivered?.state === 'False' && delivered.reason === 'IdentityIncomplete') return view('identity-incomplete', delivered.message || 'The server at its slot is missing identity that attaching it requires.');
   if (delivered?.state === 'False' && delivered.reason === 'Mismatch') return view('mismatch', delivered.message || 'The server at its slot is not what was planned.');
   // Its slot record is gone: it can never be attached, only deleted.
   if (delivered?.state === 'Unknown' && delivered.reason === 'DeviceClaimMissing') return view('unknown', delivered.message || 'Its slot record does not exist.', { label: 'Slot missing', tone: 'fault' });

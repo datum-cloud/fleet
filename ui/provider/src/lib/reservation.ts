@@ -326,7 +326,7 @@ export function capacityActions(
     : { reserve: (state.stage === 'Offered' && state.health === 'OK') || (capacity.planned && !capacity.deleting) ? {} : { reason: problem ? `${why}: ${problem}` : why } };
   if (capacity.planned && !capacity.deleting) {
     if (planned?.key === 'arrived') actions.attach = {};
-    else if (planned?.key === 'mismatch') actions.attach = { reason: planned.reason };
+    else if (planned?.key === 'mismatch' || planned?.key === 'identity-incomplete') actions.attach = { reason: planned.reason };
   }
   // Setting take-back on an unreserved server makes Fleet take it back from such a Machine at once.
   if (!reserved && !capacity.bindingUnknown && capacity.machine && capacity.machinePhase === 'Active' && capacity.machineReservedOnly && !capacity.reclaimOnRelease) actions.takeBack = {};

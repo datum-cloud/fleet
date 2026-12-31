@@ -2588,7 +2588,8 @@ inputs, and nothing else writes them.
   `True`, `Attached` when a Device is attached, and reads nothing then.
   Otherwise it is `False`, `AwaitingDelivery` with no candidate; `Arrived`
   with exactly one, whose model, and manufacturer when the claim names one,
-  match the claim case-insensitively; and `Mismatch` with another model or
+  match the claim case-insensitively; `IdentityIncomplete` when that one lacks
+  identity that attaching requires, naming what is missing; and `Mismatch` with another model or
   more than one candidate, naming them. A claim that does not exist, or a
   read that fails, gives `Unknown`, never `Arrived`. It is staff information:
   nothing allocates, counts supply or tells a consumer anything from it. The

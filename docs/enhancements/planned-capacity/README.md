@@ -203,7 +203,8 @@ A capacity gains one condition, provisionally `Delivered`.
 | Condition | Meaning |
 | --- | --- |
 | False, `AwaitingDelivery` | No identified device is recorded at the slot. |
-| False, `Arrived` | Exactly one identified, non-retired device is recorded at the slot and is of the claim's hardware model. It is not attached yet. |
+| False, `Arrived` | Exactly one identified, non-retired device is recorded at the slot and is of the claim's hardware model, with complete identity. It is not attached yet. |
+| False, `IdentityIncomplete` | That one device is of the claim's hardware model, but lacks identity that attaching requires. The message names what is missing. |
 | False, `Mismatch` | The device at the slot is not the expected model, or more than one candidate device is recorded there. |
 | True, `Attached` | A device is attached. |
 | Unknown | The controller cannot read what it needs. Unknown is never shown as arrived. |
@@ -342,8 +343,8 @@ on the customer's behalf.
 - A machine created against a planned reservation is accepted, claims quota,
   reports `AwaitingDelivery`, and is never bound or ready.
 - Deleting a waiting machine releases its quota claim.
-- Recording an identified device at the slot reports `Arrived`; a different
-  model, or a second candidate device, reports `Mismatch`.
+- Recording a device with complete identity at the slot reports `Arrived`; one
+  that lacks some reports `IdentityIncomplete`; a different model, or a second candidate device, reports `Mismatch`.
 - A device cannot be attached to the capacity of another claim, to a capacity
   that already has a device, or while the slot reports `Mismatch`.
 - An attached device cannot be changed or cleared.

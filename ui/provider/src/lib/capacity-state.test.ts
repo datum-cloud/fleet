@@ -42,6 +42,7 @@ describe('a planned capacity', () => {
   it('reads its Delivered condition, and is never for sale', () => {
     expect(plannedState({ delivered: F('AwaitingDelivery') })).toMatchObject({ key: 'awaiting-delivery', label: 'Awaiting delivery', tone: 'neutral', raw: 'Delivered False (AwaitingDelivery)' });
     expect(plannedState({ delivered: F('Arrived') })).toMatchObject({ key: 'arrived', label: 'Arrived', tone: 'attention', next: 'Attach server' });
+    expect(plannedState({ delivered: F('IdentityIncomplete', 'the Device records no system UUID') })).toMatchObject({ key: 'identity-incomplete', label: 'Identity incomplete', tone: 'attention', reason: 'the Device records no system UUID' });
     expect(plannedState({ delivered: F('Mismatch', 'two candidate Devices are recorded at the slot') })).toMatchObject({ key: 'mismatch', label: 'Mismatch', tone: 'fault', reason: 'two candidate Devices are recorded at the slot' });
     // Unknown, or a Delivered True that has not caught up with the spec, never reads as arrived.
     expect(plannedState({})).toMatchObject({ key: 'unknown', reason: 'Fleet has not reported whether its server arrived.' });
@@ -52,6 +53,6 @@ describe('a planned capacity', () => {
     expect(plannedState({ deleting: true, delivered: F('Arrived') })).toMatchObject({ key: 'retired', label: 'Deleting' });
     // Even with every other condition claiming it is ready, it is not supply.
     expect(capacityRefusal({ ...PLANNED, allocationPolicy: 'Enabled', available: T('Available') })).toBe('disabled');
-    for (const reason of ['AwaitingDelivery', 'Arrived', 'Mismatch']) expect(plannedState({ delivered: F(reason) }).next).not.toBe('Put up for sale');
+    for (const reason of ['AwaitingDelivery', 'Arrived', 'IdentityIncomplete', 'Mismatch']) expect(plannedState({ delivered: F(reason) }).next).not.toBe('Put up for sale');
   });
 });

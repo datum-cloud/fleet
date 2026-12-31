@@ -336,8 +336,13 @@ const (
 	// at the slot.
 	ReasonAwaitingDelivery = "AwaitingDelivery"
 	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
-	// the slot and it is the model the slot expects. It is not attached.
+	// the slot, it is the model the slot expects and its identity is complete.
+	// It is not attached.
 	ReasonArrived = "Arrived"
+	// ReasonIdentityIncomplete: the one Device at the slot is the expected
+	// model, but lacks identity that attaching it requires. The message names
+	// what is missing.
+	ReasonIdentityIncomplete = "IdentityIncomplete"
 	// ReasonMismatch: the Device at the slot is not the expected model, or
 	// more than one candidate Device is recorded there.
 	ReasonMismatch = "Mismatch"
