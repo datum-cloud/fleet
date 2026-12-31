@@ -1418,7 +1418,8 @@ digits), and keeps the reference immutable with the rest of the spec.
 - **Not checked again.** The coordinator reads the Secret at admission, up to
   the staff expiry of five minutes after the create, and does not review the
   creator a second time. A creator who loses Secret read in between still gets
-  that installation.
+  that installation. This is accepted: see [the
+  decision](../enhancements/install-cloud-init/README.md#the-requester-must-be-able-to-read-secrets-in-the-project).
 - **Standalone.** The standalone creator policy makes the same check with the
   CEL authorizer.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo

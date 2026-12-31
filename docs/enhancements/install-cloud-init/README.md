@@ -783,9 +783,19 @@ What was checked, in Milo `v0.36.9`:
   operators group holds exactly that.
 - **Why there and not in the coordinator.** `spec.creator` carries a
   username and a UID, and no groups
-  (`internal/api/operations/v1alpha1/types.go`). A review made later from
-  those two would deny everyone whose access comes from a group. The webhook
-  has the caller's whole identity.
+  (`internal/api/operations/v1alpha1/types.go`). The webhook has the
+  caller's whole identity. What a review made later from those two would
+  answer depends on the authorizer:
+  - Kubernetes RBAC takes the caller's groups from the review, so it would
+    deny everyone whose access comes from a group.
+  - Milo's OpenFGA authorizer ignores the groups in the review. It checks the
+    caller's UID against relationships stored in OpenFGA, and group
+    memberships are stored there by UID. So it would still find access that
+    comes from a group. It takes the project from the review's extra fields,
+    which `spec.creator` does not carry either. Read in
+    `milo-os/openfga-provider` `v0.7.25`
+    (`internal/webhook/subjectaccessreview_authorizer.go` and
+    `internal/openfga/group_member_reconciler.go`), not run.
 - **What the webhook needs, and lacks today.** Its package comment says it
   "reads nothing, keeps no state and holds no credentials"
   (`internal/custody/creatorwebhook/handler.go`). The registration service
@@ -801,8 +811,12 @@ What was checked, in Milo `v0.36.9`:
   a single-Secret grant, the swap above would be open again; the plan's
   test against a running Milo settles it.
 - **Fail closed.** A review that cannot be made rejects the create.
-- **What it does not cover.** Access removed between the create and the
-  admission, which is at most the five-minute staff expiry.
+- **Checked once, at create.** The coordinator does not check the caller
+  again when it reads the Secret at admission, at most five minutes after
+  the create. A caller who loses access in between still gets that one
+  installation. This is accepted. A second check would need a permission to
+  ask what any user may do, and Milo cannot limit that permission to one
+  project today, which is a wider exposure than the gap it would close.
 - **The type check stays.** The coordinator still acts only on Secrets of
   Fleet's type.
 - **What the recorded UID is for.** `status.resolvedBootstrap.secretUID` and
