@@ -304,6 +304,46 @@ func TestOSStatusOfAnInstallNothingCanName(t *testing.T) {
 	}
 }
 
+// An Installation deleted before its success was reported leaves the Machine
+// without a name for what its server runs, or with the name of the install
+// before it. The Machine says that an OS is installed, and never shows the old
+// one. While the Installation exists, the projector waits for its report.
+func TestOSStatusOfAnInstallDeletedBeforeItsReport(t *testing.T) {
+	for _, reinstall := range []bool{false, true} {
+		w := newOSWorld(t, false)
+		predecessor := ""
+		if reinstall {
+			old := w.install("web-1-os-1", "debian-12", "", "Ready", ended(fleetv1.InstallResultInstalled, "Written"), w.at(20))
+			w.operation(old, 1, ops.PhaseSucceeded, ops.DiskWritten, w.at(20))
+			w.current(old.Name)
+			predecessor = old.Name
+		}
+		latest := w.install("web-1-os-2", "debian-13", predecessor, "Installing", nil, nil)
+		operation := w.operation(latest, 2, ops.PhaseDispatched, "", nil)
+		if got := w.project(); got == nil || got.Attempt == nil {
+			t.Fatalf("reinstall %t: while it runs = %+v", reinstall, got)
+		}
+		operation.Status.Phase, operation.Status.FinishedAt = ops.PhaseSucceeded, w.at(40)
+		operation.Status.Outcome = &ops.Outcome{Result: ops.ResultSucceeded, DiskEffect: ops.DiskWritten}
+		if err := w.provider.Update(w.ctx, operation); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.project(); state(got) == fleetv1.OSInstalled {
+			t.Fatalf("reinstall %t: before its report = %+v", reinstall, got)
+		}
+		if err := w.consumer.Delete(w.ctx, latest); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.project(); state(got) != fleetv1.OSInstalled || got.Current != nil || got.Attempt != nil {
+			t.Fatalf("reinstall %t: after its Installation is gone = %+v", reinstall, got)
+		}
+		w.current(latest.Name)
+		if got := w.project(); state(got) != fleetv1.OSInstalled || got.Current == nil || got.Current.InstallationRef.Name != latest.Name {
+			t.Fatalf("reinstall %t: once the Machine names it = %+v", reinstall, got)
+		}
+	}
+}
+
 // A failed reinstall keeps the old OS when the disk is proven unchanged, and
 // makes the OS Unknown when it may have changed. Unknown holds through a
 // later failure with the disk unchanged and the deletion of the failed

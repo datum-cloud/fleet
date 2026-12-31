@@ -188,6 +188,7 @@ describe('the checks the command line makes', () => {
     const unnamed = installPlan(machine(undefined, { operatingSystem: { state: 'Installed' } }));
     expect(unnamed.mode).toBe('replace');
     expect(unnamed.replaces).toBeUndefined();
+    expect(installAction(withOs({ state: 'Installed' }), [])).toBe('reinstall');
     const off = toMachineDetail({ ...FIXTURE_MACHINES[0], spec: { ...FIXTURE_MACHINES[0].spec, powerState: 'Off' } });
     expect(installPlan(off).powersOn).toBe(true);
   });

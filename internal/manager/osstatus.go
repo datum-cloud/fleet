@@ -32,7 +32,8 @@ import (
 // writes, name different Installations, it writes nothing. The controller
 // names the Machine's current installation before the Installation reports
 // Ready, and that Ready write wakes the Machine again. Only a current install
-// that nothing can name any more is reported without its name.
+// that the Machine does not name, and whose Installation is gone, is reported
+// without its name.
 type OSProjector struct {
 	Client client.Client
 	// Live reads the consumer project past the cache. Nil reads through
@@ -157,13 +158,13 @@ func (p OSProjector) project(ctx context.Context, current *fleetv1.Machine, mach
 	switch {
 	case succeeded == nil && ref != nil:
 		return nil, false, nil
-	case succeeded != nil && ref == nil:
-		// The Installation controller has not named it yet, or never can.
-		if nameless, err := p.nameless(ctx, current.Namespace, succeeded); err != nil || !nameless {
+	case succeeded != nil && (ref == nil || succeeded.Annotations[ops.AnnotationInstallationName] != "" && ref.Name != succeeded.Annotations[ops.AnnotationInstallationName]):
+		// The Installation controller has not named it on the Machine yet,
+		// and does not while the Installation is gone.
+		if gone, err := p.gone(ctx, current.Namespace, succeeded); err != nil || !gone {
 			return nil, false, err
 		}
-	case succeeded != nil && succeeded.Annotations[ops.AnnotationInstallationName] != "" && ref.Name != succeeded.Annotations[ops.AnnotationInstallationName]:
-		return nil, false, nil
+		ref = nil
 	}
 	var installations fleetv1.InstallationList
 	if err := p.Client.List(ctx, &installations, client.InNamespace(current.Namespace)); err != nil {
@@ -187,8 +188,8 @@ func (p OSProjector) project(ctx context.Context, current *fleetv1.Machine, mach
 		if installation := mine[succeeded.Labels[ops.LabelInstallationUID]]; installation != nil && installation.Status.CompletedAt != nil {
 			installedAt = installation.Status.CompletedAt
 		}
-		// Current names its Installation. Without a name there is no
-		// current, and only the state says that an OS is installed.
+		// Current copies the Machine's currentInstallationRef. Without one
+		// there is no current, and only the state says that an OS is installed.
 		if ref != nil {
 			status.Current = &fleetv1.OperatingSystemInstall{InstallationRef: *ref, Image: osImage(allocation.ResolvedImage(succeeded)), InstalledAt: osTime(installedAt)}
 		}
@@ -280,14 +281,10 @@ func (p OSProjector) project(ctx context.Context, current *fleetv1.Machine, mach
 	return status, true, nil
 }
 
-// nameless reports whether nothing can name the Installation of a succeeded
-// operation any more: the operation was made before names were recorded, and
-// the Installation is gone. It reads past the cache, because a cache that has
-// not caught up must not hide an Installation that still gives the name.
-func (p OSProjector) nameless(ctx context.Context, namespace string, succeeded *ops.DeviceInstallation) (bool, error) {
-	if succeeded.Annotations[ops.AnnotationInstallationName] != "" {
-		return false, nil
-	}
+// gone reports whether the Installation of a succeeded operation no longer
+// exists, so its report never names it on the Machine. It reads past the
+// cache, because a cache that has not caught up must not hide one that does.
+func (p OSProjector) gone(ctx context.Context, namespace string, succeeded *ops.DeviceInstallation) (bool, error) {
 	reader := p.Live
 	if reader == nil {
 		reader = p.Client

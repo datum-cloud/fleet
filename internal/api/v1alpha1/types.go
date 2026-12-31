@@ -722,8 +722,8 @@ type OperatingSystemStatus struct {
 	// Current is the last OS an install proved on the disk. It is set in
 	// Installed, and in Waiting, Installing and Reinstalling while that OS
 	// is still on the disk. Its installationRef copies
-	// currentInstallationRef. It is absent when that OS was installed
-	// before Fleet recorded install names and its Installation is gone.
+	// currentInstallationRef. It is absent when the Machine does not name
+	// that install and its Installation is gone.
 	Current *OperatingSystemInstall `json:"current,omitempty"`
 	// Attempt is the install that waits or runs: only in Waiting,
 	// Installing and Reinstalling.
