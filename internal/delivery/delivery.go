@@ -612,7 +612,7 @@ func (c *Courier) Deliver(ctx context.Context, name string) (err error) {
 		return err
 	}
 	status := operation.OperationStatus()
-	if status.Fence != active.Fence || status.Phase == ops.PhasePending || status.Phase.Ended() {
+	if status.Fence != active.Fence || status.Phase == ops.PhasePending || status.Phase.Ended() || custody.AheadOfCustody(status, *active) {
 		c.delivered = append(c.delivered, running)
 		return nil
 	}

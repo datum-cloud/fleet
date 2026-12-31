@@ -63,12 +63,13 @@ func TestAnAssignmentAHubHoldsStaysWithItsOperation(t *testing.T) {
 // TestTheCourierDeliversOnlyForTheAdmittedDevice changes one of the three
 // Device UIDs a delivery compares. A stop is delivered whatever they say, also
 // once the Device is gone. An active operation takes three API reads, and a
-// Device without one takes one, as before the UIDs were compared.
+// Device without one takes one, as before the UIDs were compared. A run whose
+// custody was lost and that was admitted again is not delivered a second time.
 func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 	const admitted, another = "uid-1", "uid-2"
 	for name, test := range map[string]struct {
 		device, custody, operation string
-		stop, idle                 bool
+		stop, idle, lostRun        bool
 		delivered, reads           int
 	}{
 		"the same Device":                     {device: admitted, custody: admitted, operation: admitted, delivered: 1, reads: 3},
@@ -80,6 +81,7 @@ func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 		"a stop, another Device":              {device: another, custody: admitted, operation: admitted, stop: true, delivered: 1, reads: 3},
 		"a stop, the Device is gone":          {custody: admitted, operation: admitted, stop: true, delivered: 1, reads: 3},
 		"no operation runs":                   {device: another, custody: admitted, idle: true, reads: 1},
+		"a run whose custody was lost":        {device: admitted, custody: admitted, operation: admitted, lostRun: true, reads: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			scheme := runtime.NewScheme()
@@ -101,10 +103,14 @@ func TestTheCourierDeliversOnlyForTheAdmittedDevice(t *testing.T) {
 			if test.idle {
 				active = nil
 			}
+			phase := ops.PhaseAdmitted
+			if test.lostRun {
+				phase = ops.PhaseDispatched
+			}
 			objects := []client.Object{
 				&ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1", Labels: labels(test.custody)}, Spec: ops.DeviceCustodySpec{Fence: 4, ActiveOperation: active}},
 				&ops.DeviceManagementSession{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "session-example", Labels: labels(test.operation)},
-					Status: ops.OperationStatus{Fence: 3, Phase: ops.PhaseAdmitted, Admission: &ops.OperationAdmission{Fence: 3}}},
+					Status: ops.OperationStatus{Fence: 3, Phase: phase, Admission: &ops.OperationAdmission{Fence: 3}}},
 			}
 			if test.device != "" {
 				objects = append(objects, &inventory.Device{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "server-1", UID: types.UID(test.device)}})

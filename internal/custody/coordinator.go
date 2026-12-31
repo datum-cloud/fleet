@@ -545,6 +545,9 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		c.unadmittedEvent(ctx, operation, custody, want)
 		return c.writeStatus(ctx, operation, want)
 	}
+	if AheadOfCustody(operation.OperationStatus(), *active) {
+		return c.writeStatus(ctx, operation, lostRunStatus(*operation.OperationStatus(), *active))
+	}
 	want := activeStatus(*active)
 	if another {
 		want.Reason, want.Message = ReasonDeviceIdentityMismatch, heldForAnother
@@ -567,6 +570,30 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 		want.Message += fmt.Sprintf("; site %s, where the operation was admitted, is not configured, so the stop waits until that site is configured again or the operation's deadline passes", active.Site)
 	}
 	return c.writeStatus(ctx, operation, want)
+}
+
+const heldForLostRun = "Fleet lost its custody record while a site ran the operation, so what it did is unknown and it is not sent again; the server stays in use until the operation's deadline"
+
+// AheadOfCustody reports whether the status says that a site took the
+// operation, and custody's admission does not. Custody is written before the
+// status, so this happens only when an earlier admission's custody was lost
+// and the operation was admitted again. It may have run, so it is never
+// delivered for the new admission, which only holds the server until the
+// deadline.
+func AheadOfCustody(status *ops.OperationStatus, active ops.ActiveOperation) bool {
+	return status.Phase.Running() && progressRank(status.Phase) > progressRank(active.Phase)
+}
+
+// lostRunStatus is the status of an operation that is ahead of custody. It
+// keeps the phase and the record of the admission that ran, because a phase
+// never moves back. It drops the site's progress, which nothing confirms any
+// more: a session's connection would still read as ready.
+func lostRunStatus(current ops.OperationStatus, active ops.ActiveOperation) ops.OperationStatus {
+	want := current
+	want.Reason, want.Message = ReasonCustodyLost, heldForLostRun
+	want.Steps, want.OmittedSteps = CloseSteps(current.Steps, ops.StepUnknown, active.AdmittedAt), current.OmittedSteps
+	want.Progress, want.Evidence, want.Waiting, want.Conditions = nil, nil, nil, nil
+	return want
 }
 
 const (
@@ -1416,12 +1443,22 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 			deadline = d
 		}
 	}
+	deadlineAt := metav1.NewTime(now.Add(deadline))
+	// An operation a site already took is not delivered again. Its new
+	// admission takes a fence the run never had, so no late result counts,
+	// and holds the server until the run's own deadline.
+	if status := operation.OperationStatus(); status.Phase.Running() && status.Phase != ops.PhaseAdmitted {
+		spec.Fence = max(spec.Fence, status.Fence+1)
+		if status.Deadline != nil {
+			deadlineAt = *status.Deadline
+		}
+	}
 	active := &ops.ActiveOperation{
 		OperationReference: ops.OperationReference{Kind: kind.GVK.Kind, Name: operation.GetName()},
 		Fence:              spec.Fence,
 		Phase:              ops.PhaseAdmitted,
 		AdmittedAt:         metav1.NewTime(now),
-		Deadline:           metav1.NewTime(now.Add(deadline)),
+		Deadline:           deadlineAt,
 		InputDigest:        digest,
 		Snapshot:           snapshot(kind, operation, device, d.extra),
 		Creator:            operation.Envelope().Creator,

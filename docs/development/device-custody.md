@@ -1604,6 +1604,14 @@ operation. Admission refuses:
   it has to wait, it keeps its phase, such as `Dispatched`, because a phase
   never moves back. Its reason, message and `Waiting` condition say what it
   waits for. It keeps the record of its admission, because it may have run.
+
+  A management session whose site published its connection reads `Dispatched`.
+  When it is admitted again after its custody was lost, what it did is unknown,
+  so it is not sent again. It keeps its phase with the reason `CustodyLost`, and
+  its connection is dropped, so it no longer reads as ready. The new admission
+  takes a higher fence, so a late result does not count, and holds the server
+  until the session's own deadline. The session then ends `Failed` with
+  `DeadlineExceeded`. A `Verifying` operation is treated the same way.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -4047,7 +4055,7 @@ a real API server:
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
 | A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
-| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission` |
+| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write. One that reads `Dispatched` or `Verifying` is not sent again when it is admitted again, and ends with its outcome unknown | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission`, `TestTheCourierDeliversOnlyForTheAdmittedDevice` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |

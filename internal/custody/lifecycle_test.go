@@ -158,6 +158,40 @@ func TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission(t *testing.T) 
 		})
 
 		if phase != ops.PhaseAdmitted {
+			t.Run(string(phase)+" until it is admitted again", func(t *testing.T) {
+				e := e.sub(t)
+				device, operation, before := lost(e, 5620+index)
+				e.sites.serve(device.Name, false, testSite)
+				e.settle(device.Name)
+				held := e.requirePhase(operation, phase, ReasonCustodyLost)
+				active := e.custody(device.Name).Spec.ActiveOperation
+				if active == nil || active.Fence <= before.Fence || !active.Deadline.Equal(before.Deadline) {
+					t.Fatalf("active = %+v, want a fence above %d and the deadline %v", active, before.Fence, before.Deadline)
+				}
+				// The courier delivers only at the fence the status shows.
+				if held.Fence != before.Fence || !held.AdmittedAt.Equal(before.AdmittedAt) || held.Evidence != nil || held.Waiting != nil || len(held.Conditions) != 0 || !AheadOfCustody(&held, *active) {
+					t.Fatalf("status = %+v, want the record of the run at fence %d and no progress", held, before.Fence)
+				}
+				// The lost run's own result proves nothing to the new admission.
+				late := SiteResult{Site: testSite, Device: device.Name, Operation: active.OperationReference, Fence: before.Fence, Phase: ops.PhaseSucceeded, Evidence: []byte(`{"before":"Off","after":"On"}`)}
+				if err := e.coord.AcceptResult(e.ctx, late); !errors.Is(err, ErrStaleFence) {
+					t.Fatalf("a result of the lost run = %v, want it stale", err)
+				}
+				version := operation.ResourceVersion
+				e.settle(device.Name)
+				if e.status(operation); operation.ResourceVersion != version {
+					t.Fatal("a hold that did not change was written again")
+				}
+				e.clock.Advance(before.Deadline.Add(DefaultSkewMargin).Sub(e.clock.Now()) + time.Second)
+				e.settle(device.Name)
+				after := e.requirePhase(operation, ops.PhaseFailed, ReasonDeadlineExceeded)
+				if !MayHaveRun(after) {
+					t.Fatalf("the end does not show that it may have run: %+v", after)
+				}
+				if spec := e.custody(device.Name).Spec; spec.ActiveOperation != nil || spec.Holder.Type != ops.HolderNone {
+					t.Fatalf("custody = %+v, want it free after the deadline", spec)
+				}
+			})
 			continue
 		}
 		t.Run(string(phase)+" until it is admitted again", func(t *testing.T) {
