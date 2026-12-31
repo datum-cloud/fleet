@@ -198,7 +198,9 @@ func (a Adapter) observe(ctx context.Context, machine *fleetv1.Machine, request 
 		condition := apiMeta.FindStatusCondition(claim.Status.Conditions, kind)
 		if condition == nil || condition.ObservedGeneration != claim.Generation {
 			ready = false
-			status.Conditions = append(status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionUnknown, Reason: "NotReported", ObservedGeneration: machine.Generation, LastTransitionTime: metav1.Now()})
+			// NSO gives no time for this, so it carries none. The Machine
+			// handler, which knows what the Machine showed before, sets it.
+			status.Conditions = append(status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionUnknown, Reason: "NotReported", ObservedGeneration: machine.Generation})
 			continue
 		}
 		ready = ready && condition.Status == metav1.ConditionTrue
