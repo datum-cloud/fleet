@@ -313,7 +313,18 @@ states, and the allocator creates a `DevicePowerOperation` only when one is
 due, as [customer power](../development/device-custody.md#device-power-operations)
 describes. An unset `powerState` leaves power unmanaged. The Machine's
 `PowerRequestFulfilled` condition says whether its request is met, and if not,
-[why](../development/device-custody.md#why-a-power-request-waits). A Machine that sets
+[why](../development/device-custody.md#why-a-power-request-waits).
+
+**Prerequisite:** set `refreshAfterPowerOperations: true` in BMC discovery's
+[configuration](bmc-discovery.md#configuration) and bind its
+[role](bmc-discovery.md#milo-access) before you serve `spec.powerState`. It is
+off by default. Fleet applies a power setting only on a reading at most ten
+minutes old, and with it off the scheduled reading comes from the hourly full
+read. A changed setting can then wait up to an hour. With it on, discovery reads
+the power of each allocated server every five minutes, or at the
+`powerReadInterval` you set.
+
+A Machine that sets
 `spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
 create the Machine without it, then an Installation that names the Machine.
 The simulator overlay does not serve power and still refuses `powerState: On`.
