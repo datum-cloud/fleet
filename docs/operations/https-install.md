@@ -1388,7 +1388,10 @@ For each drive the site:
 The wipe fails, with the drives the BMC already erased named in its
 evidence, if the BMC returns no task, the task ends in `Exception`,
 `Killed`, `Cancelled` or `Critical`, has no state the site can read, does
-not end in time, or a monitor answers another code. The evidence records
+not end in time, or a monitor answers another code below 500. While a read
+gets no answer or a 5xx, the site reads again until the 25 minutes end, and
+sends no second erase. A wrong TLS key, a refused login or another system
+identity fails the wipe at once. The evidence records
 each hidden drive's path, the serial number and size the BMC listed there,
 its task, the task's state and status, and when the site sent the erase and
 saw it finish. Custody closes the cleaning gate only with the installer's

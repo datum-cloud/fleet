@@ -399,10 +399,12 @@ func (k HTTPSDeviceWipe) findBMCDrive(ctx context.Context, work *site.Work, driv
 	return found[0], nil
 }
 
-// awaitBMCTask follows the task until it ends, until passes, or the
-// worker stops. A task that ended without completing, one the BMC reports
-// no state for, and one still running at the bound are each a failure: the
-// erase's outcome is not shown.
+// awaitBMCTask follows the task until it ends, until passes, or the worker
+// stops. It only reads: a read that fails in passing is made again, and the
+// erase is never sent again. A BMC that presents another key, refuses the
+// login or reports another system ends the wait at once. A task that ended
+// without completing, one the BMC reports no state for, and one still running
+// at the bound are each a failure: the erase's outcome is not shown.
 func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core HTTPSInstall, task redfish.EraseTask, until time.Time) (redfish.TaskOutcome, error) {
 	for {
 		outcome, err := conn(work).BMC.EraseTaskState(ctx, task)
@@ -412,7 +414,7 @@ func (k HTTPSDeviceWipe) awaitBMCTask(ctx context.Context, work *site.Work, core
 			k.power.answer()
 		}
 		switch {
-		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable)):
+		case err != nil && (errors.Is(err, redfish.ErrTaskFailed) || errors.Is(err, redfish.ErrTaskUnreadable) || refusedForGood(err)):
 			return outcome, err
 		case err == nil && outcome.Done:
 			return outcome, nil

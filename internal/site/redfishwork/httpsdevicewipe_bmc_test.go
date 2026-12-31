@@ -323,6 +323,44 @@ func TestAReleaseWipeReadsAMonitorsTaskAgain(t *testing.T) {
 	r.requireProven(t, r.finish(t))
 }
 
+// A task monitor that fails a read in passing is read again, and the erase is
+// not sent again.
+func TestAReleaseWipeReadsATaskMonitorAgain(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	raid.answer = func(n int, _ string) (int, http.Header, string) {
+		return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("/redfish/v1/TaskMonitors/m%d", n)}}, ""
+	}
+	raid.task = func(_ string, read int) (int, string) {
+		switch read {
+		case 0:
+			return http.StatusAccepted, ""
+		case 1:
+			return http.StatusServiceUnavailable, `{"error":{}}`
+		case 2:
+			return http.StatusInternalServerError, `{"error":{}}`
+		}
+		return http.StatusOK, `{"TaskState":"Completed","TaskStatus":"OK"}`
+	}
+	r.requireProven(t, r.finish(t))
+	if posts, _ := raid.sent(); !slices.Equal(posts, raid.paths) {
+		t.Fatalf("posts %v, want one erase per drive", posts)
+	}
+}
+
+// A refused login ends the wait at its first read, long before the time for
+// the BMC erases does.
+func TestAReleaseWipeStopsAtARefusedLogin(t *testing.T) {
+	r, raid := newBMCReleaseTest(t)
+	raid.task = func(string, int) (int, string) { return http.StatusUnauthorized, `{"error":{}}` }
+	result := r.finish(t)
+	r.requireHeld(t, result, "may still be erasing")
+	raid.mu.Lock()
+	defer raid.mu.Unlock()
+	if reads := raid.reads["/redfish/v1/TaskService/Tasks/1"]; reads != 1 || len(raid.posts) != 1 {
+		t.Fatalf("%d task reads, posts %v, result %+v", reads, raid.posts, result)
+	}
+}
+
 // Each way the BMC erase cannot be shown done stops the wipe before the
 // installer is authorized, sends no further erase, and proves nothing.
 func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
@@ -350,7 +388,7 @@ func TestAReleaseWipeStopsWhenTheBMCEraseIsNotShownDone(t *testing.T) {
 				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
 			}
 			l.task = func(string, int) (int, string) { return http.StatusInternalServerError, `{"error":{}}` }
-		}, "did not complete", 1},
+		}, "did not end in time", 1},
 		"a monitor that ends with no task state": {func(l *raidLab) {
 			l.answer = func(int, string) (int, http.Header, string) {
 				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
@@ -1045,6 +1083,10 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 	for _, code := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized, http.StatusNotFound} {
 		t.Run(fmt.Sprintf("a task monitor that answers %d", code), func(t *testing.T) {
 			r, raid := newBMCReleaseTest(t)
+			if code >= 500 {
+				// It is read again until the wait ends.
+				r.worker.BMCEraseWait = 2 * time.Second
+			}
 			raid.answer = func(int, string) (int, http.Header, string) {
 				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
 			}

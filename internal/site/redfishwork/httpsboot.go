@@ -454,11 +454,21 @@ func (k Commissioning) httpsBootEffects(ctx context.Context, work *site.Work, re
 			}); err != nil || begun {
 				return err
 			}
-			power, err := connection.Observe(ctx)
-			if err == nil && power.State == "Off" {
-				err = errors.New("power on not observed")
+			outage := k.readOutage()
+			for {
+				power, err := connection.Observe(ctx)
+				switch {
+				case !outage.passing(err):
+					return err
+				case err == nil && power.State == "Off":
+					return errors.New("power on not observed")
+				case err == nil:
+					return nil
+				}
+				if err := sleep(ctx, poll); err != nil {
+					return err
+				}
 			}
-			return err
 		},
 		Observe: func(ctx context.Context, _ json.RawMessage) (bool, error) {
 			power, err := connection.Observe(ctx)
@@ -514,15 +524,20 @@ func (k Commissioning) awaitDelivery(ctx context.Context, work *site.Work, recor
 	}
 	// Firmware writes the consumed override back on its own schedule, so the
 	// restore waits for it, up to the bound, rather than racing it.
+	outage := k.readOutage()
 	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
-		if err != nil {
-			return correlation, false, &site.Cause{Message: "the boot settings could not be read after the boot", Err: err}
+		unread := &site.Cause{Message: "the boot settings could not be read after the boot", Err: err}
+		if !outage.passing(err) {
+			return correlation, false, unread
 		}
-		if settings.OverrideEnabled != "Once" {
+		if err == nil && settings.OverrideEnabled != "Once" {
 			return correlation, true, nil
 		}
 		if !k.now().Before(deadline) {
+			if err != nil {
+				return correlation, false, unread
+			}
 			return correlation, false, nil
 		}
 		if err := sleep(ctx, poll); err != nil {
@@ -581,10 +596,17 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 	end := k.now().Add(k.HTTPSBoot.settle())
 	var settled settledBoot
 	var settings redfish.BootSettings
+	outage := k.readOutage()
 	for {
 		settings, err = connection.BMC.BootSettings(ctx, connection.System)
-		if err != nil {
+		if !outage.passing(err) {
 			return redfish.BootSettings{}, settled, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
+		}
+		if err != nil {
+			if err := sleep(ctx, poll); err != nil {
+				return redfish.BootSettings{}, settled, err
+			}
+			continue
 		}
 		settled.reads++
 		if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {
@@ -624,9 +646,10 @@ func (worker Commissioning) gracefulShutdown(ctx context.Context, work *site.Wor
 		return err
 	}
 	poll, _, _, _ := worker.durations()
+	outage := worker.readOutage()
 	for {
 		power, err = connection.Observe(ctx)
-		if err != nil || power.State == "Off" {
+		if !outage.passing(err) || (err == nil && power.State == "Off") {
 			return err
 		}
 		if err := sleep(ctx, poll); err != nil {
