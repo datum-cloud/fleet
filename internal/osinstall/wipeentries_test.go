@@ -16,8 +16,8 @@ const (
 	talosEntry  = "Fleet Talos\tPciRoot(0x0)/Pci(0x1,0x1)/NVMe(0x1,00-00-00-00-00-00-00-00)/HD(1,GPT," + espGUID + ",0x800,0x800)/File(\\EFI\\BOOT\\BOOTX64.EFI)"
 )
 
-// foreignEntries are entries no wipe may delete, though some look like
-// Fleet's.
+// foreignEntries are entries no wipe or install may delete, though some
+// look like Fleet's.
 func foreignEntries() map[string]string {
 	return map[string]string{
 		"0010": "ubuntu\tHD(1,GPT," + espGUID + ",0x800,0x800)/File(\\EFI\\ubuntu\\shimx64.efi)",
