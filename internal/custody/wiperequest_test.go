@@ -409,7 +409,6 @@ func TestALostWipeIsRefusedOnlyWhileNothingRunsIt(t *testing.T) {
 	}{
 		"not decided": {func(*requestedWipe) {}, true},
 		"waiting":     {func(r *requestedWipe) { r.wipe.Status.Phase = ops.PhasePending }, true},
-		"dispatched":  {func(r *requestedWipe) { r.wipe.Status.Phase = ops.PhaseDispatched }, false},
 		"custody names it": {func(r *requestedWipe) {
 			r.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: reference("DeviceWipe", r.wipe)}
 		}, false},
@@ -432,6 +431,72 @@ func TestALostWipeIsRefusedOnlyWhileNothingRunsIt(t *testing.T) {
 				t.Fatalf("wipe = %+v, want refused %v", status, test.refused)
 			}
 		})
+	}
+}
+
+// TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone loses custody of a wipe
+// that runs. Nothing ends it once its Device is deleted too, so it ends Failed
+// and says that it may have run. In any other state custody or the coordinator
+// still ends it.
+func TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone(t *testing.T) {
+	const fence = 5
+	ended := func(r *requestedWipe, fence int64) {
+		r.custody.Spec.LastResult = &ops.OperationResult{OperationReference: reference("DeviceWipe", r.wipe), Fence: fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.Now()}
+	}
+	for name, test := range map[string]struct {
+		change func(*requestedWipe)
+		stays  bool
+		kept   bool
+	}{
+		"both gone":                         {change: func(*requestedWipe) {}},
+		"custody that knows no wipe":        {change: func(*requestedWipe) {}, kept: true},
+		"custody ended an earlier namesake": {change: func(r *requestedWipe) { ended(r, fence-1) }, kept: true},
+		"custody recorded its end":          {change: func(r *requestedWipe) { ended(r, fence) }, kept: true, stays: true},
+		"custody runs it": {change: func(r *requestedWipe) {
+			r.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: reference("DeviceWipe", r.wipe), Fence: fence}
+		}, kept: true, stays: true},
+		"the Device is there": {change: func(r *requestedWipe) { r.gone = false }, stays: true},
+	} {
+		for _, phase := range []ops.Phase{ops.PhaseAdmitted, ops.PhaseDispatched} {
+			t.Run(name+", "+string(phase), func(t *testing.T) {
+				r := newRequestedWipe(t)
+				at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+				r.wipe.Status = ops.OperationStatus{Phase: phase, Fence: fence, Admission: &ops.OperationAdmission{Fence: fence}, AdmittedAt: &at}
+				r.gone = true
+				test.change(r)
+				api := r.client(t)
+				if !test.kept {
+					if err := api.Delete(context.Background(), r.custody); err != nil {
+						t.Fatal(err)
+					}
+				}
+				registry, err := DefaultRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				coord := &Coordinator{Client: api, Registry: registry}
+				if err := coord.RefuseLostWipe(context.Background(), r.wipe.Name); err != nil {
+					t.Fatal(err)
+				}
+				wipe := &ops.DeviceWipe{}
+				if err := api.Get(context.Background(), client.ObjectKeyFromObject(r.wipe), wipe); err != nil {
+					t.Fatal(err)
+				}
+				status := wipe.Status
+				if test.stays {
+					if status.Phase != phase {
+						t.Fatalf("wipe = %+v, want it left %s", status, phase)
+					}
+					return
+				}
+				if status.Phase != ops.PhaseFailed || status.Reason != ReasonDeviceIdentityMismatch || !MayHaveRun(status) {
+					t.Fatalf("wipe = %+v, want Failed, and a record that it may have run", status)
+				}
+				if status.Outcome == nil || status.Outcome.Result == ops.ResultSucceeded || status.Outcome.DiskEffect != ops.DiskMayHaveChanged {
+					t.Fatalf("outcome = %+v, want the disk effect unknown", status.Outcome)
+				}
+			})
+		}
 	}
 }
 
