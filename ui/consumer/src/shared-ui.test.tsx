@@ -343,9 +343,9 @@ describe('PortRow', () => {
     expect(facts).toHaveTextContent('MAC02:00:00:00:00:01MTU9000Gateway198.51.100.1RoutesDefault via 198.51.100.1DNS198.51.100.53');
   });
 
-  it('reads Not connected with nothing to open on a port with nothing attached', () => {
+  it('shows only the name, with nothing to open, on a port with nothing attached', () => {
     render(<PortRow port={port(ready)[1]} now={NOW} />);
-    expect(screen.getByTestId('fleet-port')).toHaveTextContent(/^port-2Not connected$/);
+    expect(screen.getByTestId('fleet-port')).toHaveTextContent(/^port-2$/);
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByTestId('fleet-port-mark')).toBeNull();
   });

@@ -1,20 +1,23 @@
 import { hasServer, type AddressView, type MachineDetail } from '../types';
-import { cidr } from '../../../shared/addresses';
+import { isInternal } from '../../../shared/addresses';
 import { CopyButton, PortRow, useNow } from '../../../shared/ui';
 import { NETWORK_WORDS } from '../../../shared/wording';
 import { Card, CardContent } from '@datum-cloud/datum-ui/card';
 
-/** One of the server's addresses with its prefix, family and a muted Primary mark, and Copy for the bare IP. */
+/** One of the server's addresses, its family and a muted Primary or Internal mark, and Copy. */
 function AddressRow({ address }: { address: AddressView }) {
+  const internal = !address.primary && isInternal(address);
   return (
     <li
       className="flex min-h-9 items-center justify-between gap-3"
       data-testid="fleet-plugin-server-address"
-      data-primary={address.primary || undefined}>
+      data-primary={address.primary || undefined}
+      data-internal={internal || undefined}>
       <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <span className="font-mono text-sm wrap-anywhere">{cidr(address)}</span>
+        <span className="font-mono text-sm wrap-anywhere">{address.address}</span>
         {address.family && <span className="text-muted-foreground text-xs">{address.family}</span>}
         {address.primary && <span className="text-muted-foreground text-xs">{NETWORK_WORDS.primary}</span>}
+        {internal && <span className="text-muted-foreground text-xs">{NETWORK_WORDS.internal}</span>}
       </span>
       <CopyButton value={address.address} />
     </li>
@@ -22,9 +25,9 @@ function AddressRow({ address }: { address: AddressView }) {
 }
 
 /**
- * The server's own addresses, then its ports: name, speed, the network
- * attached and its addresses, or "Not connected". Only a port that attaches
- * or failed to is marked.
+ * The server's own addresses, then its ports: name, speed, and the network
+ * attached with its addresses. Only a port that attaches or failed to is
+ * marked.
  */
 export function NetworkCard({ machine }: { machine: MachineDetail }) {
   const now = useNow();

@@ -60,6 +60,35 @@ export function readDeviceAddresses(addresses: DeviceAddress[] | undefined): Add
   );
 }
 
+/** A host route, a /32 IPv4 or /128 IPv6 address such as a routing loopback. */
+export const isHostRoute = (a: Pick<AddressView, 'family' | 'prefixLength'>) =>
+  a.prefixLength !== undefined && a.prefixLength === (a.family === 'IPv6' ? 128 : 32);
+
+const v4 = (address: string) => {
+  const parts = address.split('.');
+  return parts.length === 4 && parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255) ? parts.map(Number) : undefined;
+};
+
+/** Private space: RFC 1918, shared address space (RFC 6598) and IPv6 unique local (RFC 4193). */
+export function isInternal(a: Pick<AddressView, 'address' | 'family'>): boolean {
+  if (a.family === 'IPv6') return /^f[cd][0-9a-f]{2}:/i.test(a.address);
+  const p = v4(a.address);
+  if (!p) return false;
+  return p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+}
+
+/**
+ * The addresses a customer reaches the server on, as the cloud portal lists
+ * them: a host route is a loopback and left out, unless it is the primary or
+ * the server has no primary to connect to instead. The primary comes first,
+ * then public before internal, otherwise in sortAddresses order.
+ */
+export function customerAddresses(addresses: AddressView[]): AddressView[] {
+  const rank = (a: AddressView) => (a.primary ? 0 : isInternal(a) ? 2 : 1);
+  const anyPrimary = addresses.some((a) => a.primary);
+  return addresses.filter((a) => a.primary || !anyPrimary || !isHostRoute(a)).sort((a, b) => rank(a) - rank(b));
+}
+
 /** The address a customer connects to: the primary, else the first. */
 export const primaryAddress = (addresses: AddressView[]): AddressView | undefined =>
   addresses.find((a) => a.primary) ?? addresses[0];
