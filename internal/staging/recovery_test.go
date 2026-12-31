@@ -166,10 +166,11 @@ func TestARecoveryRunsFromWatches(t *testing.T) {
 // keeps saying so.
 func TestARecoveredMachineIsNeverBoundAgain(t *testing.T) {
 	s := startStack(t)
-	s.server(1)
+	s.number(s.server(1).Name, numbered...)
 	claim := s.claim("recovered")
 	handler := s.handler()
 	drive(t, s.ctx, handler, consumerProject, claim, 2)
+	assertAddresses(t, s.get(claim), numberedMachine)
 	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
 	if err != nil || record == nil {
 		t.Fatalf("allocation = %v, %v", record, err)
@@ -189,6 +190,7 @@ func TestARecoveredMachineIsNeverBoundAgain(t *testing.T) {
 	if got.Status.AllocatedHardware != nil {
 		t.Fatalf("a recovered Machine holds hardware: %+v", got.Status.AllocatedHardware)
 	}
+	assertAddresses(t, got, nil)
 }
 
 // TestARecoveryReadsTheMachineLive asks the consumer's control plane, not a

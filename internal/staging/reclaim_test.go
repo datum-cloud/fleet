@@ -65,7 +65,8 @@ func (s *stack) releasePolicy(device string, project *fleetv1.TypedReference, po
 }
 
 // assertReclaimedMachine fails unless the Machine reports, on Bound and
-// Ready, that the provider took its server back, and holds no hardware.
+// Ready, that the provider took its server back, and holds no hardware and
+// none of the server's addresses.
 func assertReclaimedMachine(t *testing.T, claim *fleetv1.Machine) {
 	t.Helper()
 	assertCondition(t, claim, "Accepted", metav1.ConditionTrue, admissionReason)
@@ -78,6 +79,7 @@ func assertReclaimedMachine(t *testing.T, claim *fleetv1.Machine) {
 	if claim.Status.AllocatedHardware != nil || claim.Status.Phase != "Pending" {
 		t.Fatalf("reclaimed Machine status = %s, hardware %+v", claim.Status.Phase, claim.Status.AllocatedHardware)
 	}
+	assertAddresses(t, claim, nil)
 }
 
 // TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine binds a
@@ -91,6 +93,7 @@ func TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine(t *testing.
 	s := startStack(t)
 	s.dedicatedOffering()
 	device := s.server(1)
+	s.number(device.Name, numbered...)
 	s.reserve(device.Name, consumerProject.RouteName)
 	s.publish(s.public, consumerProject)
 	handler := s.handler()
@@ -98,6 +101,7 @@ func TestARemovedReservationUnderReclaimTakesTheServerFromTheMachine(t *testing.
 	s.createIn(s.public, claim)
 	drive(t, s.ctx, handler, consumerProject, claim, 2)
 	assertCondition(t, s.get(claim), "Bound", metav1.ConditionTrue, "MachineAllocationActive")
+	assertAddresses(t, s.get(claim), numberedMachine)
 	record, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
 	if err != nil || record == nil {
 		t.Fatalf("allocation = %v, %v", record, err)

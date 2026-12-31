@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"go.datum.net/fleet/internal/allocation"
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
@@ -111,6 +112,60 @@ func TestAMachineShowsItsServersAddressesUntilRelease(t *testing.T) {
 	got = s.get(claim)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, ReasonReleasing)
 	assertAddresses(t, got, nil)
+}
+
+// TestAReleaseThatEndsInOnePassClearsTheAddresses deletes a Machine whose
+// allocation is already released, so the first pass finishes the release.
+// Another owner's finalizer keeps the Machine, which shows no addresses.
+func TestAReleaseThatEndsInOnePassClearsTheAddresses(t *testing.T) {
+	s := startStack(t)
+	s.number(s.server(1).Name, numbered...)
+	claim, _ := s.bind(s.handler(), "one-pass")
+	const hold = "example.com/hold"
+	held := s.get(claim)
+	held.Finalizers = append(held.Finalizers, hold)
+	if err := s.public.Update(s.ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.public.Delete(s.ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	s.until("the allocation is released", func() bool {
+		released, err := s.allocator.ReleaseMachine(s.ctx, machineIdentity(consumerProject, claim))
+		return err == nil && released
+	})
+	assertAddresses(t, s.get(claim), numberedMachine)
+
+	drive(t, s.ctx, s.handler(), consumerProject, claim, 1)
+	got := s.get(claim)
+	if !reflect.DeepEqual(got.Finalizers, []string{hold}) {
+		t.Fatalf("finalizers = %v; the release did not finish in one pass", got.Finalizers)
+	}
+	assertAddresses(t, got, nil)
+}
+
+// TestAReleaseThatFailsClearsTheAddresses deletes a Machine whose release
+// fails before it can say anything: the allocation cannot be read.
+func TestAReleaseThatFailsClearsTheAddresses(t *testing.T) {
+	s := startStack(t)
+	s.number(s.server(1).Name, numbered...)
+	claim, _ := s.bind(s.handler(), "failing")
+	assertAddresses(t, s.get(claim), numberedMachine)
+	if err := s.public.Delete(s.ctx, s.get(claim)); err != nil {
+		t.Fatal(err)
+	}
+	provider := s.allocator.Provider
+	s.allocator.Provider = unreadable{provider}
+	out := s.handler().ReconcileEvent(s.ctx, projectRequest(consumerProject, claim))
+	s.allocator.Provider = provider
+	if !errors.Is(out.RetryError, errUnread) {
+		t.Fatalf("release = %v, want %v", out.RetryError, errUnread)
+	}
+	got := s.get(claim)
+	assertAddresses(t, got, nil)
+	if !contains(got.Finalizers, allocation.MachineFinalizer) {
+		t.Fatalf("finalizers = %v; a failed release keeps its own", got.Finalizers)
+	}
 }
 
 // TestAnAdoptedMachineShowsItsServersAddresses: Fleet attaches no network
