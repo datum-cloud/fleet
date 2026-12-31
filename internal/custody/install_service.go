@@ -168,8 +168,8 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonNameMismatch, "the HTTPS install must name the allocation and the Installation incarnation it fulfills")
 	}
 	device := admission.Device
-	if inventory.LifecycleOf(device) != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is not Active")
+	if state := NotActive(device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	allocation := &metal.MachineAllocation{}
 	if admission.Reader == nil {

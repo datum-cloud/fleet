@@ -123,6 +123,23 @@ func TestServiceInstallation(t *testing.T) {
 				}
 			})
 		}
+		for state, change := range map[string]func(*inventory.Device){
+			"Decommissioning": func(d *inventory.Device) { d.Spec.Lifecycle = inventory.DeviceDecommissioning },
+			"being deleted":   func(d *inventory.Device) { d.DeletionTimestamp = &metav1.Time{Time: env.clock.Now()} },
+		} {
+			t.Run("the Device is "+state, func(t *testing.T) {
+				current := device.DeepCopyObject().(*inventory.Device)
+				change(current)
+				for gate, refusal := range map[string]*Refusal{
+					"admission": checkAllocationHTTPSInstall(env.ctx, &Admission{Device: current, Reader: env.admin, Operation: operation}),
+					"dispatch":  env.coord.CheckHTTPSInstallDispatch(env.ctx, current, operation),
+				} {
+					if refusal == nil || refusal.Reason != ReasonDeviceNotActive || refusal.Retry || !strings.Contains(refusal.Message, state) {
+						t.Errorf("%s refusal = %+v, want %s that says the Device is %s", gate, refusal, ReasonDeviceNotActive, state)
+					}
+				}
+			})
+		}
 		for scenario, waits := range map[string]bool{"a drive could not be read": true, "the server reports no storage": false} {
 			t.Run(scenario, func(t *testing.T) {
 				current := device.DeepCopyObject().(*inventory.Device)
