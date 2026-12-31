@@ -246,8 +246,8 @@ func checkCommissioning(ctx context.Context, admission *Admission) *Refusal {
 	if method == ops.RunningHostSSH {
 		return refuse(ReasonBurnInMethodRemoved, "%s", ops.RunningHostSSHRemoved)
 	}
-	if inventory.LifecycleOf(admission.Device) != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is %s", inventory.LifecycleOf(admission.Device))
+	if state := NotActive(admission.Device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	if method != "" && !ops.PinnedByPlanUID(method) {
 		return refuse(ReasonPlanMismatch, "unknown burn-in method")
