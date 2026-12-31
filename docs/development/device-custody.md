@@ -3765,7 +3765,8 @@ and why, and the release controller writes the plan.
   comes. The wipe ends `Failed` with the same reason, keeps what its admission
   recorded and says that nothing shows whether the disks were erased. The
   request then ends `Failed`. The site may still be working on the server until
-  the wipe's deadline.
+  the wipe's deadline. The wipe's outcome and the request's message say to wait
+  until then, and give the time.
 - While a step fails and the next is made, the server is free. A server an
   allocation held before is not offered meanwhile, because its last result is
   a failed wipe. A server nobody held may be claimed, and the next wipe is then
@@ -3984,6 +3985,8 @@ update or task is in use, and sends no IPMI reset in its place.
 | No wipe of the server planned a BMC erase, or the wipe was refused before it began | Not held back. |
 | The wipe's evidence shows each of its BMC erases `Completed` | Not held back, by this wipe or an earlier one: the site starts no erase while the BMC runs a task. |
 | The wipe failed after it began, and a drive has no such evidence | Held back from the wipe's end for the drive's size times the policy's `timePerTiB`. The slowest such drive counts, since the BMC erases one at a time. With `1h` and 8 TiB, that is 8 hours. |
+| Fleet lost its custody record of the wipe after it was admitted | Held back for the same time, counted from the wipe's own deadline, because its site may still send an erase until then. |
+| Nothing ended the wipe, for example because its Device is gone | Held back until the same time after its deadline. |
 | The wipe failed after it began, and its plan gives such a drive no time | Held back from the wipe's end for the longest time a wipe may allow its drives, just under 7 days. |
 | The wipe's record was deleted | Held back for the same time, but only while the wipe is custody's `lastResult`. The next operation on the server that is not a BMC reset replaces it, and then nothing holds resets back. Do not delete the record of a failed wipe. |
 

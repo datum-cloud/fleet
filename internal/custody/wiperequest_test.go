@@ -510,6 +510,72 @@ func TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone(t *testing.T) {
 	}
 }
 
+// TestALostWipeHoldsBackAutomaticResetsOfItsServer ends a wipe that has the BMC
+// erase a drive, and records its server again as another Device with the same
+// system UUID. A wipe that was admitted may still run there, so no automatic
+// reset goes to the BMC until the drive's time after the wipe's deadline. One
+// that was not admitted never ran and holds nothing back.
+func TestALostWipeHoldsBackAutomaticResetsOfItsServer(t *testing.T) {
+	now := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+	for name, admitted := range map[string]bool{"the wipe was admitted": true, "the wipe was not admitted": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRequestedWipe(t)
+			drive := hiddenDrive("disk-0", "EXAMPLE-DRIVE-7")
+			drive.CapacityBytes, drive.TimePerTiB = 4<<40, &metav1.Duration{Duration: time.Hour}
+			r.wipe.Spec.Drives = []ops.PlannedDrive{drive}
+			snapshot := &ops.DeviceSnapshot{SystemUUID: r.device.Spec.Identity.SystemUUID}
+			deadline := metav1.NewTime(now.Add(2 * time.Hour))
+			if admitted {
+				at := metav1.NewTime(now.Add(-time.Hour))
+				r.wipe.Status = ops.OperationStatus{Phase: ops.PhaseAdmitted, Fence: 5, Admission: &ops.OperationAdmission{Fence: 5}, AdmittedAt: &at, Deadline: &deadline, Snapshot: snapshot}
+			}
+			r.gone = true
+			api := r.client(t)
+			if err := api.Delete(context.Background(), r.custody); err != nil {
+				t.Fatal(err)
+			}
+			registry, err := DefaultRegistry()
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := freeDevice("node7-again", r.device.Spec.Identity.SystemUUID, "EXAMPLE-SERIAL-7", "EXAMPLE-DRIVE-7")
+			again.SetUID("uid-node7-again")
+			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: again.Name, Namespace: "default"}}
+			holds := func(at time.Time) bool {
+				t.Helper()
+				wipe, err := BMCEraseMayRun(context.Background(), api, again, state, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wipe != ""
+			}
+			if holds(now) != admitted {
+				t.Fatalf("before the wipe ended, resets held back = %v, want %v", !admitted, admitted)
+			}
+			coord := &Coordinator{Client: api, Registry: registry, Now: func() time.Time { return now }}
+			if err := coord.RefuseLostWipe(context.Background(), r.wipe.Name); err != nil {
+				t.Fatal(err)
+			}
+			wipe := &ops.DeviceWipe{}
+			if err := api.Get(context.Background(), client.ObjectKeyFromObject(r.wipe), wipe); err != nil {
+				t.Fatal(err)
+			}
+			if status := wipe.Status; status.Phase != ops.PhaseFailed || status.Reason != ReasonDeviceIdentityMismatch || CustodyWasLost(status) != admitted || Unproven(status) != admitted {
+				t.Fatalf("wipe = %+v, want Failed %s and counted as run %v", status, ReasonDeviceIdentityMismatch, admitted)
+			}
+			for at, want := range map[time.Time]bool{now: admitted, deadline.Add(4*time.Hour - time.Second): admitted, deadline.Add(4 * time.Hour): false} {
+				if holds(at) != want {
+					t.Errorf("%s after the wipe ended, resets held back = %v, want %v", at.Sub(now), !want, want)
+				}
+			}
+			outcome := wipe.Status.Outcome
+			if waits := strings.Contains(outcome.NextMessage, "Wait until 2000-01-02T02:00:00Z, then wipe the server") && outcome.Retry.Safety != ops.RetrySafe && strings.Contains(outcome.Retry.Reason, "2000-01-02T02:00:00Z"); waits != admitted {
+				t.Errorf("outcome = %+v with retry %+v, want it to say to wait %v", outcome, outcome.Retry, admitted)
+			}
+		})
+	}
+}
+
 // TestALaterRequestWipeIsRefusedOverAnotherOperation decides the request's
 // second wipe, after its first failed. The fence is the one the request made
 // it at, so only custody's results show that another operation ran.

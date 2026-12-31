@@ -220,6 +220,19 @@ func TestWhetherABMCEraseMayStillRun(t *testing.T) {
 	because := func(reason string) func(*ops.DeviceWipe) {
 		return func(w *ops.DeviceWipe) { w.Status.Reason = reason }
 	}
+	// lost ends the wipe as one whose custody was lost, with a deadline that far
+	// from now.
+	lost := func(reason string, deadline time.Duration) func(*ops.DeviceWipe) {
+		return func(w *ops.DeviceWipe) {
+			at := metav1.NewTime(now.Add(deadline))
+			w.Status.Reason, w.Status.Deadline = reason, &at
+			w.Status.Outcome = lostOutcome(&Kind{Outcome: OutcomeWipe}, w, ops.PhaseFailed, reason, now)
+		}
+	}
+	refused := func(w *ops.DeviceWipe) {
+		w.Status.Reason, w.Status.Admission = ReasonDeviceIdentityMismatch, nil
+		w.Status.Outcome = unadmittedOutcome(&Kind{Outcome: OutcomeWipe}, w, ops.PhaseFailed, ReasonDeviceIdentityMismatch, false)
+	}
 	last := func(kind, reason string, ago time.Duration) *ops.OperationResult {
 		return &ops.OperationResult{OperationReference: ops.OperationReference{Kind: kind, Name: "gone"}, Fence: 3, Phase: ops.PhaseFailed, Reason: reason, FinishedAt: metav1.NewTime(now.Add(-ago))}
 	}
@@ -242,6 +255,24 @@ func TestWhetherABMCEraseMayStillRun(t *testing.T) {
 		"an earlier wipe erased everything":         {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, nil), wipe("b", 3*time.Hour, func(w *ops.DeviceWipe) { w.Status.Phase = ops.PhaseSucceeded })}, want: "a"},
 		"the Device was recorded again": {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) {
 			w.Labels, w.Status.Snapshot = nil, &ops.DeviceSnapshot{SystemUUID: strings.ToUpper(uid(1))}
+		})}, want: "a"},
+		"custody of it was lost":                              {wipes: []*ops.DeviceWipe{wipe("a", 3*time.Hour, lost(ReasonDeviceIdentityMismatch, -time.Hour))}, want: "a"},
+		"it was lost, and its site had until later":           {wipes: []*ops.DeviceWipe{wipe("a", 6*time.Hour, lost(ReasonDeviceIdentityMismatch, -2*time.Hour))}, want: "a"},
+		"it was lost, and its site has time left":             {wipes: []*ops.DeviceWipe{wipe("a", 6*time.Hour, lost(ReasonDeviceIdentityMismatch, 2*time.Hour))}, want: "a"},
+		"it was lost, and the time since its deadline passed": {wipes: []*ops.DeviceWipe{wipe("a", 6*time.Hour, lost(ReasonDeviceIdentityMismatch, -5*time.Hour))}},
+		"it was lost and cancelled":                           {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) { lost(ReasonExpired, time.Hour)(w); w.Status.Phase = ops.PhaseCancelled })}, want: "a"},
+		"it was refused before it was admitted":               {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, refused)}},
+		"the site refused it for the same reason": {wipes: []*ops.DeviceWipe{wipe("a", time.Hour, func(w *ops.DeviceWipe) {
+			because(ReasonDeviceIdentityMismatch)(w)
+			w.Status.Outcome = &ops.Outcome{Result: ops.ResultFailed}
+		})}},
+		"nothing ended it, and the time since its deadline passed": {wipes: []*ops.DeviceWipe{wipe("a", 0, func(w *ops.DeviceWipe) {
+			deadline := metav1.NewTime(now.Add(-5 * time.Hour))
+			w.Status.Phase, w.Status.FinishedAt, w.Status.Deadline = ops.PhaseAdmitted, nil, &deadline
+		})}},
+		"nothing ended it, and its deadline passed": {wipes: []*ops.DeviceWipe{wipe("a", 0, func(w *ops.DeviceWipe) {
+			deadline := metav1.NewTime(now.Add(-3 * time.Hour))
+			w.Status.Phase, w.Status.FinishedAt, w.Status.Deadline = ops.PhaseAdmitted, nil, &deadline
 		})}, want: "a"},
 		"the plan gives no time":         {wipes: []*ops.DeviceWipe{wipe("a", 48*time.Hour, func(w *ops.DeviceWipe) { w.Spec.Drives[1].TimePerTiB = nil })}, want: "a"},
 		"the wipe was deleted":           {last: last("DeviceWipe", ReasonStepFailed, 48*time.Hour), want: "gone"},

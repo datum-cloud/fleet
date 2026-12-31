@@ -103,6 +103,9 @@ func TestCustodyLostUnderARunningOperationKeepsItsAdmission(t *testing.T) {
 	if after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
 		t.Fatalf("the refusal records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
 	}
+	if after.Fence != before.Fence || !after.Deadline.Equal(before.Deadline) || after.InputDigest != before.InputDigest || after.Snapshot == nil || after.Snapshot.SystemUUID != before.Snapshot.SystemUUID {
+		t.Fatalf("the refusal records %+v, want what the admission recorded: %+v", after, before)
+	}
 }
 
 // Such an operation may have to wait before it is decided. A phase never moves

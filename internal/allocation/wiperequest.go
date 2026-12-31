@@ -339,6 +339,14 @@ func (a *Allocator) wipeForRequest(ctx context.Context, request *ops.DeviceWipeR
 		// Nothing was sent: the server stays as it was.
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, orDefault(reason, string(wipe.Status.Phase)),
 			fmt.Sprintf("wipe %s was refused before it was admitted: %s", wipe.Name, wipe.Status.Message))
+	case custody.CustodyWasLost(wipe.Status):
+		// The site may still run it, so no other wipe follows.
+		until := "its deadline"
+		if deadline := wipe.Status.Deadline; deadline != nil {
+			until = deadline.UTC().Format(time.RFC3339)
+		}
+		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, orDefault(reason, string(wipe.Status.Phase)),
+			fmt.Sprintf("Fleet lost its custody record of wipe %s after it was admitted, so nothing shows whether the disks were erased. The site may still be working on the server until %s: wait for that before you use the server or wipe it again.", wipe.Name, until))
 	case reason == custody.ReasonUnsupportedKind && (wipe.Status.Evidence == nil || len(wipe.Status.Evidence.Raw) == 0):
 		// The site runs no worker that takes this wipe, and sent nothing.
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonUnsupportedKind,

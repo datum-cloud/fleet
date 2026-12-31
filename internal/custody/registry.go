@@ -264,9 +264,13 @@ const ReasonBMCRedfishStuck = "BMCRedfishStuck"
 
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed
-// deadline, or a result custody could not accept. Its effects, such as a
-// published boot reservation, may still be in place.
+// deadline, or a result custody could not accept. One whose custody was lost
+// after it was admitted counts too, whatever reason ended it. Its effects, such
+// as a published boot reservation, may still be in place.
 func Unproven(status ops.OperationStatus) bool {
+	if CustodyWasLost(status) {
+		return true
+	}
 	if status.Phase != ops.PhaseFailed || (status.Admission == nil && status.AdmittedAt == nil) {
 		return false
 	}
@@ -275,6 +279,21 @@ func Unproven(status ops.OperationStatus) bool {
 		return true
 	}
 	return false
+}
+
+// CustodyWasLost reports an ended operation that the coordinator ended itself
+// because its custody was lost after it was admitted. Its site may have run it,
+// and may go on until the operation's deadline.
+//
+// The reason alone does not show this: the coordinator gives the same reasons
+// to an operation it never admitted, and a site to one it refused before it
+// sent anything. The first records no admission, and the outcome of the second
+// is Failed. Only Stale and a site's Superseded also read Interrupted.
+func CustodyWasLost(status ops.OperationStatus) bool {
+	if !status.Phase.Ended() || (status.Admission == nil && status.AdmittedAt == nil) || status.Outcome == nil || status.Outcome.Result != ops.ResultInterrupted {
+		return false
+	}
+	return status.Reason != ReasonStale && !(status.Phase == ops.PhaseFailed && status.Reason == ReasonSuperseded)
 }
 
 // sharedReasons are the reasons every kind may raise.
