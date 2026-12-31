@@ -171,7 +171,10 @@ func (k HTTPSWipe) RecoverWithin() time.Duration {
 
 func (k HTTPSWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
+		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return lostJournal(wipeFlow.noun, "the worker could not read the wipe's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err

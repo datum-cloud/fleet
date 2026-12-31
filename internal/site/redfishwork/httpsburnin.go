@@ -308,7 +308,10 @@ func (k HTTPSBurnIn) RecoverWithin() time.Duration {
 // describes.
 func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
+		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return lostJournal(burnInFlow.noun, "the worker could not read the burn-in's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err

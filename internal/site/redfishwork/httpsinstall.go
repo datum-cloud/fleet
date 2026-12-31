@@ -339,17 +339,18 @@ func lostJournal(noun, why, window string) error {
 // boot override that is still this install's, closes the window and reports
 // the outcome unknown. It never changes power and never continues the
 // install. When it cannot look, it still closes the operation's window, so a
-// retry does not wait for that window to expire.
+// retry does not wait for that window to expire. A site that stops cancels
+// that close, and the next process makes it.
 //
 // It never reports that nothing ran. With no window left it reads the server
 // only to say what it shows, as began describes.
 func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
+		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	plan, refusal := k.plan(work)
 	if refusal != nil {
-		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")", k.CloseLeftWindow(context.WithoutCancel(ctx), work))
+		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	// A journal of this operation was written by this process: an earlier
 	// run here was stopped and this one starts after the deadline. What it

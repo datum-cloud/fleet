@@ -42,7 +42,7 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 	switch {
 	case err != nil:
 		_ = work.Store().PutRecord(work.Device, work.Fence, unclosedCollection, work.Key(), unclosedWindow{Operation: work.Key(), Fence: work.Fence})
-		return "the " + noun + " window at the boot endpoint could not be shown closed: until it expires, what it booted may go on, and the endpoint may refuse this server another window" + unread
+		return "the " + noun + " window at the boot endpoint could not be shown closed, so it may stay open until it expires" + unread
 	case found:
 		return "the " + noun + " window at the boot endpoint was closed" + unread
 	}
@@ -51,9 +51,9 @@ func (k HTTPSInstall) closeLeftWindow(ctx context.Context, work *site.Work, with
 
 // closeUnread is closeLeftWindow for a caller that already asked the endpoint
 // for the window for as long as it may: it looks once more, briefly, and sends
-// the close whatever the answer.
+// the close as closeLeft does.
 func (k HTTPSInstall) closeUnread(ctx context.Context, work *site.Work) string {
-	return k.closeLeftWindow(context.WithoutCancel(ctx), work, min(proofReadWithin, k.recoverLookup()))
+	return k.closeLeftWindow(ctx, work, min(proofReadWithin, k.recoverLookup()))
 }
 
 // closeLeft closes the window the operation left at the boot endpoint under
@@ -63,8 +63,10 @@ func (k HTTPSInstall) closeUnread(ctx context.Context, work *site.Work) string {
 // When the window could not be shown closed, or the endpoint shows none, it
 // sends a close all the same, so what the window booted does not go on because
 // its status could not be read. That close proves nothing, and the caller
-// still gets the error. A window shown to belong to another fence is left
-// alone. Looking is limited to within, and that last close to wipeUndoTimeout.
+// still gets the error. It names only the operation, since the owner and the
+// fence were not read: the endpoint refuses it for a window that closes only
+// for its owner, as a customer install's does, and a window of another fence
+// is left alone only when the endpoint shows it. Looking is limited to within, and that last close to wipeUndoTimeout.
 func (k HTTPSInstall) closeLeft(ctx context.Context, operation string, fence int64, within time.Duration) (bool, error) {
 	looking, cancel := context.WithTimeout(ctx, within)
 	defer cancel()

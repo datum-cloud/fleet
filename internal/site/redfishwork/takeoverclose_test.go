@@ -99,7 +99,12 @@ func (k unrefused) Recover(ctx context.Context, work *site.Work, _ *custody.Refu
 func TestATakeoverWithAnUnreadablePlanClosesItsWindow(t *testing.T) {
 	r := newInstallRun(t)
 	boot := &r.worker
-	for kind, worker := range map[string]recoverable{"DeviceInstallation": *boot, "DeviceWipe": HTTPSDeviceWipe{Boot: boot}} {
+	for kind, worker := range map[string]recoverable{
+		"DeviceInstallation":  *boot,
+		"DeviceWipe":          HTTPSDeviceWipe{Boot: boot},
+		"DeviceCommissioning": HTTPSBurnIn{Boot: boot},
+		"DeviceDiskWipe":      HTTPSWipe{Boot: boot},
+	} {
 		t.Run(kind, func(t *testing.T) {
 			r.restartSite()
 			r.runner.Kinds[kind] = unrefused{worker}
@@ -180,5 +185,37 @@ func TestATakeoversCloseIsBounded(t *testing.T) {
 	requireUnknown(t, result, "could not be shown closed")
 	if took := time.Since(started); took > 10*time.Second {
 		t.Fatalf("it took %s", took)
+	}
+}
+
+// A site that stops does not wait for the close. It stores no result, so the
+// next process recovers the operation again and closes the window.
+func TestAStoppedTakeoverLeavesTheCloseToTheNext(t *testing.T) {
+	r := newInstallRun(t)
+	r.worker.RecoverLookup, r.worker.EndpointWait, r.worker.EndpointRetry = time.Minute, time.Minute, 5*time.Millisecond
+	r.runner.Kinds["DeviceInstallation"] = r.worker
+	work := assignment(r.bmc.lab, "DeviceInstallation", "begun", 1, struct{}{})
+	begunBefore(t, r.endpoint, r.runner, work, 1)
+	r.endpoint.closeFailures = math.MaxInt
+	ctx, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stop()
+	started := time.Now()
+	if result, err := r.runner.Run(ctx, work); err == nil {
+		t.Fatalf("a stopped worker stored %+v", result)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Fatalf("the stop took %s", took)
+	}
+	r.endpoint.mu.Lock()
+	r.endpoint.closeFailures = 0
+	r.endpoint.mu.Unlock()
+	r.restartSite()
+	result, err := r.runner.Run(context.Background(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUnknown(t, result, "window at the boot endpoint was closed")
+	if status, _ := r.endpoint.window(httpsboot.WindowKey(work.Key())); !status.Closed {
+		t.Fatal("the window is still open")
 	}
 }
