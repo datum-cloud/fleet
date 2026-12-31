@@ -1711,12 +1711,12 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 		// enrolled and powered off for a boot that cannot arm.
 		fetchExpires, enough := fetchWindow(now, work.Deadline, k.prepareWait(conn(work).System.ResetTypes, record), k.minFetch())
 		if !enough {
-			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent"}
+			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared" + k.sentNothing(work, "; nothing was sent")}
 		}
 		window.Request = request(now, fetchExpires, token)
 		if burnIn := window.Request.BurnIn; burnIn != nil &&
 			window.Request.ReportExpires.Before(now.Add(burnIn.Duration()+httpsboot.BurnInWindowMargin+httpsboot.WindowClockSkew)) {
-			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a report window for the burn-in's duration; nothing was sent"}
+			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a report window for the burn-in's duration" + k.sentNothing(work, "; nothing was sent")}
 		}
 		if err := window.Request.Validate(key); err != nil {
 			return window, false, &custody.Refusal{Reason: ReasonInputs, Message: "the " + flow.noun + " window request does not validate"}

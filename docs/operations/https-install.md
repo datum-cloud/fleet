@@ -372,6 +372,22 @@ leaves it out is armed on, powered on under the flow's arm step with
 `-power-on` added, inside the window. A server found off is read once,
 before the window opens, and powered on then under the same step.
 
+A run that fails after that power on, and before it restarts the server into
+the armed boot, powers the server off again, but only when it can show that
+nothing else changed it. The worker records the BMC's `LastResetTime` when it
+first reads the server on, and compares it before the power off, with or
+without an open window. It leaves the server on, and the operation's message
+says so, when that time changed, when the BMC reports none, when the server
+reads another boot override than before the power on, or when the BMC offers no
+`ForceOff`. If the power off can't be shown, or the server's power can't be
+read, the operation ends `StepFailed` with its outcome unknown: check the
+server's power on its BMC.
+
+A worker that starts again after the operation's deadline sends the server no
+power off when the earlier run got no window and journaled no run record. A
+worker that finds a window or a run record undoes that run, and the undo of a
+wipe or a burn-in can power the server off without that comparison.
+
 After that power on the worker waits for the BMC to show the server on,
 `HttpBootUri`, the firmware's HTTP boot option when the BMC lists device
 paths, and a `Boot.Certificates` collection it can read whole. Before the

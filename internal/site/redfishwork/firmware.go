@@ -910,7 +910,7 @@ func (k HTTPSInstall) releaseHold(ctx context.Context, work *site.Work) {
 // unsentWrites are the writes to the server a run knows the BMC did not
 // take: the boot root's enrollment, the HTTP boot setting and the power on
 // that applies it. A failure's message does not name them as changes.
-type unsentWrites struct{ root, setting, powerOn, armPowerOn bool }
+type unsentWrites struct{ root, setting, powerOn, armPowerOn, armPowerReturned bool }
 
 // firmwareChanges says what the preparation changed, for a failure's
 // message, in the words serverChanges uses: a step journaled done was done

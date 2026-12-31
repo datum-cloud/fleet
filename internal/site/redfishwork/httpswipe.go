@@ -208,6 +208,13 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
+		switch {
+		case run.adopted || work.Journaled(wipeFlow.window):
+		case recovering:
+			err = appendCauseOf(wipeFlow.noun, ctx, err, core.armPowerLeft(work))
+		default:
+			err = core.returnArmPower(ctx, work, &run.unsent, err)
+		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(wipeFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
@@ -330,7 +337,7 @@ func (k HTTPSWipe) window(ctx context.Context, work *site.Work, core HTTPSInstal
 	refused := func(err error) string {
 		switch {
 		case errors.Is(err, httpsboot.ErrLoaderImage), otherImage(err):
-			return "the boot endpoint serves another loader or installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server"
+			return "the boot endpoint serves another loader or installer than this site's build expects: the endpoint and the site run different builds" + core.sentNothing(work, ", and nothing was sent to the server")
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the wipe window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -566,9 +573,14 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	}
 	switch {
 	case !run.adopted && opened && !windowDone:
-		notes = append(notes, "nothing was sent to the server")
+		if note := core.sentNothing(work, "nothing was sent to the server"); note != "" {
+			notes = append(notes, note)
+		}
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(ctx, work, &run.unsent, cause)
 	case k.power.leave(ctx):
 		notes = append(notes, k.power.left())
 	case k.forceOff(ctx, work, core) == nil:
