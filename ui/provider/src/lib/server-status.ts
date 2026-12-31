@@ -48,6 +48,8 @@ export interface RawServerStatus {
     reservedFor?: ConsumerRef;
     reservationSource?: string;
     operation?: { kind: string; name: string; phase?: string; admittedAt?: string; deadline?: string };
+    /** What is on the boot disk, copied from custody. Absent only without a Device. */
+    operatingSystem?: RawDiskOperatingSystem;
     placement?: { facility?: string; rack?: string; position?: number };
     model?: string;
     serial?: string;
@@ -60,6 +62,24 @@ export interface RawServerStatus {
 }
 
 export type RawServerStatusList = List<RawServerStatus>;
+
+/** A boot disk's state, as custody's coordinator records it. */
+export type DiskOsState = 'NotInstalled' | 'Installed' | 'ExistingSystem' | 'Unknown';
+
+/**
+ * What is on a server's boot disk (status.operatingSystem). Reason is set only
+ * for Unknown. The record's driveSerials and drivesUnread are left out: they
+ * decide when the coordinator ends a record, and no page shows them.
+ */
+export interface RawDiskOperatingSystem {
+  state: DiskOsState;
+  image?: { name: string; displayName?: string; buildDate?: string };
+  installedAt?: string;
+  operation?: { kind: string; name: string; fence: number };
+  reason?: string;
+  since?: string;
+  adoption?: { allocation: string };
+}
 
 // Stage and health words come from the shared wording table, which names
 // them by its own keys; the API names stages and health in CamelCase.

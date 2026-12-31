@@ -1778,7 +1778,8 @@ status that has one.
 ### What is on the boot disk
 
 **Implemented and verified** by unit tests and by tests against a real API
-server. No staff page reads it yet.
+server. The staff Server page's OS row reads it from the server summary; see
+[the OS row](staff-inventory-ui.md#server-page-operation-banner-and-os-row).
 
 Staff need to know what is on a server's boot disk whether or not a customer
 holds it. Only a Machine recorded it before, so a free server, one held for

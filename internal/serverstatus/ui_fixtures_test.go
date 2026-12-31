@@ -46,6 +46,7 @@ func TestUIFixtures(t *testing.T) {
 			DeviceTypes []inventory.DeviceType
 			Capacities  []metal.MachineCapacity
 			Allocations []metal.MachineAllocation
+			Custodies   []ops.DeviceCustody
 		}
 	}
 	if err := json.Unmarshal(data, &in); err != nil {
@@ -56,7 +57,7 @@ func TestUIFixtures(t *testing.T) {
 	}
 	out := ops.ServerStatusList{TypeMeta: metav1.TypeMeta{APIVersion: ops.GroupVersion.String(), Kind: "ServerStatusList"}}
 	for _, ns := range in.Namespaces {
-		reader := &listReader{devices: ns.Devices, deviceTypes: ns.DeviceTypes, capacities: ns.Capacities, allocations: ns.Allocations}
+		reader := &listReader{devices: ns.Devices, deviceTypes: ns.DeviceTypes, capacities: ns.Capacities, allocations: ns.Allocations, custodies: ns.Custodies}
 		p := &Projector{Reader: reader, Namespace: ns.Namespace, Now: func() time.Time { return in.Now }}
 		inputs, err := p.Inputs(context.Background())
 		if err != nil {
@@ -99,6 +100,7 @@ type listReader struct {
 	deviceTypes []inventory.DeviceType
 	capacities  []metal.MachineCapacity
 	allocations []metal.MachineAllocation
+	custodies   []ops.DeviceCustody
 }
 
 func (r *listReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
@@ -115,7 +117,9 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, _ ...client
 		list.Items = r.capacities
 	case *metal.MachineAllocationList:
 		list.Items = r.allocations
-	case *ops.DeviceCustodyList, *ops.ServerStatusList, *ops.DeviceReleaseRecoveryList:
+	case *ops.DeviceCustodyList:
+		list.Items = r.custodies
+	case *ops.ServerStatusList, *ops.DeviceReleaseRecoveryList:
 	default:
 		return fmt.Errorf("unexpected list %T", list)
 	}

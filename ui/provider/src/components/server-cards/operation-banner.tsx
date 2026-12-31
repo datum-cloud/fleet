@@ -13,7 +13,6 @@ import type { RawDevice } from '../../inventory';
 import { bannerRecord, isBannerKindRecord, operationBanner, unreadableBanner, type OperationBannerView } from '../../lib/operation-banner';
 import { useCustody } from '../../lib/device-power';
 import { custodyOperation, useDeviceOperations } from '../../lib/operations';
-import { useHeldMachineOs } from '../../lib/server-os';
 import { useSummaryClock } from '../../lib/server-status';
 import { pluginBase } from '../device-usage';
 import { useServerSummary } from '../server-page';
@@ -26,17 +25,19 @@ export const serverOperationsHref = (base: string, device: string) => `${base}/o
 export function OperationBanner({ device }: { device: RawDevice }) {
   const read = useDeviceOperations(device);
   const custody = useCustody(device);
-  const { records } = useServerSummary(device);
-  const held = useHeldMachineOs(records.machine);
-  const os = held.status === 'ok' ? held.os : undefined;
+  const { status } = useServerSummary(device);
+  // An install over a recorded system replaces it: the boot disk record keeps its last value while one runs.
+  const disk = status?.status?.operatingSystem?.state;
+  const reinstall = disk === 'Installed' || disk === 'ExistingSystem';
   const now = useSummaryClock();
   // null: custody was read and names nothing running; undefined: not known.
   const active = custody.data === undefined || custody.isError ? undefined : custody.data ? custodyOperation(custody.data) ?? null : null;
   const record = bannerRecord(read.data?.records, device.metadata.name, active, now);
-  // The image by its catalog label only, from the holding Machine; its raw name is the record's, for the tooltip.
-  const view = active && isBannerKindRecord(active) ? operationBanner(record, now, { image: os?.attempt?.image?.label, reinstall: os?.state === 'Reinstalling' })
+  // The image by its catalog label only, as the install recorded it; its raw name is the record's, for the tooltip.
+  const context = { image: record?.imageLabel, reinstall };
+  const view = active && isBannerKindRecord(active) ? operationBanner(record, now, context)
     : read.isError || read.data?.unreadable.length ? unreadableBanner()
-      : operationBanner(record, now, { image: os?.attempt?.image?.label, reinstall: os?.state === 'Reinstalling' });
+      : operationBanner(record, now, context);
   const href = serverOperationsHref(pluginBase(useLocation().pathname), device.metadata.name);
   return view ? <OperationBannerRow view={view} now={now} href={href} /> : null;
 }

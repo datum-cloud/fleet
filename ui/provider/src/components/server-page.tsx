@@ -11,7 +11,7 @@ import { SERVER_PAGE } from '../../../shared/wording';
 import type { RawDevice } from '../inventory';
 import { useProjectLabels } from '../lib/reservation';
 import { recordView, type RecordView } from '../lib/server-page';
-import { indexServerStatuses, missingFrom, serverState, summaryForDevice, useServerStatuses, useSummaryClock, type RawServerStatus, type ServerStateView } from '../lib/server-status';
+import { indexServerStatuses, missingFrom, serverState, summaryForDevice, useServerStatuses, useSummaryClock, type MissingSummary, type RawServerStatus, type ServerStateView } from '../lib/server-status';
 import { DevicePowerControl } from './device-power';
 import { DeviceRecoveryControl } from './device-recovery';
 import { DeviceWipeControl } from './device-wipe';
@@ -25,7 +25,7 @@ import './server-page.css';
 const W = SERVER_PAGE;
 
 /** The server's summary and its words, read the way the Servers page reads them. */
-export function useServerSummary(device: RawDevice): { status?: RawServerStatus; state: ServerStateView; projectLabel: (name: string) => string; now: number; records: RecordView } {
+export function useServerSummary(device: RawDevice): { status?: RawServerStatus; state: ServerStateView; missing: MissingSummary; projectLabel: (name: string) => string; now: number; records: RecordView } {
   const read = useServerStatuses(true);
   const now = useSummaryClock();
   const status = useMemo(() => summaryForDevice(indexServerStatuses(read.data), device), [read.data, device]);
@@ -33,8 +33,9 @@ export function useServerSummary(device: RawDevice): { status?: RawServerStatus;
   const capacity = useDeviceCapacity(true).byDevice?.get(device.metadata.name)?.[0];
   const records = useMemo(() => recordView(device, capacity), [device, capacity]);
   const projectLabel = useProjectLabels([status?.status?.heldBy.project, status?.status?.reservedFor?.name, records.machine?.project, records.sale?.reservedFor]);
-  const state = serverState(status, { missing: missingFrom(read), projectLabel, now });
-  return { status, state, projectLabel, now, records };
+  const missing = missingFrom(read);
+  const state = serverState(status, { missing, projectLabel, now });
+  return { status, state, missing, projectLabel, now, records };
 }
 
 /** The header's actions: Power ▾, a menu of the actions the BMC offers, Qualify, Wipe, and Recover while a stopped release needs it. */

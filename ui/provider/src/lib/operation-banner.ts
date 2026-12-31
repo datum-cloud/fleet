@@ -76,6 +76,13 @@ export function unreadableBanner(): OperationBannerView {
   return { state: 'unreadable', tone: 'warning', lead: W.unreadable, details: [], tip: W.unreadableTip };
 }
 
+/**
+ * Whether a running operation is past waiting: it reports a step, or it was
+ * dispatched or is being verified. The banner reads it as under way from then
+ * on, and the OS row reads Installing or Reinstalling only from then on.
+ */
+export const pastWaiting = (record: Pick<OperationRecord, 'progress' | 'phase'>) => !!record.progress || record.phase === 'Dispatched' || record.phase === 'Verifying';
+
 /** What the installing lead names: the image's label, and whether it replaces an OS. */
 export interface BannerContext { image?: string; reinstall?: boolean }
 
@@ -122,7 +129,7 @@ export function operationBanner(record: OperationRecord | undefined, now: number
   if (progress?.step === 'Undoing') return { ...base, state: 'stopping', lead: W.stopping(words.noun), details: [...soFar, ...due] };
   if (progress?.step === 'Resuming') return { ...base, state: 'resuming', lead: W.resuming(words.noun), details: [...soFar, ...due] };
   // A record read from custody alone carries no step: once dispatched it reads as running.
-  if (progress || record.phase === 'Dispatched' || record.phase === 'Verifying') {
+  if (pastWaiting(record)) {
     const verb = context.reinstall ? words.rerun : words.running;
     const lead = record.kind === 'DeviceInstallation' && context.image ? `${verb} ${context.image}` : verb;
     // The lead names an image by its catalog label only; the raw image name is the tooltip.

@@ -30,7 +30,7 @@ describe('operationBanner: live operations', () => {
     expect(operationBanner(running, NOW)?.lead).toBe('Installing');
   });
 
-  it('never puts the raw image name in the lead: with no Machine label it reads Installing, the name in the tooltip', () => {
+  it('never puts the raw image name in the lead: with no recorded label it reads Installing, the name in the tooltip', () => {
     const running = { ...variant('stalled', (status) => ({ ...status, progress: { ...status.progress!, lastReportAt: ago(1) } })), image: 'debian-12-20261215' };
     const view = operationBanner(running, NOW)!;
     expect(view.lead).toBe('Installing');

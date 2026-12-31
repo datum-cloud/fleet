@@ -1373,21 +1373,48 @@ screenshot list captures `server-detail`, `server-page-healthy`,
   filtered to the server. Power operations and wipe requests have no banner.
   A Failed operation with no recorded outcome reads "<kind> failed", with no
   step, disk effect or Next, as nothing says what it did. An install's lead
-  names its image by the holding Machine's catalog label only; the raw image
-  name is the lead's tooltip.
+  names its image by the catalog label the install recorded when it was
+  admitted, and only by that; the raw image name is the lead's tooltip. It
+  reads "Reinstalling" when the boot disk record says Installed or Existing
+  system, as the record keeps its last value while an install runs.
 - **OS row.** The first row under Sale record (`lib/server-os.ts`). Its only
-  source is the customer Machine that holds the server: its
-  `status.operatingSystem`, read with the staff words of `readOsStatus`. It
-  reads "Debian 12 · 15 Dec build · installed 3 hours ago", "Reinstalling
-  Debian 12" while an install replaces an OS, "Not installed yet" before the
-  first install finishes (the banner says what runs), and Unknown, with why
-  in its tooltip, once an outcome may have changed the disk. It shows no
-  value while the Machine loads. A failed read reads Unknown, as the OS could
-  not be read, and never the data from before it. Without a Machine, or an
-  OS status on it, it reads Unknown, as the server's OS is not recorded yet.
-  The newest successful installation is never read as what is on the disk.
-- **Words.** `OPERATION_BANNER_WORDS` and `SERVER_PAGE.cards.os` in
-  `ui/shared/wording.ts`.
+  source is the boot disk record on the server's summary,
+  `status.operatingSystem` (see
+  [the boot disk](server-status.md#the-boot-disk)), so it reads the same for
+  a free server, one held for staff work and one a customer holds. No
+  customer Machine is read, so the row needs no access to the customer's
+  project. It shows no value while the summary loads. A failed read, a
+  missing summary and one that is out of date read Unknown, and never the
+  record from before. The newest successful installation is never read as
+  what is on the disk. Otherwise it reads:
+  - Installed: "Debian 12 · 15 Dec build · installed 3 hours ago", the
+    image's label and build date in words, the time relative and in UTC. The
+    exact image name is only in the tooltip. An image recorded without a
+    label reads "Installed 3 hours ago"; Installed with no image reads
+    Unknown.
+  - NotInstalled: "Not installed".
+  - ExistingSystem: "Existing system", with "Datum did not install it." in
+    the tooltip.
+  - Unknown: "Unknown", with the reason's sentence in the tooltip. NotRecorded
+    reads "Not recorded yet". A reason the page does not know reads Unknown
+    with a general sentence, never a success.
+  - Once the summary's install is past waiting, in the phases the banner
+    reads it running (a reported step, Dispatched or Verifying): "Installing"
+    or, over an Installed or Existing system record, "Reinstalling", with the
+    image label the install recorded. While the banner reads it waiting or
+    starting, the row keeps the record's value. While the summary's operation
+    is a wipe or a disk wipe: "Wiping". The record keeps its last value while either runs, so a
+    release's wipe never reads as the image it is erasing (#1118).
+- **Servers list.** The list shows no OS column. It already has ten columns
+  (Server, Stage, Health, Where, Serial, Hardware, Operation, Customer,
+  Offering and Next), and a free-text OS value would crowd Hardware and
+  Operation on a laptop screen. The Server page carries it.
+- **Words.** `OPERATION_BANNER_WORDS`, `SERVER_PAGE.cards.os`,
+  `OS_STATE_WORDS` and `DISK_OS_REASON_WORDS` in `ui/shared/wording.ts`.
+  `DISK_OS_REASON_WORDS` maps each API reason code to one staff sentence; a
+  test reads the reason codes from the API types and fails when one has no
+  sentence or the table has one the API does not name. The record's drive
+  serials are not shown.
 
 ### Server page: Qualify
 

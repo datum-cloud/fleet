@@ -10020,6 +10020,112 @@
       "phase": "Active"
      }
     }
+   ],
+   "custodies": [
+    {
+     "apiVersion": "fleet.datumapis.com/v1alpha1",
+     "kind": "DeviceCustody",
+     "metadata": {
+      "name": "example-srv-a01-01",
+      "namespace": "default",
+      "labels": {
+       "fleet.datumapis.com/device-uid": "synthetic-example-srv-a01-01"
+      }
+     },
+     "spec": {
+      "deviceRef": {
+       "name": "example-srv-a01-01"
+      },
+      "holder": {
+       "type": "Allocation",
+       "allocationRef": {
+        "name": "allocation-web-01"
+       }
+      },
+      "fence": 3,
+      "operatingSystem": {
+       "state": "Installed",
+       "image": {
+        "name": "debian-12-20261215",
+        "displayName": "Debian 12",
+        "buildDate": "2026-12-15"
+       },
+       "installedAt": "2026-12-01T09:00:00Z",
+       "operation": {
+        "kind": "DeviceInstallation",
+        "name": "example-install-a01-01",
+        "fence": 2
+       },
+       "since": "2026-12-01T09:00:00Z",
+       "driveSerials": [
+        "synth-a01-01-d1",
+        "synth-a01-01-d2"
+       ]
+      }
+     }
+    },
+    {
+     "apiVersion": "fleet.datumapis.com/v1alpha1",
+     "kind": "DeviceCustody",
+     "metadata": {
+      "name": "example-srv-a02-03",
+      "namespace": "default",
+      "labels": {
+       "fleet.datumapis.com/device-uid": "synthetic-example-srv-a02-03"
+      }
+     },
+     "spec": {
+      "deviceRef": {
+       "name": "example-srv-a02-03"
+      },
+      "holder": {
+       "type": "None"
+      },
+      "fence": 3,
+      "operatingSystem": {
+       "state": "NotInstalled",
+       "operation": {
+        "kind": "DeviceWipe",
+        "name": "example-wipe-a02-03",
+        "fence": 2
+       },
+       "since": "2026-11-30T10:00:00Z",
+       "driveSerials": [
+        "synth-a02-03-d1"
+       ]
+      }
+     }
+    },
+    {
+     "apiVersion": "fleet.datumapis.com/v1alpha1",
+     "kind": "DeviceCustody",
+     "metadata": {
+      "name": "example-srv-a01-02",
+      "namespace": "default",
+      "labels": {
+       "fleet.datumapis.com/device-uid": "synthetic-example-srv-a01-02"
+      }
+     },
+     "spec": {
+      "deviceRef": {
+       "name": "example-srv-a01-02"
+      },
+      "holder": {
+       "type": "None"
+      },
+      "fence": 3,
+      "operatingSystem": {
+       "state": "Unknown",
+       "reason": "InstallNotCompleted",
+       "operation": {
+        "kind": "DeviceInstallation",
+        "name": "example-install-a01-02",
+        "fence": 2
+       },
+       "since": "2026-12-01T07:00:00Z"
+      }
+     }
+    }
    ]
   },
   {
@@ -12422,6 +12528,36 @@
         "reason": "ReservationReleased"
        }
       ]
+     }
+    }
+   ],
+   "custodies": [
+    {
+     "apiVersion": "fleet.datumapis.com/v1alpha1",
+     "kind": "DeviceCustody",
+     "metadata": {
+      "name": "synthetic-device-central-02",
+      "namespace": "fleet-provider"
+     },
+     "spec": {
+      "deviceRef": {
+       "name": "synthetic-device-central-02"
+      },
+      "holder": {
+       "type": "Allocation",
+       "allocationRef": {
+        "name": "allocation-app-01"
+       }
+      },
+      "fence": 3,
+      "operatingSystem": {
+       "state": "ExistingSystem",
+       "since": "2026-11-29T12:00:00Z",
+       "drivesUnread": true,
+       "adoption": {
+        "allocation": "allocation-app-01"
+       }
+      }
      }
     }
    ]

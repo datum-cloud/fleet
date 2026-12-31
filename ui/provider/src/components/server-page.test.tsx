@@ -22,8 +22,7 @@ import { toMachineCapacity, toMachineOffering } from '../types';
 import { deviceOperationsKey, OPERATIONS_QUERY_KEY, operationRecord, type OperationKind, type OperationRecord } from '../lib/operations';
 import { POWER_QUERY_KEY } from '../lib/device-power';
 import { fixtureDeviceOperations } from '../lib/operation-fixtures';
-import { heldMachineKey } from '../lib/server-os';
-import type { DeviceAddress, Machine } from '../../../shared/fleet-api';
+import type { DeviceAddress } from '../../../shared/fleet-api';
 
 const BASE = '/plugins/metal/inventory';
 const HEALTHY = 'example-srv-a02-03';
@@ -34,12 +33,13 @@ const NO_SUMMARY = 'example-srv-a03-01';
 // The fixture summaries hold one for every Device; this one has none, as a server Fleet has not written a summary for.
 const withoutSummary = (name: string) => fixtureServerStatuses().filter(status => status.metadata.name !== name);
 
-function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory(), machine, active, unreadable = [] }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory>; machine?: Machine; active?: OperationRecord; unreadable?: OperationKind[] } = {}) {
+function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), salePermission = { allowed: true }, operations, allocations = FIXTURE_ALLOCATIONS, inventory = fixtureInventory(), active, unreadable = [], summaryError }: { tab?: string; summaries?: RawServerStatus[]; salePermission?: { allowed: boolean; reason?: string }; operations?: OperationRecord[]; allocations?: typeof FIXTURE_ALLOCATIONS; inventory?: ReturnType<typeof fixtureInventory>; active?: OperationRecord; unreadable?: OperationKind[]; summaryError?: boolean } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData([PLUGIN_ID, 'machinecapacities', PROVIDER_PROJECT], FIXTURE_INVENTORY_CAPACITIES.map(toMachineCapacity));
   client.setQueryData([PLUGIN_ID, 'machineallocations', PROVIDER_PROJECT], allocations);
   client.setQueryData([PLUGIN_ID, 'machineofferings', PROVIDER_PROJECT], [toMachineOffering(FIXTURE_INVENTORY_OFFERING)]);
-  client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
+  // summaryError: the summaries were never read, and the read failed.
+  if (!summaryError) client.setQueryData(SERVER_STATUS_QUERY_KEY, summaries);
   client.setQueryData([PLUGIN_ID, 'sale-permission', 'default'], salePermission);
   if (operations) client.setQueryData(OPERATIONS_QUERY_KEY, { records: operations, unreadable: [] });
   // The banner's reads: this Device's operations by its incarnation, and its custody, naming `active` when one runs.
@@ -48,8 +48,6 @@ function show(name: string, { tab, summaries = withoutSummary(NO_SUMMARY), saleP
     client.setQueryData(deviceOperationsKey(device), { records: (operations ?? []).filter(record => record.device === name), unreadable });
     client.setQueryData([...POWER_QUERY_KEY, 'custody', name, device.metadata.uid], active ? { metadata: { name }, spec: { deviceRef: { name }, holder: { type: 'Service' }, fence: 4, activeOperation: { kind: active.kind, name: active.name, fence: 4, phase: active.phase, admittedAt: active.admittedAt, deadline: active.deadline, creator: { username: 'staff@example.com' } } } } : null);
   }
-  // The customer Machine that holds the server, as its project serves it.
-  if (machine) client.setQueryData(heldMachineKey({ project: 'example-project-alpha', namespace: machine.metadata.namespace, name: machine.metadata.name }), machine);
   // The host labels a project "Organization / Project".
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-alpha'], 'Example Org / Alpha');
   client.setQueryData([PLUGIN_ID, 'project-label', 'example-project-bravo'], 'Example Org / Bravo');
@@ -200,13 +198,55 @@ describe('Server page: header and cards', () => {
     expect(within(screen.getByTestId('fleet-plugin-server-history-card')).getByRole('link', { name: C.history.allOperations })).toHaveAttribute('href', `/plugins/metal/operations?op_server=${HEALTHY}`);
   });
 
-  it('reads the OS from the customer Machine, and Unknown without one', () => {
-    const machine = { metadata: { name: 'web-01', namespace: 'default' }, spec: {}, status: { operatingSystem: { state: 'Installed', current: { installationRef: { name: 'web-01-install' }, image: { name: 'debian-12-20261215', displayName: 'Debian 12', buildDate: '2026-12-15' }, installedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() } } } };
-    const { unmount } = show(IN_USE, { machine: machine as unknown as Machine });
+  it.each([
+    ['an installed image, by its label and build, with when', IN_USE, /^Debian 12 · 15 Dec build · installed 3 hours ago$/],
+    ['a proven wipe', HEALTHY, /^Not installed$/],
+    ['an install that did not complete', 'example-srv-a01-02', /^Unknown$/],
+    ['a disk nothing has recorded', NEEDS_ACTION, /^Not recorded yet$/],
+    ['a server with no summary', NO_SUMMARY, /^Unknown$/],
+  ])('reads the OS from the boot disk record: %s', (_, name, words) => {
+    show(name);
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(words);
+  });
+
+  it('reads the OS without the customer Machine: no customer project is read', () => {
+    show(IN_USE);
+    const calls = (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.map(call => String(call[0]));
+    expect(calls.filter(url => url.includes('/machines/'))).toEqual([]);
+  });
+
+  it('reads Wiping while a release wipes a server whose record still says Installed (#1118)', () => {
+    const wiping = withoutSummary(NO_SUMMARY).map(status => status.metadata.name !== IN_USE ? status
+      : { ...status, status: { ...status.status!, stage: 'Releasing' as const, operation: { kind: 'DeviceWipe', name: 'example-release-wipe', phase: 'Dispatched' } } });
+    show(IN_USE, { summaries: wiping });
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Wiping$/);
+  });
+
+  it('reads a reinstall over the recorded image in the row and the banner alike, by the label the install recorded', () => {
+    const now = Date.now();
+    const install = { ...operationRecord('DeviceInstallation', { metadata: { name: 'example-reinstall', annotations: { 'fleet.datumapis.com/image-display-name': 'Ubuntu 24.04' } }, spec: { deviceRef: { name: IN_USE }, image: { name: 'ubuntu-24-04-20261201' } }, status: { phase: 'Dispatched', fence: 4, admittedAt: new Date(now - 60_000).toISOString(), deadline: new Date(now + 3_600_000).toISOString() } }), device: IN_USE };
+    const running = withoutSummary(NO_SUMMARY).map(status => status.metadata.name !== IN_USE ? status
+      : { ...status, status: { ...status.status!, operation: { kind: 'DeviceInstallation', name: 'example-reinstall', phase: 'Dispatched' } } });
+    show(IN_USE, { summaries: running, operations: [install], active: install });
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Reinstalling Ubuntu 24\.04$/);
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveTextContent(/^Reinstalling Ubuntu 24\.04/);
+  });
+
+  it('keeps the recorded image in the row while the banner reads the install waiting', () => {
+    const install = { ...operationRecord('DeviceInstallation', { metadata: { name: 'example-reinstall', annotations: { 'fleet.datumapis.com/image-display-name': 'Ubuntu 24.04' } }, spec: { deviceRef: { name: IN_USE }, image: { name: 'ubuntu-24-04-20261201' } }, status: { phase: 'Pending' } }), device: IN_USE };
+    const waiting = withoutSummary(NO_SUMMARY).map(status => status.metadata.name !== IN_USE ? status
+      : { ...status, status: { ...status.status!, operation: { kind: 'DeviceInstallation', name: 'example-reinstall', phase: 'Pending' } } });
+    show(IN_USE, { summaries: waiting, operations: [install], active: install });
+    expect(screen.getByTestId('fleet-plugin-operation-banner')).toHaveAttribute('data-state', 'waiting');
     expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Debian 12 · 15 Dec build · installed 3 hours ago$/);
-    unmount();
-    show(HEALTHY);
-    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^Unknown$/);
+  });
+
+  it('shows no OS while the summary loads, and Unknown once its read fails', async () => {
+    show(HEALTHY, { summaryError: true });
+    expect(fact(card('lifecycle'), C.os.label)).toHaveAttribute('aria-busy', 'true');
+    expect(fact(card('lifecycle'), C.os.label)).toHaveTextContent(/^$/);
+    // The read fails: the fetch stub answers 404.
+    expect(await screen.findByText(C.os.unknown, { selector: '[data-testid="fleet-plugin-server-os"] dd *' })).toBeInTheDocument();
   });
 
   it('reads health Unknown when Fleet has no summary, and takes the stage and holder from the records', () => {

@@ -1,6 +1,7 @@
 // The preview's server summaries come from Fleet's own projector, not from
 // UI code: this test writes the preview's records (fixtures.ts,
-// inventory-fixtures.ts, machine-fixtures.ts) to
+// inventory-fixtures.ts, machine-fixtures.ts, and the boot disk custody
+// records below) to
 // server-status-fixtures/inputs.json, and internal/serverstatus's
 // TestUIFixtures derives server-status-fixtures/summaries.json from it with
 // the projector. Both files are checked in; each side fails when its file is
@@ -46,6 +47,50 @@ function deviceFor(capacity: RawMachineCapacity, now: string): Device {
   } as unknown as Device;
 }
 
+// The preview's custody records of a few servers' boot disks, so the
+// summaries show each state: an installed image on the server in use, a
+// proven wipe on a free one, an install that did not complete, and an
+// adopted server's existing system. Every other server has no record and
+// reads Not recorded. Each custody's holder is the one the records already
+// imply, so the record changes no stage or health.
+function bootDiskCustodies(now: string) {
+  const at = (hours: number) => new Date(Date.parse(now) - hours * 3_600_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const custody = (namespace: string, name: string, uid: string | undefined, holder: object, operatingSystem: object) => ({
+    apiVersion: 'fleet.datumapis.com/v1alpha1',
+    kind: 'DeviceCustody',
+    metadata: { name, namespace, ...(uid && { labels: { 'fleet.datumapis.com/device-uid': uid } }) },
+    spec: { deviceRef: { name }, holder, fence: 3, operatingSystem },
+  });
+  return [
+    custody('default', 'example-srv-a01-01', 'synthetic-example-srv-a01-01', { type: 'Allocation', allocationRef: { name: 'allocation-web-01' } }, {
+      state: 'Installed',
+      image: { name: 'debian-12-20261215', displayName: 'Debian 12', buildDate: '2026-12-15' },
+      installedAt: at(3),
+      operation: { kind: 'DeviceInstallation', name: 'example-install-a01-01', fence: 2 },
+      since: at(3),
+      driveSerials: ['synth-a01-01-d1', 'synth-a01-01-d2'],
+    }),
+    custody('default', 'example-srv-a02-03', 'synthetic-example-srv-a02-03', { type: 'None' }, {
+      state: 'NotInstalled',
+      operation: { kind: 'DeviceWipe', name: 'example-wipe-a02-03', fence: 2 },
+      since: at(26),
+      driveSerials: ['synth-a02-03-d1'],
+    }),
+    custody('default', 'example-srv-a01-02', 'synthetic-example-srv-a01-02', { type: 'None' }, {
+      state: 'Unknown',
+      reason: 'InstallNotCompleted',
+      operation: { kind: 'DeviceInstallation', name: 'example-install-a01-02', fence: 2 },
+      since: at(5),
+    }),
+    custody('fleet-provider', 'synthetic-device-central-02', undefined, { type: 'Allocation', allocationRef: { name: 'allocation-app-01' } }, {
+      state: 'ExistingSystem',
+      since: at(48),
+      drivesUnread: true,
+      adoption: { allocation: 'allocation-app-01' },
+    }),
+  ];
+}
+
 async function exportInputs() {
   // inventory-fixtures.ts dates its discovery from the time it loads.
   vi.resetModules();
@@ -68,6 +113,7 @@ async function exportInputs() {
       capacities: capacities.filter((c) => c.metadata.namespace === namespace),
       // An allocation lives with the sale record it names.
       allocations: FIXTURE_ALLOCATIONS.filter((a) => a.spec.machineCapacityRef.namespace === namespace).map((a) => ({ ...a, metadata: { ...a.metadata, namespace } })),
+      custodies: bootDiskCustodies(FIXTURE_NOW).filter((c) => c.metadata.namespace === namespace),
     })),
   };
 }
