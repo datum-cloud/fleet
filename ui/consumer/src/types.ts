@@ -24,7 +24,7 @@ import {
   type PowerSource,
   type PowerView,
 } from '../../shared/machine-status';
-import { readMachineAddresses, type AddressView } from '../../shared/addresses';
+import { customerAddresses, readMachineAddresses, type AddressView } from '../../shared/addresses';
 import { summarizeProfile, type ProfileSummary } from '../../shared/profile-summary';
 import {
   ADOPTED_REASONS,
@@ -168,7 +168,7 @@ export function toMachine(raw: RawMachine): Machine {
   const cpu = [requested?.cpu?.cores && `${requested.cpu.cores} cores`, requested?.cpu?.architecture];
   const held = hasServer({ word, conditions, assigned: !!raw.status?.allocatedHardware });
   // An address read before the server was taken back is no longer this machine's.
-  const serverAddresses = held ? readMachineAddresses(raw.status?.addresses) : [];
+  const serverAddresses = held ? customerAddresses(readMachineAddresses(raw.status?.addresses)) : [];
   return {
     name: raw.metadata.name,
     phase,

@@ -3,7 +3,7 @@ import * as api from '../lib/api';
 import { ApiError } from '../lib/api';
 import { FIXTURE_CLASSES, FIXTURE_MACHINES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { toCatalog, toMachineDetail, type RawMachine } from '../types';
-import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, POWER_READING_WORDS, REASON_WORDS, type MachineWordKey } from '../../../shared/wording';
+import { MACHINE_PAGE_WORDS as PAGE, MACHINE_WORDS, NETWORK_WORDS, POWER_READING_WORDS, REASON_WORDS, type MachineWordKey } from '../../../shared/wording';
 import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -319,7 +319,7 @@ describe('MachineDetail', () => {
     mockResult({ data: toMachineDetail(partial) });
     renderPage('web-1');
     const [primary] = within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port');
-    expect(primary).toHaveTextContent(/^primaryNot connected/);
+    expect(primary).toHaveTextContent(new RegExp(`^primary${NETWORK_WORDS.waiting}$`));
     expect(within(screen.getByTestId('fleet-plugin-network')).getAllByTestId('fleet-port')).toHaveLength(1);
     expect(screen.getByTestId('fleet-plugin-hardware-pending')).toBeInTheDocument();
   });
