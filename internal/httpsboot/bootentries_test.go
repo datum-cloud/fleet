@@ -96,7 +96,7 @@ func TestAReadStillAsksAnOlderEndpointWhetherTheConfigWasTaken(t *testing.T) {
 		return httptest.NewRecorder().Result(), nil
 	})
 	_, _, _ = client.Window(t.Context(), WindowKey(eraseOp))
-	if first != "config-taken" || !slices.Equal(lines, []string{"config-taken", "boot-entries", "installer-last-status"}) {
+	if first != "config-taken" || !slices.Equal(lines, []string{"config-taken", "boot-entries", "installer-last-status", "unplanned-disk"}) {
 		t.Fatalf("a read asks for %q", lines)
 	}
 }

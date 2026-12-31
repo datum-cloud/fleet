@@ -562,6 +562,10 @@ type WindowStatus struct {
 	// Fleet's installs left. Only a read that asks with WindowFieldsHeader is
 	// told. Nil says that nothing recorded it, never that none are left.
 	BootEntries *BootEntries `json:"bootEntries,omitempty"`
+	// UnplannedDisk is the device that stopped an erase that failed with
+	// EraseCodeUnplanned. Only a read that asks with WindowFieldsHeader is
+	// told. Nil says that nothing recorded it.
+	UnplannedDisk *UnplannedDisk `json:"unplannedDisk,omitempty"`
 }
 
 // OpenedWindow is the endpoint's answer to an open: the window's status and
@@ -621,6 +625,8 @@ const (
 	WindowFieldBootEntries = "boot-entries"
 	// WindowFieldInstallerLastStatus is InstallerLastStatusAt.
 	WindowFieldInstallerLastStatus = "installer-last-status"
+	// WindowFieldUnplannedDisk is UnplannedDisk.
+	WindowFieldUnplannedDisk = "unplanned-disk"
 )
 
 // ConfigHandedOut reports whether the status shows that the endpoint began

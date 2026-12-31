@@ -85,6 +85,11 @@ var (
 		httpsboot.BootEntriesIncomplete: bootv1.BootEntriesIncomplete,
 		httpsboot.BootEntriesUnknown:    bootv1.BootEntriesUnknown,
 	})
+	diskTransports = newEnum("disk transport", map[string]bootv1.DiskTransport{
+		httpsboot.TransportNVMe: bootv1.DiskTransportNVMe,
+		httpsboot.TransportSATA: bootv1.DiskTransportSATA,
+		httpsboot.TransportUSB:  bootv1.DiskTransportUSB,
+	})
 	burnInResults = newEnum("burn-in result", map[string]bootv1.BurnInResult{
 		httpsboot.BurnInPassed: bootv1.BurnInResultPassed,
 		httpsboot.BurnInFailed: bootv1.BurnInResultFailed,
@@ -270,6 +275,16 @@ func toStatus(window httpsboot.Window) (bootv1.BootWindowStatus, error) {
 			status.BootEntries.Left = append(status.BootEntries.Left, bootv1.BootEntry(entry))
 		}
 	}
+	if disk := window.UnplannedDisk; disk != nil {
+		status.UnplannedDisk = &bootv1.UnplannedDisk{Device: disk.Device, SizeBytes: disk.SizeBytes, Serial: disk.Serial, Model: disk.Model, Vendor: disk.Vendor}
+		if disk.Transport != "" {
+			transport, err := diskTransports.kind(disk.Transport)
+			if err != nil {
+				return bootv1.BootWindowStatus{}, err
+			}
+			status.UnplannedDisk.Transport = transport
+		}
+	}
 	return status, nil
 }
 
@@ -402,6 +417,16 @@ func fromObject(object *bootv1.BootWindow) (httpsboot.Window, error) {
 		}
 		for _, entry := range entries.Left {
 			window.BootEntries.Left = append(window.BootEntries.Left, httpsboot.BootEntry(entry))
+		}
+	}
+	if disk := status.UnplannedDisk; disk != nil {
+		window.UnplannedDisk = &httpsboot.UnplannedDisk{Device: disk.Device, SizeBytes: disk.SizeBytes, Serial: disk.Serial, Model: disk.Model, Vendor: disk.Vendor}
+		if disk.Transport != "" {
+			transport, err := diskTransports.wire(disk.Transport)
+			if err != nil {
+				return httpsboot.Window{}, err
+			}
+			window.UnplannedDisk.Transport = transport
 		}
 	}
 	return window, nil

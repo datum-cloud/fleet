@@ -134,8 +134,9 @@ const MaxRejectedReports = 16
 // BootWindowStatus is everything that changes after the open. Once written
 // it is never removed, and the API server refuses a change that takes back
 // what is settled: the source, a served file, a taken config, a report phase,
-// an accepted report or verdict, a counter, or the close. BootEntries is the
-// one exception: a write may drop it, though not change it.
+// an accepted report or verdict, a counter, or the close. BootEntries and
+// UnplannedDisk are the exceptions: a write may drop them, though not change
+// them.
 type BootWindowStatus struct {
 	// SecretWritten is set by the write that ends the open, once the window
 	// was admitted and its Secret written, and stays set. A window without
@@ -161,6 +162,10 @@ type BootWindowStatus struct {
 	// field drops it when it writes the window, and that write must still be
 	// able to close the window.
 	BootEntries *BootEntries `json:"bootEntries,omitempty"`
+	// UnplannedDisk is the device that stopped an erase that failed with
+	// erase-disk-unplanned: a disk the erase's plan does not name. It stands
+	// beside Erase for the reason BootEntries does.
+	UnplannedDisk *UnplannedDisk `json:"unplannedDisk,omitempty"`
 	// ReportPhase is set only on a window that requires a disk boot, and
 	// never goes backwards. Empty on such a window reads as
 	// AwaitingDiskBoot. DiskBootObserved records that the worker confirmed
@@ -293,6 +298,29 @@ type ErasedDisk struct {
 	Samples       int32  `json:"samples,omitempty"`
 	WrittenBytes  int64  `json:"writtenBytes"`
 	VerifiedBytes int64  `json:"verifiedBytes"`
+}
+
+// DiskTransport is how an unplanned disk is attached, as far as the installer
+// can tell.
+type DiskTransport string
+
+const (
+	DiskTransportNVMe DiskTransport = "NVMe"
+	DiskTransportSATA DiskTransport = "SATA"
+	DiskTransportUSB  DiskTransport = "USB"
+)
+
+// UnplannedDisk is a device the installer found that an erase's plan does not
+// name. Device is its kernel name, a block device such as sda or an NVMe
+// controller that shows no namespace. SizeBytes is absent when the installer
+// read no size. Serial, Model and Vendor are what the kernel shows.
+type UnplannedDisk struct {
+	Device    string        `json:"device"`
+	SizeBytes int64         `json:"sizeBytes,omitempty"`
+	Serial    string        `json:"serial,omitempty"`
+	Model     string        `json:"model,omitempty"`
+	Vendor    string        `json:"vendor,omitempty"`
+	Transport DiskTransport `json:"transport,omitempty"`
 }
 
 // BootEntriesOutcome is how the cleanup of Fleet's boot entries ended: Clean

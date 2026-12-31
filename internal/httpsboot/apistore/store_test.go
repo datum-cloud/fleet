@@ -389,6 +389,7 @@ func TestStoreAgainstAPIServer(t *testing.T) {
 	})
 
 	t.Run("a process that does not know the boot entries can close their window", func(t *testing.T) { olderProcessClosesTheWindow(t, c) })
+	t.Run("a process that does not know the unplanned disk can close its window", func(t *testing.T) { olderProcessClosesTheRefusedWindow(t, c) })
 
 	t.Run("a store that has not loaded its state says so", func(t *testing.T) {
 		store, err := New(c.endpoint, Options{Namespace: c.namespace(t)})

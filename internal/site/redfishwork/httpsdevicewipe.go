@@ -810,11 +810,22 @@ func (k HTTPSDeviceWipe) awaitErased(ctx context.Context, work *site.Work, core 
 }
 
 func (k HTTPSDeviceWipe) failed(work *site.Work, plan releasePlan, status httpsboot.WindowStatus) error {
-	code := installerCode(status.Erase.Code)
+	code := installerCode(status.Erase.Code) + unplannedDisk(status)
 	if status.Erase.AuthorizedAt == nil {
 		return &site.Cause{Message: "the installer refused the erase: " + code + "; " + unauthorized(plan)}
 	}
 	return k.partly(work, plan, status, "the installer stopped the erase: "+code)
+}
+
+// unplannedDisk names the device that stopped an erase with
+// erase-disk-unplanned, when the endpoint recorded it. An endpoint or an
+// installer from before the record leaves it out.
+func unplannedDisk(status httpsboot.WindowStatus) string {
+	disk := status.UnplannedDisk
+	if disk == nil || status.Erase.Code != httpsboot.EraseCodeUnplanned || disk.Validate() != nil {
+		return ""
+	}
+	return " (" + disk.Describe() + ")"
 }
 
 // unauthorized says what an erase that was never authorized left erased. The

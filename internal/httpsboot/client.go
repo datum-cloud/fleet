@@ -144,6 +144,7 @@ func (c *EvidenceClient) sendRefusable(ctx context.Context, method, path string,
 		request.Header.Set(WindowFieldsHeader, WindowFieldConfigTaken)
 		request.Header.Add(WindowFieldsHeader, WindowFieldBootEntries)
 		request.Header.Add(WindowFieldsHeader, WindowFieldInstallerLastStatus)
+		request.Header.Add(WindowFieldsHeader, WindowFieldUnplannedDisk)
 	}
 	response, err := c.client.Do(request)
 	if err != nil {

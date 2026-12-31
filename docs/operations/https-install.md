@@ -1220,7 +1220,7 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 
 | Code | What happened | Was a drive written |
 |---|---|---|
-| `erase-disk-unplanned` | The server has a disk the wipe does not plan | Not at the start. A disk that appears later also stops the erase, and the message then counts the finished drives |
+| `erase-disk-unplanned` | The server has a disk the wipe does not plan. The message names it; see [a disk the wipe does not plan](#a-disk-the-wipe-does-not-plan) | Not at the start. A disk that appears later also stops the erase, and the message then counts the finished drives |
 | `erase-disk-size` | A planned disk has another size than the plan | As above |
 | `erase-capacity-unallocated` | A planned drive has capacity outside every namespace, which a deleted namespace can leave holding data | As above |
 | `erase-namespaces-hidden` | A planned drive has a namespace the erase does not cover: allocated and not attached, or attached with no disk the server shows | As above |
@@ -1234,6 +1234,36 @@ apply too: `wipe-disk-absent` is a planned disk the server does not have, and
 | `erase-revoked` | The window closed or the endpoint refused a report. The installer does not post this one, so only the console shows it | Perhaps |
 | `erase-endpoint-silent` | The endpoint took no report for 30 minutes | Yes |
 | `erase-time-limit` | The time the cleaning policy allows ran out | Yes |
+
+### A disk the wipe does not plan
+
+The wipe plans the drives the BMC reports. When the installer finds another
+disk, it erases nothing and names the disk in the `DeviceWipe` message, for
+example:
+
+```text
+the installer refused the erase: erase-disk-unplanned (sda, sata, 240057409536 bytes, serial "SYNTH0001", model "ATA Example SSD"); no drive was erased
+```
+
+The name is the kernel's (`sda`, `nvme2n1`), then whatever the kernel shows:
+how the disk is attached, its size, serial and model. The boot endpoint logs
+the same detail with the `erase-status` event, under `disk`, `diskSizeBytes`,
+`diskSerial`, `diskModel`, `diskVendor` and `diskTransport`. A message with
+the code alone comes from an installer or an endpoint that does not record the
+disk.
+
+Then do one of these, and wipe again:
+
+- **The disk holds customer data**, such as a data drive the BMC does not
+  report: get it into what the wipe plans. The plan holds the drives in the
+  server's inventory, so make the BMC report the drive and let discovery read
+  it again, and check that the cleaning policy covers it.
+- **The disk is not part of the server**, such as a USB stick (`usb`) or an
+  M.2 boot drive left from a build: remove it, or turn it off in the firmware
+  setup.
+
+An NVMe name with no size, such as `nvme3`, is a controller that shows no
+namespace. Treat it as a drive the wipe cannot see into.
 
 ### Drives behind a RAID controller
 
