@@ -1437,6 +1437,40 @@ endpoint. They do not qualify a server or a cluster.
   assignment naming another cell and one below the Device's stored fence.
   The site starts neither, leaves its store unchanged and writes no result.
 
+## Checking power settings before an upgrade
+
+From v0.1.21 a Machine's `spec.powerState` is a lasting setting. Earlier
+releases applied each change to it once. A value stored on such a release
+becomes lasting when the manager is upgraded, so an old `Off` on a server that
+an install has since turned on forces that server off at its first current
+reading. An old `On` powers a stopped server on in the same way.
+
+Before you upgrade a manager from v0.1.20 or earlier, list the Machines whose
+setting differs from their server's power. Run this against every project that
+has Machines:
+
+```sh
+kubectl get machines.metal.datumapis.com -A -o json | jq -r '
+  .items[] | select((.spec.powerState // "") != "" and .spec.powerState != .status.power.state) |
+  [.metadata.namespace, .metadata.name, .spec.powerState, .status.power.state // "Unknown"] | @tsv'
+```
+
+No output means that no setting differs from the last reading. A reading can be
+old, and `Unknown` means that there is none, so confirm those servers' power
+another way.
+
+For each Machine listed, ask its owner which state they want, and have them do
+one of these before the upgrade:
+
+- To keep the server as it is, clear `spec.powerState`. Fleet then leaves its
+  power alone.
+- To have Fleet hold a state, set `spec.powerState` to it. The older release
+  may act on that change at once.
+
+An [adopted Machine](../development/device-custody.md#device-power-operations)
+whose owner has not changed the value since the bind can appear in the list.
+Fleet does not act on that value.
+
 ## Checking the coordinator after an upgrade
 
 After you upgrade the manager, check that its custody coordinator works. It
