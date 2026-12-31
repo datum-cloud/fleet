@@ -144,6 +144,15 @@ describe('toCatalogOffering', () => {
     expect(offering.profiles[0]).toMatchObject({ name: 'gone', published: false });
   });
 
+  it('reads the Locations a class has servers in, sorted and once each', () => {
+    const offering = toCatalogOffering(
+      { metadata: { name: 'c' }, status: { resolvedClass: { profilePolicy: { allowedProfiles: [] }, locations: [{ name: 'ex-west-1' }, { name: 'ex-central-1' }, { name: 'ex-west-1' }] } } },
+      []
+    );
+    expect(offering.locations).toEqual(['ex-central-1', 'ex-west-1']);
+    expect(toCatalogOffering({ metadata: { name: 'c' } }, []).locations).toEqual([]);
+  });
+
   it('reports a failed resolution without its message', () => {
     const offering = toCatalogOffering(
       {

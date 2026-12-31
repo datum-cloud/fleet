@@ -75,15 +75,6 @@ const MACHINES_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/machines`;
 const INSTALLATIONS_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/installations`;
 const IMAGES_PATH = `${METAL_API}/namespaces/${MACHINE_NAMESPACE}/machineimages`;
 
-/** The only location offered for now. */
-export const DEFAULT_LOCATION = 'us-central-1';
-
-/**
- * Where a project can deploy. Neither a MachineClass nor a MachineOffering
- * publishes its locations yet, so every class offers the one default.
- */
-export const DEPLOY_LOCATIONS: readonly string[] = [DEFAULT_LOCATION];
-
 function getProjectScopedBase(projectId: string): string {
   return `/api/proxy/apis/resourcemanager.miloapis.com/v1alpha1/projects/${encodeURIComponent(projectId)}/control-plane`;
 }

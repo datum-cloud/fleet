@@ -1,6 +1,5 @@
 import { Eyebrow } from './fact';
 import { Dot } from './machine-status';
-import { DEPLOY_LOCATIONS } from '../lib/api';
 import type { CatalogOffering, CatalogProfile } from '../types';
 import { Button } from '@datum-cloud/datum-ui/button';
 import { Icon } from '@datum-cloud/datum-ui/icons';
@@ -20,17 +19,17 @@ export const optionKey = (o: Pick<DeployOption, 'className' | 'location'> & { pr
 /** Class, profile and location, as every choice names them. */
 export const optionLabel = (o: DeployOption) => `${o.profile.name} · ${o.className} · ${o.location}`;
 
-/** Every published profile of every available class in every location, in catalog order. */
-export function deployOptions(
-  offerings: CatalogOffering[] | undefined,
-  locations: readonly string[] = DEPLOY_LOCATIONS
-): DeployOption[] {
+/** A class that can be deployed from: resolved, with a Location that has servers. */
+const deployable = (o: CatalogOffering) => o.available && o.locations.length > 0;
+
+/** Every published profile of every deployable class in each of its Locations, in catalog order. */
+export function deployOptions(offerings: CatalogOffering[] | undefined): DeployOption[] {
   return (offerings ?? [])
-    .filter((o) => o.available)
+    .filter(deployable)
     .flatMap((o) =>
       o.profiles
         .filter((p) => p.published)
-        .flatMap((profile) => locations.map((location) => ({ className: o.className, profile, location })))
+        .flatMap((profile) => o.locations.map((location) => ({ className: o.className, profile, location })))
     );
 }
 
@@ -101,10 +100,13 @@ export function ProfileCard({
 // in the grid, so a missing publication isn't silent. The reason is in the
 // tooltip and the accessible name; Fleet's condition message is never shown.
 export function UnavailableCard({ offering }: { offering: CatalogOffering }) {
-  const word = offering.failed ? 'Unavailable' : 'Setting up';
+  const unplaced = offering.available && offering.locations.length === 0;
+  const word = offering.failed ? 'Unavailable' : unplaced ? 'No servers' : 'Setting up';
   const reason = offering.failed
     ? `${offering.className} can't be deployed from.`
-    : `${offering.className} isn't ready to deploy from yet.`;
+    : unplaced
+      ? `${offering.className} has no servers you can deploy yet.`
+      : `${offering.className} isn't ready to deploy from yet.`;
   return (
     <Tooltip message={reason}>
       <div
@@ -118,7 +120,7 @@ export function UnavailableCard({ offering }: { offering: CatalogOffering }) {
           <span className="min-w-0 flex-1 truncate font-mono font-semibold">{offering.className}</span>
         </span>
         <span className="flex items-center gap-2">
-          <Dot tone={offering.failed ? 'danger' : 'warning'} />
+          <Dot tone={offering.failed ? 'danger' : unplaced ? 'muted' : 'warning'} />
           {word}
         </span>
       </div>
@@ -135,7 +137,7 @@ export function ProfileGrid({
   onDeploy: (option: DeployOption) => void;
 }) {
   const options = deployOptions(offerings);
-  const blocked = offerings.filter((o) => !o.available);
+  const blocked = offerings.filter((o) => !deployable(o));
   if (options.length === 0 && blocked.length === 0) return null;
   return (
     <div className="fleet-profile-grid">

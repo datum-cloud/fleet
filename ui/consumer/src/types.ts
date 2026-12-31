@@ -212,6 +212,8 @@ export interface CatalogOffering {
   failed: boolean;
   powerControl: boolean;
   profiles: CatalogProfile[];
+  /** The Locations the class has servers in for this project, sorted. */
+  locations: string[];
 }
 
 // Every class is the provider publisher's view of an offering, and is only
@@ -234,6 +236,7 @@ export function toCatalogOffering(
     available,
     failed,
     powerControl: !!access?.powerControl,
+    locations: [...new Set((resolved?.locations ?? []).map(({ name }) => name).filter(Boolean))].sort(),
     profiles: (policy?.allowedProfiles ?? []).map(({ name }) => {
       const profile = byName.get(name);
       return profile
