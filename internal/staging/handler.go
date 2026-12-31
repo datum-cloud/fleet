@@ -578,9 +578,10 @@ func (h Handler) observed(ctx context.Context, record *fleetv1.MachineAllocation
 	if string(device.UID) != record.Labels[fleetv1.LabelDeviceUID] || device.Spec.BMC == nil {
 		return false, nil
 	}
+	// An edit to spec.addresses alone leaves discovery's evidence current.
 	current := func(kind string) bool {
-		found := apiMeta.FindStatusCondition(device.Status.Conditions, kind)
-		return found != nil && found.Status == metav1.ConditionTrue && found.ObservedGeneration == device.Generation
+		found := inventory.CurrentCondition(device, kind)
+		return found != nil && found.Status == metav1.ConditionTrue
 	}
 	return current(inventory.ConditionDiscovered) && current(inventory.ConditionIdentityMatched), nil
 }

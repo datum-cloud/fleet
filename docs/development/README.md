@@ -1137,9 +1137,31 @@ inventory source records them, each in canonical CIDR form with host bits, its
 family, an optional source interface name and a primary mark. The importer is
 its only writer. Unlike identity it is mutable, so a renumbering in the source
 updates it. CEL accepts at most 32 addresses, each once, requires the family to
-match the address, and allows at most one primary per family. Like any Device
-spec change, an update moves the Device's generation, so BMC discovery reads
-the server again before custody admits new work on it.
+match the address, and allows at most one primary per family.
+
+An address edit moves the Device's generation like any spec change, but it
+does not make discovery evidence stale. Host addresses say nothing about the
+server's identity, hardware or BMC. BMC discovery records in
+`status.observedSpec` the generation its conditions were computed against
+and a SHA-256 digest of every spec field except `addresses`. A reader takes a
+Device condition as current when it is at the Device's generation, or at the
+recorded generation while the current spec has the same digest. Discovery
+carries such conditions to the new generation on its next pass without
+reading the BMC. The adopted Machine's `Ready`, custody admission, the BMC
+recovery and server status verdicts, and UUID completion evidence all use
+that rule. An edit to any other field changes the digest, alone or together
+with the addresses, so the evidence stays stale until the next BMC read,
+which comes at the discovery interval. A later address edit does not make it
+current again. A status that an earlier discovery wrote has no
+`observedSpec`, and discovery records it on its next pass when the
+conditions are at the Device's generation. An address edit before then is
+stale as before, so roll out discovery before the importer first fills the
+addresses. The Device CRD must reach the API server with discovery or before
+it: an older schema prunes `observedSpec`, and address edits stay stale. The
+staff portal compares generations itself and does not compute the digest.
+Discovery reconciles on the Device's update event and writes the carried
+conditions before any BMC read that pass would make, so the portal catches
+up within seconds.
 No metal role grants inventory access.
 
 The staff portal plugin's Inventory tab pages through the nine kinds with Go

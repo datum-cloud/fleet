@@ -791,9 +791,11 @@ Machine, and Fleet still starts nothing on it by itself.
   true, `NetworkReady` true and the declared hardware. It reports `Ready`
   true with reason `Adopted`, phase `Ready`, only while the latest BMC
   discovery attempt of the server succeeded (`Discovered` true) and
-  matched the server's identity (`IdentityMatched` true), both at the
-  Device's current generation. Otherwise it reports `Ready` unknown with
-  reason `AdoptedUnobserved`, phase `Pending`. Fleet did not install the
+  matched the server's identity (`IdentityMatched` true), both current for
+  the Device: at its generation, or at the one discovery recorded when only
+  `spec.addresses` changed since (see
+  [address edits](README.md#physical-inventory-subset)). Otherwise it
+  reports `Ready` unknown with reason `AdoptedUnobserved`, phase `Pending`. Fleet did not install the
   workload the server runs and does not vouch for it; the reason says so,
   and `Ready` says only that Fleet can see the server.
 
@@ -1639,9 +1641,10 @@ operation. Admission refuses:
   its permission check therefore replaces nothing, and staff requests, whose
   rows never queue, never replace one another.
 - **Current identity (O9).** Identity is current when BMC discovery reports
-  `IdentityMatched` true for the Device's current generation, its last complete
-  inventory read is at most two hours old (twice the default discovery
-  interval), and it recorded the BMC key at the current endpoint. Admission
+  `IdentityMatched` true for the Device's current generation, or for the
+  generation it recorded when only `spec.addresses` changed since, its last
+  complete inventory read is at most two hours old (twice the default
+  discovery interval), and it recorded the BMC key at the current endpoint. Admission
   check 6 compares the observed key digest across Devices that are not
   retired. A list of Devices that fails decides nothing: the operation waits
   and is checked again. The snapshot carries the observed digest, and the site worker must

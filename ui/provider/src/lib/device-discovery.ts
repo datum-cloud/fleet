@@ -79,11 +79,14 @@ export const DISCOVERY_MAX_AGE_MS = 2 * 3_600_000;
 const ageWords = (ms: number) => ms < 3_600_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : ms < 2 * 86_400_000 ? `${Math.floor(ms / 3_600_000)} h` : `${Math.floor(ms / 86_400_000)} d`;
 
 /**
- * Why discovery that did not fail is still not current, by the rule Fleet's
- * capacity projector applies (DiscoveryCurrent in
- * internal/custody/coordinator.go): identity matched at the current
- * generation, a hardware read within DISCOVERY_MAX_AGE_MS, and the BMC key
- * recorded at the current endpoint. Undefined when it is current.
+ * Why discovery that did not fail is still not current: identity matched at
+ * the current generation, a hardware read within DISCOVERY_MAX_AGE_MS, and
+ * the BMC key recorded at the current endpoint. Undefined when it is current.
+ * Fleet's capacity projector applies the same rule (DiscoveryCurrent in
+ * internal/custody/coordinator.go) except that it also accepts a match from
+ * before an edit to spec.addresses alone, by a digest of the spec it does
+ * not port here. Discovery reconciles on that edit and moves the match to the
+ * new generation within seconds, so this rule lags it only that long.
  */
 export function discoveryStale(device: Device, now = Date.now()): DiscoveryProblem | undefined {
   if (!device.spec.bmc?.endpoint || !device.spec.identity.systemUUID) {

@@ -91,6 +91,11 @@ the Device's `spec.addresses`, and the Machine status writers copy them to
 server. `status.network` is separate and reports attachments a network owner
 made; nothing fills it from inventory.
 
+An address edit moves the Device's generation but leaves BMC discovery's
+evidence current: discovery records a digest of every other spec field with
+the generation it read, and readers of that evidence accept it while only the
+addresses changed. Any other spec edit still needs a new BMC read.
+
 Metal is the common public contract, independent of provider implementation.
 Fleet is optional for fulfillment. Allocations retain accepted offering identity,
 contract/profile and installation/management capabilities. Catalog or assignment

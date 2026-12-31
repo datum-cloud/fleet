@@ -525,7 +525,10 @@ func withCode(table map[string]finding, reason string) (finding, bool) {
 
 // discoveryCause ports discoveryCause (device-discovery.ts): the first
 // failing discovery condition, else why the evidence is stale, else a check
-// that has not caught up.
+// that has not caught up. Unlike the portal, it takes the identity match as
+// current by inventory.ConditionCurrent, so it also accepts a match from
+// before an address-only edit. The portal requires the Device's generation
+// and catches up on discovery's pass for the edit's update event.
 func discoveryCause(device *inventory.Device, in Inputs) finding {
 	if f, ok := discoveryProblem(device, in); ok {
 		return f
@@ -762,8 +765,8 @@ func discoveryStale(device *inventory.Device, in Inputs) (finding, bool) {
 	if f, ok := bmcNotRecorded(device); ok {
 		return f, true
 	}
-	matched := apiMeta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	if matched == nil || matched.Status != metav1.ConditionTrue || matched.ObservedGeneration != device.Generation {
+	matched := inventory.CurrentCondition(device, inventory.ConditionIdentityMatched)
+	if matched == nil || matched.Status != metav1.ConditionTrue {
 		return stale("IdentityNotChecked", "Discovery has not matched the hardware to this version of the record.")
 	}
 	discovery := device.Status.Discovery

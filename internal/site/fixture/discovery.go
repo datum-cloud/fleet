@@ -84,6 +84,10 @@ func DiscoverPower(ctx context.Context, api client.Client, enrollment Enrollment
 		}
 		apiMeta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: metav1.ConditionTrue, Reason: "FixtureEnrollment", Message: "Synthetic discovery from the simulator site's enrollment.", ObservedGeneration: device.Generation})
 		apiMeta.SetStatusCondition(&device.Status.Conditions, metav1.Condition{Type: inventory.ConditionIdentityMatched, Status: status, Reason: reason, Message: "Synthetic discovery from the simulator site's enrollment.", ObservedGeneration: device.Generation})
+		// As BMC discovery does, record the spec these conditions describe,
+		// so an edit to spec.addresses alone leaves them current.
+		device.Status.ObservedGeneration = device.Generation
+		device.Status.ObservedSpec = &inventory.ObservedSpec{Generation: device.Generation, SHA256: inventory.EvidenceSpecSHA256(&device.Spec)}
 		if err := api.Status().Update(ctx, device); err != nil {
 			failed = errors.Join(failed, err)
 		}

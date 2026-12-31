@@ -174,9 +174,9 @@ func (r *Recovery) Recover(ctx context.Context, devices []inventory.Device) erro
 }
 
 func State(device *inventory.Device) string {
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered)
+	condition := inventory.CurrentCondition(device, inventory.ConditionDiscovered)
 	switch {
-	case condition == nil || condition.ObservedGeneration != device.Generation:
+	case condition == nil:
 		return stateUnread
 	case condition.Status == metav1.ConditionTrue:
 		return stateHealthy

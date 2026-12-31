@@ -6,7 +6,6 @@ import (
 	"time"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -26,8 +25,8 @@ func ObservedCompletionUUID(device *inventory.Device, now time.Time) (string, er
 		return "", errors.New("latest attempt must have freshly observed the server at the current endpoint")
 	}
 	for _, kind := range []string{inventory.ConditionAuthenticated, inventory.ConditionDiscovered, inventory.ConditionIdentityMatched, inventory.ConditionPublicKeyUnique} {
-		condition := meta.FindStatusCondition(device.Status.Conditions, kind)
-		if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
+		condition := inventory.CurrentCondition(device, kind)
+		if condition == nil || condition.Status != metav1.ConditionTrue {
 			return "", errors.New("missing current discovery condition: " + kind)
 		}
 	}

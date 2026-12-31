@@ -1326,8 +1326,8 @@ func DiscoveryCurrent(device *inventory.Device, now time.Time, maxAge time.Durat
 // IdentityMismatched reports that discovery found the BMC reporting another
 // identity than the Device records at its current generation.
 func IdentityMismatched(device *inventory.Device) bool {
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	return condition != nil && condition.Status == metav1.ConditionFalse && condition.ObservedGeneration == device.Generation
+	condition := inventory.CurrentCondition(device, inventory.ConditionIdentityMatched)
+	return condition != nil && condition.Status == metav1.ConditionFalse
 }
 
 func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Duration) *Refusal {
@@ -1337,8 +1337,9 @@ func identityRefusal(device *inventory.Device, now time.Time, maxAge time.Durati
 	if IdentityMismatched(device) {
 		return refuse(ReasonDeviceIdentityMismatch, "discovery found that the BMC reports another identity than the Device records")
 	}
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionIdentityMatched)
-	if condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != device.Generation {
+	// An edit to spec.addresses alone keeps the match current.
+	condition := inventory.CurrentCondition(device, inventory.ConditionIdentityMatched)
+	if condition == nil || condition.Status != metav1.ConditionTrue {
 		return undecided(ReasonDiscoveryNotCurrent, "waiting for discovery to match the Device identity at its current generation")
 	}
 	discovery := device.Status.Discovery

@@ -194,6 +194,58 @@ func TestAdmissionPreconditions(t *testing.T) {
 		e.requireUntouched(device.Name, fence)
 	})
 
+	t.Run("5: an edit to the addresses alone keeps discovery current", func(t *testing.T) {
+		addresses := []inventory.DeviceAddress{{Address: "203.0.113.10/24", Family: inventory.AddressFamilyIPv4, Primary: true}}
+		// edited discovers a fresh Device, records the spec discovery read
+		// as discovery does, and then edits the spec with no BMC read.
+		edited := func(t *testing.T, e *env, edit func(*inventory.Device)) *inventory.Device {
+			t.Helper()
+			device := fresh()
+			if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), device); err != nil {
+				t.Fatal(err)
+			}
+			device.Status.ObservedSpec = &inventory.ObservedSpec{Generation: device.Generation, SHA256: inventory.EvidenceSpecSHA256(&device.Spec)}
+			if err := e.admin.Status().Update(e.ctx, device); err != nil {
+				t.Fatal(err)
+			}
+			before := device.Generation
+			edit(device)
+			if err := e.admin.Update(e.ctx, device); err != nil {
+				t.Fatal(err)
+			}
+			if device.Generation == before {
+				t.Fatalf("the edit left generation %d", before)
+			}
+			return device
+		}
+		for name, edit := range map[string]func(*inventory.Device){
+			"first addresses": func(d *inventory.Device) { d.Spec.Addresses = addresses },
+		} {
+			e := e.sub(t)
+			device := edited(t, e, edit)
+			operation := e.staffOp(device, "ok")
+			e.settle(device.Name)
+			e.requirePhase(operation, ops.PhaseAdmitted, "")
+			if active := e.custody(device.Name).Spec.ActiveOperation; active == nil || active.Snapshot.DeviceGeneration != device.Generation {
+				t.Fatalf("%s: active = %+v", name, active)
+			}
+		}
+		for name, edit := range map[string]func(*inventory.Device){
+			"addresses and the asset tag": func(d *inventory.Device) { d.Spec.Addresses, d.Spec.AssetTag = addresses, "asset-0001" },
+			"only the asset tag":          func(d *inventory.Device) { d.Spec.AssetTag = "asset-0001" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := e.sub(t)
+				device := edited(t, e, edit)
+				fence := e.custody(device.Name).Spec.Fence
+				operation := e.staffOp(device, "ok")
+				e.settle(device.Name)
+				e.requirePhase(operation, ops.PhasePending, ReasonDiscoveryNotCurrent)
+				e.requireUntouched(device.Name, fence)
+			})
+		}
+	})
+
 	t.Run("6: an installation of a Device that shares its BMC key is refused", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh()

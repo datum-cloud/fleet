@@ -11,7 +11,6 @@ import (
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -224,8 +223,8 @@ func slowest(drives []ops.PlannedDrive) time.Duration {
 // BMCFault returns why discovery could not read the Device's BMC as the
 // Device now stands, or nothing when it read the BMC or has not tried.
 func BMCFault(device *inventory.Device) string {
-	condition := meta.FindStatusCondition(device.Status.Conditions, inventory.ConditionDiscovered)
-	if condition == nil || condition.ObservedGeneration != device.Generation || condition.Status == metav1.ConditionTrue {
+	condition := inventory.CurrentCondition(device, inventory.ConditionDiscovered)
+	if condition == nil || condition.Status == metav1.ConditionTrue {
 		return ""
 	}
 	return condition.Reason
