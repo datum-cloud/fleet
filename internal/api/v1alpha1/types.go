@@ -567,8 +567,8 @@ type PowerStatus struct {
 	// that matches, or by a cleared or changed setting.
 	PendingSince *metav1.Time `json:"pendingSince,omitempty"`
 	// BootOverride is the server's boot override, from the same discovery
-	// read as the power reading. It is absent when that read reported none,
-	// or when no discovery read counts.
+	// read as the power reading. It is absent when that read reported none
+	// or an unknown Enabled value, or when no discovery read counts.
 	BootOverride *BootOverrideStatus `json:"bootOverride,omitempty"`
 }
 
