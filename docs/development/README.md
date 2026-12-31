@@ -922,7 +922,9 @@ refusal by its `completedAt`. An attempt after the current install that may have
 changed the disk makes the OS `Unknown` until an install succeeds. A deleted
 Machine reads `Erasing` while its allocation holds the server or its
 `status.release.erase` is set. When custody's current install and
-`currentInstallationRef` differ, it writes nothing. A change of an
+`currentInstallationRef` differ, it writes nothing. One exception: when
+the Installation of custody's current install is gone before the Machine named
+it, the state is reported without `current`. A change of an
 Installation's phase, result or resolved image wakes its Machine.
 
 The component identities are separate: the Metal provider creates allocations

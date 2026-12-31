@@ -232,7 +232,7 @@ written. The logic of what to offer is in `src/installs.ts`.
 | Existing system | "Existing system" | None |
 | Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | None |
 | Installing, Reinstalling | The image, the time so far and the five steps, with the server's last report, the deadline and the stalled marker. Before the first step, the Ready condition's sentence. A reinstall of the same image says "1 Dec → 15 Dec build", of another "Replaces Debian 12" | None |
-| Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only | Reinstall |
+| Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only. Without an image, build or time when Fleet can't name the install that put it there | Reinstall |
 | OS unknown | An amber chip: an attempt may have changed the disk | Reinstall |
 | Erasing | The time so far and the four erase steps from `status.release.erase.step`, then "Disks erased" only once the step is gone and every drive reads Erased | None |
 
@@ -255,7 +255,7 @@ beside the state say the ending instead (**Last install failed** and so on).
   disk", from the drive the Machine reports as its boot disk. A reinstall's line
   is amber: "Replaces Debian 12 (1 Dec build) and erases the 960 GB boot
   disk", or "Erases whatever is on the 960 GB boot disk" while the OS is
-  unknown, and its button is a danger button. "Other drives are left as they
+  unknown or installed without a named install, and its button is a danger button. "Other drives are left as they
   are" follows on a server with more drives, and "Powers on to install, then
   turns off again" while power is set to Off. Reinstall and Try again fill in
   the last image and keys. Each creates a new Installation.
