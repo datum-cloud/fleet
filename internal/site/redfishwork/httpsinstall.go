@@ -2868,16 +2868,16 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan install
 	case err != nil:
 		return redfish.BootSettings{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
-	end := k.now().Add(k.settle())
-	for reads := 1; ; reads++ {
+	watch := (&readOutage{now: k.now, within: bmcReadOutage}).settling(k.settle())
+	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
-		if err != nil {
+		if !watch.read(err) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
-		if !clearedRead(settings) {
+		if err == nil && !clearedRead(settings) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings did not stay restored; the override or URI came back"}
 		}
-		if reads >= 2 && !k.now().Before(end) {
+		if err == nil && watch.settled() {
 			return settings, nil
 		}
 		if err := sleep(ctx, k.poll()); err != nil {

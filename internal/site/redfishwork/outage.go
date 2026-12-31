@@ -47,3 +47,39 @@ func refusedForGood(err error) bool {
 	return errors.Is(err, redfish.ErrPinMismatch) || errors.Is(err, redfish.ErrUnauthorized) || errors.Is(err, redfish.ErrIdentity) ||
 		errors.Is(err, redfish.Status{Code: http.StatusNotImplemented})
 }
+
+// settling follows restored boot settings until they have read back as
+// restored for a whole window. A gap in the reads starts the window again,
+// once, and nothing restarts it past limit.
+type settling struct {
+	outage         *readOutage
+	window         time.Duration
+	end, limit     time.Time
+	reads          int
+	gap, restarted bool
+}
+
+func (o *readOutage) settling(window time.Duration) *settling {
+	end := o.now().Add(window)
+	return &settling{outage: o, window: window, end: end, limit: end.Add(window + o.within)}
+}
+
+// read counts a read that ended with err, and reports whether the wait may go
+// on after it.
+func (s *settling) read(err error) bool {
+	if !s.outage.passing(err) {
+		return false
+	}
+	if err != nil {
+		s.gap = true
+		return s.outage.now().Before(s.limit)
+	}
+	if s.gap && !s.restarted {
+		s.restarted, s.reads, s.end = true, 0, s.outage.now().Add(s.window)
+	}
+	s.reads++
+	return true
+}
+
+// settled reports whether the window passed with at least two reads in it.
+func (s *settling) settled() bool { return s.reads >= 2 && !s.outage.now().Before(s.end) }

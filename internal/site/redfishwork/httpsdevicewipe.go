@@ -55,7 +55,10 @@ type HTTPSDeviceWipe struct {
 	// the installer, for the BMC to list every planned drive behind a RAID
 	// controller and to run no task. It defaults to five minutes.
 	BMCListWait time.Duration
-	power       *wipePower
+	// RefusedRetry is how long after a refused login the worker reads a BMC
+	// erase task again, once. It defaults to one minute.
+	RefusedRetry time.Duration
+	power        *wipePower
 }
 
 var (

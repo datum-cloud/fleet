@@ -1392,7 +1392,9 @@ not end in time, or a monitor answers another code below 500, or 501. While a
 read gets no answer or another 5xx, the site reads again until the 25 minutes
 end, and sends no second erase. So a monitor that never answers anything but
 500 costs those 25 minutes, unless its path names a task the site can read
-instead. A wrong TLS key or a refused login fails the wipe at once. A task does
+instead. A wrong TLS key fails the wipe at once. After a refused login the site
+reads the task again a minute later, within the 25 minutes, and a second refusal
+before a read succeeds fails the wipe. A task does
 not name its server, so another system's identity fails the wipe at the next
 check of the server, once the task ended. Around each erase, the site repeats
 the checks of the drive and of the hold for up to 5 minutes when the BMC fails

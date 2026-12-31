@@ -11,6 +11,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/redfish"
+	"go.datum.net/fleet/internal/site"
 )
 
 func TestReadOutageIsBounded(t *testing.T) {
@@ -189,6 +190,32 @@ func TestHTTPSBootDiagnosticReadsAgainPastItsBound(t *testing.T) {
 	if result.Phase != ops.PhaseSucceeded || failed() != 1 || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInFailed ||
 		!strings.Contains(strings.Join(evidence.Mismatches, " "), "no complete loader delivery") {
 		t.Fatalf("%d reads failed, result %+v, evidence %+v", failed(), result, evidence)
+	}
+}
+
+// An install whose restored boot settings cannot be read once while they
+// settle reads them again, and sends the restore once. A refused login ends it.
+func TestHTTPSInstallSettlesPastAPassingError(t *testing.T) {
+	for _, status := range []int{http.StatusServiceUnavailable, http.StatusUnauthorized} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			r := newInstallRun(t)
+			reads := 0
+			failed := failSystemReads(r.bmc.lab, status, func() bool {
+				// The settle window's reads follow the restore's step.
+				journal, _ := r.runner.Store.Journal(device)
+				if slices.ContainsFunc(journal, func(entry site.Entry) bool { return entry.Step == stepInstallRestore && entry.State == site.StepDone }) {
+					reads++
+				}
+				return reads == 1
+			})
+			result, _ := r.run(t)
+			if failed() != 1 || (result.Phase == ops.PhaseSucceeded) != (status >= 500) {
+				t.Fatalf("%d reads failed, result %+v", failed(), result)
+			}
+			if patches, _ := r.bmc.counts(); status >= 500 && patches != 2 {
+				t.Fatalf("%d patches", patches)
+			}
+		})
 	}
 }
 

@@ -390,17 +390,95 @@ func TestAReleaseWipeChecksAgainAroundABMCErase(t *testing.T) {
 	}
 }
 
-// A refused login ends the wait at its first read, long before the time for
-// the BMC erases does.
-func TestAReleaseWipeStopsAtARefusedLogin(t *testing.T) {
+// One refused login is read past, a full RefusedRetry later. A second one
+// before a read succeeds ends the wait, and so does a first one with no time
+// left for another read. Each drive is sent one erase at most.
+func TestAReleaseWipeReadsOnceMoreAfterARefusedLogin(t *testing.T) {
+	const short = 300 * time.Millisecond
+	running, done := `{"TaskState":"Running"}`, `{"TaskState":"Completed","TaskStatus":"OK"}`
+	for name, tc := range map[string]struct {
+		codes  []int
+		retry  time.Duration
+		reads  int
+		proven bool
+	}{
+		"one refusal":                     {[]int{401, 200}, short, 2, true},
+		"refusals with an answer between": {[]int{401, 202, 401, 200}, short, 4, true},
+		"two refusals in a row":           {[]int{401, 401, 200}, short, 2, false},
+		"an error between the refusals":   {[]int{401, 503, 403, 200}, short, 3, false},
+		"no time left for one more read":  {[]int{401, 200}, time.Hour, 1, false},
+	} {
+		for _, uri := range []string{"/redfish/v1/TaskService/Tasks/", "/redfish/v1/TaskMonitors/"} {
+			t.Run(name+" of "+uri, func(t *testing.T) {
+				r, raid := newBMCReleaseTest(t)
+				r.worker.RefusedRetry = tc.retry
+				raid.answer = func(n int, _ string) (int, http.Header, string) {
+					return http.StatusAccepted, http.Header{"Location": {fmt.Sprintf("%s%d", uri, n+1)}}, ""
+				}
+				var mu sync.Mutex
+				var refused time.Time
+				early := false
+				raid.task = func(path string, read int) (int, string) {
+					code := http.StatusOK
+					if strings.HasSuffix(path, "/1") {
+						code = tc.codes[min(read, len(tc.codes)-1)]
+					}
+					mu.Lock()
+					defer mu.Unlock()
+					early = early || !refused.IsZero() && time.Since(refused) < tc.retry
+					refused = time.Time{}
+					switch code {
+					case http.StatusOK:
+						return code, done
+					case http.StatusAccepted:
+						if strings.Contains(path, "/Tasks/") {
+							code = http.StatusOK
+						}
+						return code, running
+					case http.StatusUnauthorized, http.StatusForbidden:
+						refused = time.Now()
+					}
+					return code, `{"error":{}}`
+				}
+				result := r.finish(t)
+				if tc.proven {
+					r.requireProven(t, result)
+				} else {
+					r.requireHeld(t, result, "may still be erasing")
+				}
+				posts, _ := raid.sent()
+				raid.mu.Lock()
+				reads := raid.reads[uri+"1"]
+				raid.mu.Unlock()
+				if want := map[bool]int{true: 2, false: 1}[tc.proven]; reads != tc.reads || len(posts) != want || early {
+					t.Fatalf("%d task reads, want %d; posts %v; read again too early %v; result %+v", reads, tc.reads, posts, early, result)
+				}
+			})
+		}
+	}
+}
+
+// A BMC that presents another key while the task runs ends the wait at once,
+// long before the time for the erases does.
+func TestAReleaseWipeStopsAtAnotherKey(t *testing.T) {
 	r, raid := newBMCReleaseTest(t)
-	raid.task = func(string, int) (int, string) { return http.StatusUnauthorized, `{"error":{}}` }
-	result := r.finish(t)
-	r.requireHeld(t, result, "may still be erasing")
+	other := newLab(t).server.TLS.Certificates
+	raid.task = func(string, int) (int, string) { return http.StatusOK, `{"TaskState":"Running"}` }
+	serve, server := r.bmc.extra, r.bmc.lab.server
+	r.bmc.extra = func(w http.ResponseWriter, req *http.Request) bool {
+		if strings.HasPrefix(req.URL.Path, "/redfish/v1/TaskService/Tasks/1") {
+			// The next request opens another connection.
+			server.TLS.Certificates = other
+			w.Header().Set("Connection", "close")
+		}
+		return serve(w, req)
+	}
+	started := time.Now()
+	r.requireHeld(t, r.finish(t), "could not be followed to its end")
 	raid.mu.Lock()
 	defer raid.mu.Unlock()
-	if reads := raid.reads["/redfish/v1/TaskService/Tasks/1"]; reads != 1 || len(raid.posts) != 1 {
-		t.Fatalf("%d task reads, posts %v, result %+v", reads, raid.posts, result)
+	if reads := raid.reads["/redfish/v1/TaskService/Tasks/1"]; reads != 1 || len(raid.posts) != 1 || time.Since(started) > 30*time.Second {
+		t.Fatalf("%d task reads, posts %v, after %s", reads, raid.posts, time.Since(started))
 	}
 }
 
@@ -1130,6 +1208,7 @@ func TestAReleaseWipePowersNoServerOffWhileTheBMCErases(t *testing.T) {
 				// It is read again until the wait ends.
 				r.worker.BMCEraseWait = 2 * time.Second
 			}
+			r.worker.RefusedRetry = 20 * time.Millisecond
 			raid.answer = func(int, string) (int, http.Header, string) {
 				return http.StatusAccepted, http.Header{"Location": {"/redfish/v1/TaskMonitors/m"}}, ""
 			}

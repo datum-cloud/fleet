@@ -593,34 +593,19 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
 	poll, _, _, _ := k.durations()
-	outage := k.readOutage()
-	end := k.now().Add(k.HTTPSBoot.settle())
-	limit := end.Add(k.HTTPSBoot.settle() + outage.within)
+	watch := k.readOutage().settling(k.HTTPSBoot.settle())
 	var settled settledBoot
 	var settings redfish.BootSettings
-	gap, restarted := false, false
 	for {
 		settings, err = connection.BMC.BootSettings(ctx, connection.System)
-		if !outage.passing(err) || (err != nil && !k.now().Before(limit)) {
+		if !watch.read(err) {
 			return redfish.BootSettings{}, settled, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
-		if err != nil {
-			gap = true
-			if err := sleep(ctx, poll); err != nil {
-				return redfish.BootSettings{}, settled, err
-			}
-			continue
-		}
-		// Nothing was read in a gap, so the settle window starts again after
-		// the first one. A later gap does not restart it.
-		if gap && !restarted {
-			restarted, settled.reads, end = true, 0, k.now().Add(k.HTTPSBoot.settle())
-		}
-		settled.reads++
-		if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {
+		settled.reads = watch.reads
+		if err == nil && (!redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder)) {
 			return settings, settled, &site.Cause{Message: "the boot settings after the restore differ from the record; BootOrder, BootNext or the override changed"}
 		}
-		if settled.reads >= 2 && !k.now().Before(end) {
+		if err == nil && watch.settled() {
 			break
 		}
 		if err := sleep(ctx, poll); err != nil {

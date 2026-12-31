@@ -34,8 +34,8 @@ var (
 	// completed with a Critical status.
 	ErrTaskFailed = errors.New("redfish: the BMC's erase task did not complete")
 	// ErrTaskUnreadable means the BMC answered for the task with no TaskState
-	// Fleet can read, or refused a read of its monitor, so its outcome is
-	// not known.
+	// Fleet can read, or its monitor is gone or not offered, so its outcome
+	// is not known.
 	ErrTaskUnreadable = errors.New("redfish: the BMC's erase task reports no readable state")
 )
 
@@ -278,14 +278,15 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // 501, is read through its task when its path names one. When that gives no
 // task, it returns the monitor's Status, which Unrenderable reports: the
 // error may be the BMC's own and pass, so the caller reads again until its
-// wait ends. Any other answer but 200, 202 or 204 wraps ErrTaskUnreadable: a
-// 404 or 410 says that the monitor is gone and not how the task ended. One
-// that answers 200 or 204 with a TaskState is read as a task. A monitor that
-// answers 200 or 204 with no TaskState is read through its task, when its
-// path names one under the TaskService; otherwise it wraps ErrTaskUnreadable,
-// so a reply that does not report the task completed never counts as an
-// erase. A failed read of that task returns its error, which the caller reads
-// again until its wait ends.
+// wait ends. A refused login returns an error that wraps ErrUnauthorized,
+// from the monitor or from its task. Any other answer but 200, 202 or 204
+// wraps ErrTaskUnreadable: a 404 or 410 says that the monitor is gone and not
+// how the task ended. One that answers 200 or 204 with a TaskState is read as
+// a task. A monitor that answers 200 or 204 with no TaskState is read through
+// its task, when its path names one under the TaskService; otherwise it wraps
+// ErrTaskUnreadable, so a reply that does not report the task completed never
+// counts as an erase. A failed read of that task returns its error, which the
+// caller reads again until its wait ends.
 func (c *Client) EraseTaskState(ctx context.Context, task EraseTask) (TaskOutcome, error) {
 	p, err := cleanPath(task.URI)
 	if err != nil || p != task.URI || !strings.HasPrefix(p, "/redfish/v1/") {
@@ -317,12 +318,19 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 		if !errors.As(err, &status) {
 			return TaskOutcome{}, err
 		}
+		if errors.Is(err, ErrUnauthorized) {
+			return TaskOutcome{}, err
+		}
 		if status.Code < 500 || status.Code == http.StatusNotImplemented {
 			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskUnreadable, status.Code)
 		}
 		if task, ok := monitoredTask(path); ok {
-			if state, status, taskErr := readTask(api, task); taskErr == nil && state != "" {
+			state, status, taskErr := readTask(api, task)
+			switch {
+			case taskErr == nil && state != "":
 				return taskOutcome(state, status)
+			case errors.Is(taskErr, ErrUnauthorized):
+				return TaskOutcome{}, taskErr
 			}
 		}
 		return TaskOutcome{}, err
