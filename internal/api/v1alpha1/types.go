@@ -646,7 +646,8 @@ const (
 	// ReasonPowerRefused: False. The request was refused.
 	ReasonPowerRefused = "Refused"
 	// ReasonPowerRetrying: False. The last attempt to apply powerState
-	// ended without the setting shown, and Fleet tries again.
+	// ended without the setting shown, or the server left it, and Fleet
+	// tries again.
 	ReasonPowerRetrying = "Retrying"
 	// ReasonPowerFailed: False. A restart ended without restarting the
 	// server.
