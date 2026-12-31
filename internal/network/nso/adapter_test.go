@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -108,6 +109,43 @@ func TestEnsureAdoptsOnlyFleetsOwnClaim(t *testing.T) {
 	}
 	if _, _, err := (Adapter{Client: api}).Ensure(ctx, allocation, machine, request, recorded); !errors.Is(err, network.ErrUnsupported) {
 		t.Fatalf("no attachment mode: %v", err)
+	}
+}
+
+// TestAnUnreportedConditionCarriesNoTime: the adapter gives a time only to a
+// condition NSO reported at the claim's generation, and that is NSO's own. A
+// made-up time would differ on every read, and each pass would write status.
+func TestAnUnreportedConditionCarriesNoTime(t *testing.T) {
+	ctx := context.Background()
+	adapter, api, allocation, machine, recorded := fixture(t)
+	request := machine.Spec.NetworkInterfaces[0]
+	if _, _, err := adapter.Ensure(ctx, allocation, machine, request, recorded); err != nil {
+		t.Fatal(err)
+	}
+	claim := &networkingv1.NetworkInterfaceClaim{}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: recorded.Claim.Namespace, Name: recorded.Claim.Name}, claim); err != nil {
+		t.Fatal(err)
+	}
+	then := metav1.NewTime(time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC))
+	claim.Status.Conditions = []metav1.Condition{
+		{Type: networkingv1.NetworkInterfaceClaimAllocated, Status: metav1.ConditionTrue, Reason: "Allocated", ObservedGeneration: claim.Generation, LastTransitionTime: then},
+		{Type: networkingv1.NetworkInterfaceClaimPrepared, Status: metav1.ConditionTrue, Reason: "Prepared", ObservedGeneration: claim.Generation + 1, LastTransitionTime: then},
+	}
+	observation, err := adapter.observe(ctx, machine, request, recorded, claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observation.Status.Conditions) != 3 {
+		t.Fatalf("conditions = %+v", observation.Status.Conditions)
+	}
+	for _, condition := range observation.Status.Conditions {
+		if condition.Type == networkingv1.NetworkInterfaceClaimAllocated {
+			if !condition.LastTransitionTime.Equal(&then) {
+				t.Errorf("%s time = %s, want NSO's %s", condition.Type, condition.LastTransitionTime, then)
+			}
+		} else if condition.Reason != "NotReported" || !condition.LastTransitionTime.IsZero() {
+			t.Errorf("%s = %+v, want NotReported without a time", condition.Type, condition)
+		}
 	}
 }
 
