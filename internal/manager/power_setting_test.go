@@ -311,6 +311,25 @@ func TestAnOpenReapplyStillWarns(t *testing.T) {
 	b.requireEvents(EventPowerApplied, EventPowerPending, EventPowerReapplied+":Off")
 }
 
+// TestAServerUnreadAfterItLeftItsSettingWarns stops reading a server that
+// left its setting after a success, so no operation opens. The warning comes
+// once the longest wait and ten minutes have passed since the success.
+func TestAServerUnreadAfterItLeftItsSettingWarns(t *testing.T) {
+	b := slip(t)
+	due := b.operations()[0].Status.FinishedAt.Add(allocation.LastSettingRetry + powerPendingAfter)
+	b.now = due.Add(-time.Second)
+	if wake := b.event().WakeAfter; wake != time.Second {
+		t.Fatalf("wake = %v, want the second to the warning", wake)
+	}
+	b.requireEvents(EventPowerApplied)
+	b.now = due
+	b.event()
+	b.now = due.Add(30 * time.Hour)
+	b.event()
+	b.requireOperations(1)
+	b.requireEvents(EventPowerApplied, EventPowerPending)
+}
+
 // TestARefusalKeepsPendingSince refuses the second attempt. The setting has
 // not been met since the first, so pendingSince stays, and goes once a
 // current reading shows the setting or the setting changes.

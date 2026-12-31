@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"go.datum.net/fleet/internal/allocation"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
 )
@@ -60,7 +61,7 @@ func powerEvents(ctx context.Context, live client.Reader, consumer client.Client
 	if before != nil && before.PendingSince != nil && power.PendingSince == nil && power.State == setting && power.ObservedAt != nil && actedOn(served, updated.Generation) {
 		powerEvent(ctx, live, consumer, updated, "applied", power.ObservedAt.Time, corev1.EventTypeNormal, EventPowerApplied, "Datum set the power to "+setting+".", nil, now)
 	}
-	if since := power.PendingSince; since != nil && !now.Before(since.Add(powerPendingAfter)) && !waitsAfterSuccess(served, now) {
+	if since := power.PendingSince; since != nil && !now.Before(powerWarningAt(served, since.Time)) {
 		powerEvent(ctx, live, consumer, updated, "pending", since.Time, corev1.EventTypeWarning, EventPowerPending, "The power setting "+setting+" has not taken effect for 10 minutes.", nil, now)
 	}
 	// An operation started this pass returns the server to a setting it had
@@ -81,24 +82,37 @@ func actedOn(served *servedPower, generation int64) bool {
 	return false
 }
 
-// waitsAfterSuccess reports a server that left its setting after an attempt
-// that worked, so the setting did take effect and only waits to be applied
-// again. An operation that has been open for powerPendingAfter ends that.
-func waitsAfterSuccess(served *servedPower, now time.Time) bool {
-	if served.Last == nil || served.Last.Status.Phase != ops.PhaseSucceeded {
-		return false
+// powerWarningAt is when a setting pending since the time given earns
+// PowerPending: after powerPendingAfter. A server that left its setting after
+// an attempt that worked did take the setting, and only waits to have it
+// applied again. The warning then waits until the success is older than the
+// longest retry wait and powerPendingAfter, or until the next operation has
+// been open for powerPendingAfter.
+func powerWarningAt(served *servedPower, since time.Time) time.Time {
+	at := since.Add(powerPendingAfter)
+	if served == nil || served.Last == nil || served.Last.Status.Phase != ops.PhaseSucceeded || served.Last.Status.FinishedAt == nil {
+		return at
 	}
-	pending := served.Pending()
-	return pending == nil || pending.Spec.ReadingAt == nil || now.Before(pending.Spec.ReadingAt.Add(powerPendingAfter))
+	held := served.Last.Status.FinishedAt.Add(allocation.LastSettingRetry + powerPendingAfter)
+	if pending := served.Pending(); pending != nil && pending.Spec.ReadingAt != nil {
+		if open := pending.Spec.ReadingAt.Add(powerPendingAfter); open.Before(held) {
+			held = open
+		}
+	}
+	if held.After(at) {
+		return held
+	}
+	return at
 }
 
 // reapplied reports a setting the server had and left by a change Datum did
 // not make, such as a shutdown from inside the OS. Either the condition last
 // read it as met at this generation, or the last attempt of this generation
 // succeeded, which still holds after the retry wait. No other operation may
-// have finished since: after Datum's own install it is not. The condition
-// says InProgress from the pass that starts the operation, so later passes
-// do not look the Event up again.
+// have finished since: after Datum's own install it is not. A later pass
+// looks the Event up again while the open operation's condition is not
+// InProgress, such as WaitingForOtherWork, WaitingForProvider or Unknown. It
+// finds the Event by name and records no second one.
 func reapplied(previous *fleetv1.Machine, served *servedPower, lastFinished *metav1.Time) bool {
 	stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
 	if stated == nil || stated.ObservedGeneration != previous.Generation {

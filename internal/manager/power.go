@@ -99,7 +99,7 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 		}
 	}
 	powerEvents(ctx, p.Live, p.Client, current, updated, served, read, now)
-	return Outcome{WakeAfter: powerWake(updated, read, now)}
+	return Outcome{WakeAfter: powerWake(updated, served, read, now)}
 }
 
 // sameCondition reports whether the stored condition already says what want
@@ -215,9 +215,9 @@ func keptPendingSince(previous, updated *fleetv1.Machine, fresh bool) *metav1.Ti
 }
 
 // powerWake is when the Machine must be handled again with no event to
-// announce it: when its reading turns stale, and when its setting has been
-// pending for the PowerPending warning.
-func powerWake(machine *fleetv1.Machine, read machinePower, now time.Time) time.Duration {
+// announce it: when its reading turns stale, and when its setting earns the
+// PowerPending warning.
+func powerWake(machine *fleetv1.Machine, served *servedPower, read machinePower, now time.Time) time.Duration {
 	var wake time.Duration
 	earliest := func(at time.Time) {
 		if wait := at.Sub(now); wait > 0 && (wake == 0 || wait < wake) {
@@ -228,7 +228,7 @@ func powerWake(machine *fleetv1.Machine, read machinePower, now time.Time) time.
 		earliest(read.reading.At.Add(fleetv1.PowerReadingStaleAfter + time.Second))
 	}
 	if power := machine.Status.Power; power != nil && power.PendingSince != nil {
-		earliest(power.PendingSince.Add(powerPendingAfter))
+		earliest(powerWarningAt(served, power.PendingSince.Time))
 	}
 	return wake
 }
