@@ -442,7 +442,7 @@ func describe(w httpsboot.Window) string {
 	text += " " + w.Opened.String() + " " + w.FetchExpires.String() + " " + w.ReportExpires.String() + " " + strconv.Quote(string(w.Request[:])) + " " + w.BootSHA256 + " " + w.CapabilitySHA256 + " " + w.TokenSHA256
 	text += " source=" + w.Source.String() + " taken=" + strconv.FormatBool(w.ConfigTaken) + " closed=" + strconv.FormatBool(w.Closed) + "@" + w.ClosedAt.String() + " phase=" + w.ReportPhase
 	text += " served=" + strconv.Quote(string(mustJSON(w.Served))) + " installer=" + string(mustJSON(w.Installer)) + " report=" + string(mustJSON(w.Report))
-	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn)) + " erase=" + string(mustJSON(w.Erase)) + " bootEntries=" + string(mustJSON(w.BootEntries))
+	text += " duplicates=" + strconv.Itoa(w.Duplicates) + " rejected=" + strconv.Itoa(w.Rejected) + " burnIn=" + string(mustJSON(w.BurnIn)) + " erase=" + string(mustJSON(w.Erase)) + " bootEntries=" + string(mustJSON(w.BootEntries)) + " unplannedDisk=" + string(mustJSON(w.UnplannedDisk))
 	return text
 }
 
@@ -581,6 +581,7 @@ func windowsKeepEveryField(t *testing.T, store httpsboot.WindowStore) {
 		t.Fatal(err)
 	}
 	*w.Erase = httpsboot.EraseStatus{Run: "0011223344556677", State: httpsboot.InstallerFailed, Code: "erase-disk-unplanned", LastStatusAt: stamp(Now.Add(time.Minute))}
+	w.UnplannedDisk = &httpsboot.UnplannedDisk{Device: "sda", SizeBytes: 240057409536, Serial: "SYNTH0001", Model: "Example SSD (rev 2)", Vendor: "ATA", Transport: httpsboot.TransportSATA}
 	update(w)
 
 	burnIn := Window("c", "default/three", "aa:aa:aa:aa:aa:04")

@@ -87,7 +87,7 @@ func (in *Installer) runErase(ctx context.Context, client *http.Client, configUR
 		code := RefusalCode(err)
 		in.logf("operation %s: erase failed %s: %v", config.Operation, code, err)
 		if code != CodeEraseRevoked {
-			if postErr := e.deliver(ctx, httpsboot.ErasePost{Run: e.run, State: httpsboot.InstallerFailed, Code: code, Disks: e.reported()}); postErr != nil {
+			if postErr := e.deliverFailed(ctx, code, RefusalUnplanned(err)); postErr != nil {
 				in.logf("post failed erase: %v", postErr)
 			}
 		}
@@ -232,7 +232,7 @@ func onlyPlanned(sys fs.FS, planned map[string]int64) error {
 	}
 	for _, found := range disks {
 		if _, ok := planned[found.Serial]; !ok {
-			return refuse(CodeEraseUnplanned, fmt.Errorf("%s has serial %q, which the plan does not name", found.Name, found.Serial))
+			return refuseUnplanned(fmt.Errorf("%s has serial %q, which the plan does not name", found.Name, found.Serial), unplannedNamespace(sys, found))
 		}
 	}
 	entries, err := fs.ReadDir(sys, "sys/block")
@@ -249,7 +249,8 @@ func onlyPlanned(sys fs.FS, planned map[string]int64) error {
 			return refuse(CodeWipeDiskUnreadable, fmt.Errorf("%s has no readable size: %w", name, err))
 		}
 		if sectors != 0 {
-			return refuse(CodeEraseUnplanned, fmt.Errorf("%s is a disk the plan does not name", name))
+			found := unplannedBlock(sys, name, sectors)
+			return refuseUnplanned(fmt.Errorf("%s is a disk the plan does not name", found.Describe()), found)
 		}
 	}
 	controllers, err := fs.ReadDir(sys, "sys/class/nvme")
@@ -262,10 +263,83 @@ func onlyPlanned(sys fs.FS, planned map[string]int64) error {
 			return refuse(CodeWipeDiskUnreadable, fmt.Errorf("%s has no readable serial: %w", controller.Name(), err))
 		}
 		if _, ok := planned[serial]; !ok {
-			return refuse(CodeEraseUnplanned, fmt.Errorf("NVMe controller %s has serial %q, which the plan does not name", controller.Name(), serial))
+			found := httpsboot.UnplannedDisk{Device: controller.Name(), Serial: httpsboot.UnplannedText(serial), Transport: httpsboot.TransportNVMe,
+				Model: unplannedRead(sys, path.Join("sys/class/nvme", controller.Name(), "model"))}
+			return refuseUnplanned(fmt.Errorf("NVMe controller %s has serial %q, which the plan does not name", controller.Name(), serial), found)
 		}
 	}
 	return nil
+}
+
+// refuseUnplanned refuses erase-disk-unplanned, naming found when its form is
+// one the endpoint takes. The error names the device either way.
+func refuseUnplanned(err error, found httpsboot.UnplannedDisk) error {
+	if found.Validate() != nil {
+		found = httpsboot.UnplannedDisk{}
+	}
+	return &Refusal{Code: CodeEraseUnplanned, Err: err, Unplanned: found}
+}
+
+// unplannedNamespace describes an NVMe namespace the plan does not name. Its
+// device link leads to the controller, which holds the model.
+func unplannedNamespace(sys fs.FS, found disk) httpsboot.UnplannedDisk {
+	return httpsboot.UnplannedDisk{Device: found.Name, SizeBytes: found.SizeBytes, Serial: httpsboot.UnplannedText(found.Serial), Transport: httpsboot.TransportNVMe,
+		Model: unplannedRead(sys, path.Join("sys/block", found.Name, "device/model"))}
+}
+
+var ataBus = regexp.MustCompile(`/ata[0-9]+/`)
+
+// unplannedBlock describes a block device of another kind than NVMe, such as
+// a SATA, SAS or USB disk, from what sysfs shows of it. A part it does not
+// show stays empty.
+func unplannedBlock(sys fs.FS, name string, sectors int64) httpsboot.UnplannedDisk {
+	dir := path.Join("sys/block", name)
+	found := httpsboot.UnplannedDisk{Device: name, SizeBytes: sectors * 512,
+		Model: unplannedRead(sys, path.Join(dir, "device/model")), Vendor: unplannedRead(sys, path.Join(dir, "device/vendor"))}
+	// Virtio and some other drivers show the serial in the device; SCSI and
+	// ATA disks show it only in the Unit Serial Number page of their VPD.
+	for _, file := range []string{"device/serial", "serial"} {
+		if found.Serial = unplannedRead(sys, path.Join(dir, file)); found.Serial != "" {
+			break
+		}
+	}
+	if found.Serial == "" {
+		found.Serial = unitSerial(sys, path.Join(dir, "device/vpd_pg80"))
+	}
+	if device, err := fs.ReadLink(sys, dir); err == nil {
+		switch {
+		case usbBus.MatchString(device):
+			found.Transport = httpsboot.TransportUSB
+		case ataBus.MatchString(device):
+			found.Transport = httpsboot.TransportSATA
+		}
+	}
+	return found
+}
+
+// unplannedRead is the sysfs attribute at name as an UnplannedDisk carries
+// it, or empty.
+func unplannedRead(sys fs.FS, name string) string {
+	value, err := readTrimmed(sys, name)
+	if err != nil {
+		return ""
+	}
+	return httpsboot.UnplannedText(value)
+}
+
+// unitSerial reads the serial from a SCSI Unit Serial Number VPD page (80h):
+// a four-byte header whose last two bytes are the length of the serial that
+// follows.
+func unitSerial(sys fs.FS, name string) string {
+	page, err := fs.ReadFile(sys, name)
+	if err != nil || len(page) < 4 || page[1] != 0x80 {
+		return ""
+	}
+	length := int(binary.BigEndian.Uint16(page[2:4]))
+	if len(page) < 4+length {
+		return ""
+	}
+	return httpsboot.UnplannedText(strings.TrimRight(string(page[4:4+length]), "\x00"))
 }
 
 func (e *eraseRun) awaitAuthorization(ctx context.Context) error {
@@ -463,6 +537,20 @@ func (e *eraseRun) deliverErased(ctx context.Context, entries httpsboot.BootEntr
 	}
 	e.in.logf("the endpoint does not take the boot entries, so the erase is posted without them: %v", err)
 	post.BootEntries = nil
+	return e.deliver(ctx, post)
+}
+
+// deliverFailed posts the failed erase with the device that stopped it, if
+// one did. An endpoint process from before that field refuses the post with
+// 400 and records nothing, and is then sent the failure alone.
+func (e *eraseRun) deliverFailed(ctx context.Context, code string, unplanned *httpsboot.UnplannedDisk) error {
+	post := httpsboot.ErasePost{Run: e.run, State: httpsboot.InstallerFailed, Code: code, Disks: e.reported(), UnplannedDisk: unplanned}
+	err := e.deliver(ctx, post)
+	if unplanned == nil || !errors.Is(err, errStatusInvalid) {
+		return err
+	}
+	e.in.logf("the endpoint does not take the unplanned disk, so the failure is posted without it: %v", err)
+	post.UnplannedDisk = nil
 	return e.deliver(ctx, post)
 }
 

@@ -93,6 +93,7 @@ func TestEveryEnumValueRoundTrips(t *testing.T) {
 	}
 	pair("window kind", []string{httpsboot.WindowKindInstall, httpsboot.WindowKindBurnIn, httpsboot.WindowKindWipe, httpsboot.WindowKindErase}, purposes, "spec", "purpose")
 	pair("erase state", []string{httpsboot.EraseReady, httpsboot.EraseRunning, httpsboot.EraseDone, httpsboot.InstallerFailed}, eraseStates, "status", "erase", "state")
+	pair("disk transport", []string{httpsboot.TransportNVMe, httpsboot.TransportSATA, httpsboot.TransportUSB}, diskTransports, "status", "unplannedDisk", "transport")
 	pair("boot entry outcome", []string{httpsboot.BootEntriesClean, httpsboot.BootEntriesIncomplete, httpsboot.BootEntriesUnknown}, bootEntryOutcomes, "status", "bootEntries", "outcome")
 	pair("installer state", []string{httpsboot.InstallerStarted, httpsboot.InstallerWritten, httpsboot.InstallerFailed}, installerStates, "status", "installer", "state")
 	pair("burn-in state", []string{httpsboot.InstallerStarted, httpsboot.BurnInRunning, httpsboot.InstallerFailed}, burnInStates, "status", "burnIn", "state")

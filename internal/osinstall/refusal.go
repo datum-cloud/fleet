@@ -65,7 +65,7 @@ const (
 	CodeWipeDiskReadOnly   = "wipe-disk-read-only"
 	CodeWipeDiskUnreadable = "wipe-disk-unreadable"
 
-	CodeEraseUnplanned    = "erase-disk-unplanned"
+	CodeEraseUnplanned    = httpsboot.EraseCodeUnplanned
 	CodeEraseDiskSize     = "erase-disk-size"
 	CodeEraseUnauthorized = "erase-not-authorized"
 	CodeEraseUnallocated  = "erase-capacity-unallocated"
@@ -232,6 +232,8 @@ type Refusal struct {
 	Code     string
 	Err      error
 	Conflict httpsboot.DiskConflict
+	// Unplanned is the device that stopped an erase with CodeEraseUnplanned.
+	Unplanned httpsboot.UnplannedDisk
 }
 
 func (r *Refusal) Error() string { return r.Code + ": " + r.Err.Error() }
@@ -246,6 +248,16 @@ func RefusalConflict(err error) httpsboot.DiskConflict {
 		return r.Conflict
 	}
 	return httpsboot.DiskConflict{}
+}
+
+// RefusalUnplanned is the device err names as stopping an erase, or nil.
+func RefusalUnplanned(err error) *httpsboot.UnplannedDisk {
+	var r *Refusal
+	if errors.As(err, &r) && r.Code == CodeEraseUnplanned && r.Unplanned != (httpsboot.UnplannedDisk{}) {
+		unplanned := r.Unplanned
+		return &unplanned
+	}
+	return nil
 }
 
 // RefusalCode returns err's code, or CodeInternal when err is not a

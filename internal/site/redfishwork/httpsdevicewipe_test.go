@@ -52,6 +52,9 @@ type eraser struct {
 	// entries is what the endpoint shows the installer did with the boot
 	// entries, or nil as with an installer or an endpoint from before them.
 	entries *httpsboot.BootEntries
+	// unplanned is the device the endpoint shows stopped the erase, or nil
+	// as with an installer or an endpoint from before the record.
+	unplanned *httpsboot.UnplannedDisk
 }
 
 type releaseTest struct {
@@ -122,6 +125,7 @@ func (e *eraser) boot(l *installLab) {
 		}
 	}
 	if e.failAt < 0 {
+		l.endpoint.change(key, func(s *httpsboot.WindowStatus) { s.UnplannedDisk = e.unplanned })
 		post(func(s *httpsboot.EraseStatus) { s.Run, s.State, s.Code = run, httpsboot.InstallerFailed, e.code })
 		return
 	}
@@ -150,6 +154,7 @@ func (e *eraser) boot(l *installLab) {
 		e.mu.Unlock()
 		disks[index].WrittenBytes = disks[index].SizeBytes
 		if e.code != "" && e.failAt == index {
+			l.endpoint.change(key, func(s *httpsboot.WindowStatus) { s.UnplannedDisk = e.unplanned })
 			post(func(s *httpsboot.EraseStatus) {
 				s.State, s.Code, s.Disks = httpsboot.InstallerFailed, e.code, slices.Clone(disks)
 			})
@@ -512,6 +517,33 @@ func TestAReleaseWipeThatCouldNotEraseADriveHoldsTheServer(t *testing.T) {
 			if test.wrote == 0 && len(r.authorizations()) != 0 {
 				t.Fatal("the erase was authorized")
 			}
+		})
+	}
+}
+
+// The device that stopped the erase is named in the wipe's message, when
+// the endpoint recorded it, and only for erase-disk-unplanned.
+func TestAReleaseWipeNamesTheUnplannedDisk(t *testing.T) {
+	sata := &httpsboot.UnplannedDisk{Device: "sda", SizeBytes: 240057409536, Serial: "SYNTH0001", Model: "Example SSD", Vendor: "ATA", Transport: httpsboot.TransportSATA}
+	for name, test := range map[string]struct {
+		failAt    int
+		code      string
+		unplanned *httpsboot.UnplannedDisk
+		says      string
+	}{
+		"before the authorization": {-1, httpsboot.EraseCodeUnplanned, sata,
+			`the installer refused the erase: erase-disk-unplanned (sda, sata, 240057409536 bytes, serial "SYNTH0001", model "ATA Example SSD"); no drive was erased`},
+		"after the authorization": {1, httpsboot.EraseCodeUnplanned, &httpsboot.UnplannedDisk{Device: "sdb", Transport: httpsboot.TransportUSB},
+			`the installer stopped the erase: erase-disk-unplanned (sdb, usb); 1 of 4 drives were erased`},
+		"from an older endpoint": {-1, httpsboot.EraseCodeUnplanned, nil, "the installer refused the erase: erase-disk-unplanned; no drive was erased"},
+		"another code":           {-1, "erase-disk-size", sata, "the installer refused the erase: erase-disk-size; no drive was erased"},
+		"a record that does not validate": {-1, httpsboot.EraseCodeUnplanned, &httpsboot.UnplannedDisk{Device: "/dev/sda"},
+			"the installer refused the erase: erase-disk-unplanned; no drive was erased"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			r.eraser.failAt, r.eraser.code, r.eraser.unplanned = test.failAt, test.code, test.unplanned
+			r.requireHeld(t, r.finish(t), test.says)
 		})
 	}
 }

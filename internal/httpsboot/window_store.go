@@ -114,6 +114,9 @@ type Window struct {
 	// BootEntries is set for an erase window whose installer reported it with
 	// the finished erase.
 	BootEntries *BootEntries
+	// UnplannedDisk is set for an erase window whose installer named the
+	// device that stopped the erase with EraseCodeUnplanned.
+	UnplannedDisk *UnplannedDisk
 }
 
 // WindowSecrets is the plaintext a window needs while it serves: the boot
@@ -300,6 +303,7 @@ func (w Window) Clone() Window {
 		w.Erase = &erase
 	}
 	w.BootEntries = w.BootEntries.Clone()
+	w.UnplannedDisk = w.UnplannedDisk.Clone()
 	return w
 }
 

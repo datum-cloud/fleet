@@ -659,6 +659,9 @@ func (i *installs) serveEvidence(w http.ResponseWriter, r *http.Request, site st
 			if asksFor(r.Header, WindowFieldInstallerLastStatus) {
 				status.InstallerLastStatusAt = cloneTime(found.InstallerLastStatusAt)
 			}
+			if asksFor(r.Header, WindowFieldUnplannedDisk) {
+				status.UnplannedDisk = found.UnplannedDisk.Clone()
+			}
 			reply(w, http.StatusOK, status)
 		}
 	default:

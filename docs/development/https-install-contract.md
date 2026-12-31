@@ -335,6 +335,9 @@ Now `OpenRequest` has no `source`, and the endpoint learns it:
   `boot-entries`. An endpoint from before the second field looks at the first
   line only, so it still answers `configTaken`. The answer to an open never
   carries `bootEntries`.
+- **`unplannedDisk` is answered only to a worker that asks**, on a
+  `Fleet-Window-Fields` line of `unplanned-disk`. An older worker sends no such
+  line, so its strict decoding never sees the field.
 - **The report outcome `rejected-source` is removed.** The endpoint no
   longer tells a caller that a window exists and they are the wrong source.
 - **The endpoint's `-allow` and `-evidence-allow` flags are removed.** It
@@ -928,6 +931,32 @@ installer posts the same erase again without it. A repeated `erased` post is
 answered 204 with or without `bootEntries`, and 409 only when both posts carry
 them and they differ. The first post's are kept.
 
+A `failed` post with the code `erase-disk-unplanned` also names the device that
+stopped the erase, as far as the kernel shows it:
+
+```json
+"unplannedDisk": {
+  "device": "sda",
+  "sizeBytes": 240057409536,
+  "serial": "SYNTH0001",
+  "model": "Example SSD",
+  "vendor": "ATA",
+  "transport": "sata"
+}
+```
+
+| Field | Rule |
+|---|---|
+| `device` | Required. The kernel name, `[A-Za-z0-9][A-Za-z0-9_.:-]{0,31}`: a block device such as `sda` or `nvme2n1`, or an NVMe controller such as `nvme3` that shows no namespace |
+| `sizeBytes` | The block device's size. Left out for a controller |
+| `serial`, `model`, `vendor` | What sysfs shows, white space folded, at most 64 of `[A-Za-z0-9._:+/()# -]`. A value with any other character is left out |
+| `transport` | `nvme`, `sata` or `usb`, when the installer can tell. Left out otherwise |
+
+No other post carries it. An endpoint from before the field answers the post
+with 400 and records nothing, so the installer posts the same failure again
+without it, as it does for `bootEntries`. A repeated `failed` post is answered
+204 with or without it, and 409 only when both posts carry it and they differ.
+
 Anything else changes nothing and is answered 409: a post from another run,
 other disks, sizes, methods, checks or samples than before, less progress than before, and a
 post after a final one. Once the window closed, every post is answered 404. The installer
@@ -959,6 +988,11 @@ replica from before the field drops it when it writes the window. Inside
 `status.erase`, that would keep the replica from closing the window. A write may
 drop the field and may not change it. A CRD from before the field drops it, and
 the erase is stored without it.
+
+The CRD keeps the unplanned disk in `status.unplannedDisk` for the same reason,
+with `transport` as `NVMe`, `SATA` or `USB`. Only a window whose erase failed
+with `erase-disk-unplanned` holds it. A write may drop it and may not change
+it, and a CRD from before the field drops it.
 
 The `BootWindow` CRD keeps the erase in `status.erase`, and `spec.purpose` is
 `Erase`. Roll the CRD out before the endpoint, and the endpoint before the
