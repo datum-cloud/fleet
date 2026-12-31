@@ -218,15 +218,25 @@ type InspectedCPU struct {
 	Cores        int64  `json:"cores,omitempty"`
 }
 
+// InspectedDisk is one drive the inspection read. Media is SSD or HDD and
+// Interface is NVMe, SATA or SAS, the values a MachineProfile names. Either
+// is empty when the BMC reported no value or one outside that set, and in
+// evidence from a site or a manager that predates them.
 type InspectedDisk struct {
-	Name     string `json:"name"`
-	Capacity string `json:"capacity"`
+	Name      string `json:"name"`
+	Capacity  string `json:"capacity"`
+	Media     string `json:"media,omitempty"`
+	Interface string `json:"interface,omitempty"`
 }
 
+// InspectedInterface is one network port the inspection read. Type is
+// Ethernet for a Redfish EthernetInterface, and empty in evidence from a
+// site or a manager that predates it.
 type InspectedInterface struct {
 	Name       string `json:"name"`
 	MACAddress string `json:"macAddress,omitempty"`
 	Speed      string `json:"speed,omitempty"`
+	Type       string `json:"type,omitempty"`
 }
 
 // CommissioningResult is a commissioning's proven verdict.

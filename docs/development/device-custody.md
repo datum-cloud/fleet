@@ -2396,9 +2396,33 @@ one disk and a firmware inventory. No production site registers it yet.
   worker restart when none did, so staff know a re-run may pass. The boot
   server and the worker share the site's clock. The local VM worker times
   burn-in the same way.
+- **Drive and port types.** Each drive records its media and interface,
+  and each port its type, so a MachineProfile that names them matches. The
+  media is the Redfish `MediaType` when it is `SSD` or `HDD`, the interface
+  is the `Protocol` when it is `NVMe`, `SATA` or `SAS`, and every
+  `EthernetInterfaces` member is an `Ethernet` port. Any other value, and a
+  `SimpleStorage` device, which reports neither, is recorded empty, and a
+  profile that names the field does not match that drive.
 - **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
   component lists are dropped before the verdict if the evidence would pass
   the kind's limit.
+
+### Rolling out the drive and port types
+
+Custody decodes commissioning evidence strictly, so a coordinator from
+before the drive and port types refuses evidence that carries them. The site
+sends them only when the admitted snapshot sets
+`commissioningEvidenceHardwareTypes` to `accepted`, which a coordinator from
+this build does, so the coordinator and the sites may roll in either order.
+The evidence is stored without a schema, so no CRD changes.
+
+A server keeps the hardware of its latest passed commissioning. A server
+commissioned before this build, or under a coordinator or a site from before
+it, has no drive or port types, and a profile that names a drive's media or
+interface or a port's type does not match it until it passes a new
+commissioning. Do not roll the coordinator back while a commissioning it
+admitted is running: that commissioning's evidence carries the types, and
+the earlier coordinator refuses it.
 
 ## Capacity status
 

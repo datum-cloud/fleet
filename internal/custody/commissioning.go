@@ -194,7 +194,7 @@ func DeviceCommissioningKind() Kind {
 		},
 		Check: checkCommissioning,
 		SnapshotExtra: func(admission *Admission) map[string]string {
-			extra := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
+			extra := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial, SnapshotHardwareTypes: HardwareTypesAccepted}
 			// The Redfish System discovery read with the recorded UUID, as
 			// power records it, so a site needs no enrollment to find it.
 			if system := discoveredSystem(admission.Device); system != nil && system.ID != "" {
@@ -224,6 +224,15 @@ func DeviceCommissioningKind() Kind {
 // SnapshotSerialNumber is the snapshot field that carries the Device's
 // recorded serial number, which the worker compares with the BMC's.
 const SnapshotSerialNumber = "serialNumber"
+
+// SnapshotHardwareTypes marks a commissioning admitted by a manager that
+// takes each drive's media and interface and each port's type in the
+// evidence. An earlier manager refuses evidence with a field it does not
+// know, so a site sends them only when the admission carries this mark.
+const (
+	SnapshotHardwareTypes = "commissioningEvidenceHardwareTypes"
+	HardwareTypesAccepted = "accepted"
+)
 
 // CommissioningBootInterface is the Device interface a commissioning boots
 // from. Burn-in boots over the network, so the snapshot records its MAC.

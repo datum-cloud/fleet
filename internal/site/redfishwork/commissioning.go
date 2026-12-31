@@ -216,7 +216,7 @@ func (k Commissioning) preflight(ctx context.Context, work *site.Work, spec ops.
 		return evidence, "", nil, &custody.Refusal{Reason: custody.ReasonDeviceIdentityMismatch, Message: "the BMC reports another serial number or system UUID than the Device records"}
 	}
 	evidence.SerialNumber, evidence.SystemUUID = clip(hw.SerialNumber), hw.UUID
-	evidence.Hardware = inspected(hw)
+	evidence.Hardware = inspected(hw, work.Snapshot.Extra[custody.SnapshotHardwareTypes] == custody.HardwareTypesAccepted)
 	evidence.Hardware.BootMode = conn(work).System.BootMode
 	if mismatches := inspect(spec.Plan.Content.Inspection, hw); len(mismatches) > 0 {
 		return evidence, ops.PhaseInspect, mismatches, nil
@@ -437,7 +437,10 @@ func unreadReason(err error) string {
 	return "no valid response"
 }
 
-func inspected(hw redfish.Hardware) *ops.InspectedHardware {
+// inspected is the hardware evidence. With types, it records each drive's
+// media and interface and each port's type, which an earlier manager would
+// refuse as unknown fields.
+func inspected(hw redfish.Hardware, types bool) *ops.InspectedHardware {
 	out := &ops.InspectedHardware{Memory: quantity(hw.MemoryMiB << 20)}
 	for _, cpu := range hw.Processors {
 		out.CPU.Sockets++
@@ -448,12 +451,21 @@ func inspected(hw redfish.Hardware) *ops.InspectedHardware {
 	}
 	for _, disk := range hw.Disks {
 		if len(out.Disks) < 64 {
-			out.Disks = append(out.Disks, ops.InspectedDisk{Name: clip(disk.Name), Capacity: quantity(disk.CapacityBytes)})
+			entry := ops.InspectedDisk{Name: clip(disk.Name), Capacity: quantity(disk.CapacityBytes)}
+			if types {
+				entry.Media, entry.Interface = diskMedia(disk.MediaType), diskInterface(disk.Protocol)
+			}
+			out.Disks = append(out.Disks, entry)
 		}
 	}
 	for _, nic := range hw.Interfaces {
 		if len(out.Interfaces) < 64 {
 			iface := ops.InspectedInterface{Name: clip(nic.ID), MACAddress: nic.MACAddress}
+			if types {
+				// Every member of a System's EthernetInterfaces is an
+				// Ethernet port; Redfish records no other type there.
+				iface.Type = interfaceEthernet
+			}
 			if nic.SpeedMbps > 0 {
 				iface.Speed = strconv.FormatInt(nic.SpeedMbps, 10) + "Mbps"
 			}
@@ -461,6 +473,29 @@ func inspected(hw redfish.Hardware) *ops.InspectedHardware {
 		}
 	}
 	return out
+}
+
+const interfaceEthernet = "Ethernet"
+
+// diskMedia maps a Redfish Drive MediaType to the media a MachineProfile
+// names. Any other value, such as SMR, is unknown and recorded empty, which
+// a profile that names a media does not match.
+func diskMedia(mediaType string) string {
+	switch mediaType {
+	case "SSD", "HDD":
+		return mediaType
+	}
+	return ""
+}
+
+// diskInterface maps a Redfish Drive Protocol to the interface a
+// MachineProfile names. Any other value is unknown and recorded empty.
+func diskInterface(protocol string) string {
+	switch protocol {
+	case "NVMe", "SATA", "SAS":
+		return protocol
+	}
+	return ""
 }
 
 // checkFirmware returns every baseline component as the BMC reported it, and

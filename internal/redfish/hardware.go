@@ -59,6 +59,10 @@ type Processor struct {
 type Disk struct {
 	Name          string
 	CapacityBytes int64
+	// MediaType and Protocol are the Drive's values as the BMC reported
+	// them, such as SSD and NVMe. A SimpleStorage device reports neither.
+	MediaType string
+	Protocol  string
 }
 
 // Firmware is one FirmwareInventory member.
@@ -181,6 +185,8 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 	type drive struct {
 		Name          string
 		CapacityBytes int64
+		MediaType     string
+		Protocol      string
 		Status        status
 	}
 	readDisk := func(dp string) (found drive, present bool, err error) {
@@ -216,7 +222,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 			}
 			if present {
 				check("Disk "+found.Name, found.Status)
-				hw.Disks = append(hw.Disks, Disk{Name: found.Name, CapacityBytes: found.CapacityBytes})
+				hw.Disks = append(hw.Disks, Disk{Name: found.Name, CapacityBytes: found.CapacityBytes, MediaType: found.MediaType, Protocol: found.Protocol})
 			}
 		}
 		return nil
@@ -293,7 +299,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 			hw.DisksReported = hw.DisksReported || listed
 			for _, d := range found {
 				check("Disk "+d.Name, d.Status)
-				hw.Disks = append(hw.Disks, Disk{Name: d.Name, CapacityBytes: d.CapacityBytes})
+				hw.Disks = append(hw.Disks, Disk{Name: d.Name, CapacityBytes: d.CapacityBytes, MediaType: d.MediaType, Protocol: d.Protocol})
 			}
 		}
 	}
