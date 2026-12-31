@@ -2403,6 +2403,11 @@ one disk and a firmware inventory. No production site registers it yet.
   `EthernetInterfaces` member is an `Ethernet` port. Any other value, and a
   `SimpleStorage` device, which reports neither, is recorded empty, and a
   profile that names the field does not match that drive.
+- **Port speed.** A port's speed is recorded as the Redfish `SpeedMbps`
+  with an `Mbps` suffix, such as `100000Mbps`. That is not a Kubernetes
+  quantity, so the allocator and the staff portal read `<n>Mbps` as `<n>M`
+  bits per second, and a profile's `100G` matches `100000Mbps`. A speed in
+  any other form is read as a quantity.
 - **Evidence.** Strings the BMC supplies are cut to 128 bytes, and the
   component lists are dropped before the verdict if the evidence would pass
   the kind's limit.

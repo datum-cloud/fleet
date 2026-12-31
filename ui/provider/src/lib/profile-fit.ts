@@ -34,6 +34,16 @@ function matchesQuantity(constraint: Quantity | undefined, value: string | undef
   return (min === undefined || v >= min) && (max === undefined || v <= max);
 }
 
+/**
+ * A recorded port speed as a quantity of bits per second. Commissioning
+ * records "<n>Mbps", which is not a quantity, so "100000Mbps" reads as
+ * "100000M" and equals a profile's "100G". Any other value is read as is.
+ */
+function speedQuantity(speed: string | undefined): string | undefined {
+  const mbps = speed?.match(/^(\d+)Mbps$/);
+  return mbps ? `${mbps[1]}M` : speed;
+}
+
 function matchesCount(constraint: Count | undefined, value: number): boolean {
   if (constraint?.exact !== undefined) return value === constraint.exact;
   return (constraint?.min === undefined || value >= constraint.min) && (constraint?.max === undefined || value <= constraint.max);
@@ -68,7 +78,7 @@ export function fitsProfile(profile: ProfileSpec, hardware: Hardware | undefined
   }
   const usedInterfaces = new Set<number>();
   for (const requirement of profile.interfaces ?? []) {
-    const index = (hardware.interfaces ?? []).findIndex((iface, i) => !usedInterfaces.has(i) && (!requirement.type || requirement.type === iface.type) && matchesQuantity(requirement.speed, iface.speed));
+    const index = (hardware.interfaces ?? []).findIndex((iface, i) => !usedInterfaces.has(i) && (!requirement.type || requirement.type === iface.type) && matchesQuantity(requirement.speed, speedQuantity(iface.speed)));
     if (index < 0) return false;
     usedInterfaces.add(index);
   }

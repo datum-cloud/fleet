@@ -2,6 +2,7 @@ package allocation
 
 import (
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -51,7 +52,7 @@ func matches(profile fleetv1.MachineProfileSpec, hardware fleetv1.Hardware) bool
 	for _, requirement := range profile.Interfaces {
 		found := false
 		for i, iface := range hardware.Interfaces {
-			if !usedInterfaces[i] && (requirement.Type == "" || requirement.Type == iface.Type) && matchesQuantity(requirement.Speed, iface.Speed) {
+			if !usedInterfaces[i] && (requirement.Type == "" || requirement.Type == iface.Type) && matchesQuantity(requirement.Speed, speedQuantity(iface.Speed)) {
 				usedInterfaces[i] = true
 				found = true
 				break
@@ -104,6 +105,17 @@ func matchesQuantity(c fleetv1.QuantityConstraint, value string) bool {
 		}
 	}
 	return true
+}
+
+// speedQuantity reads a recorded port speed as a quantity of bits per
+// second. Commissioning records a Redfish speed as "<n>Mbps", which is not a
+// quantity, so "100000Mbps" reads as "100000M" and equals a profile's
+// "100G". Any other value is read as a quantity, as before.
+func speedQuantity(speed string) string {
+	if digits, ok := strings.CutSuffix(speed, "Mbps"); ok && digits != "" && strings.Trim(digits, "0123456789") == "" {
+		return digits + "M"
+	}
+	return speed
 }
 
 func sameMemory(requested, observed string) bool {
