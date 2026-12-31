@@ -258,6 +258,52 @@ func TestOSStatusThroughAReinstall(t *testing.T) {
 	}
 }
 
+// An install made before names were recorded, whose Installation is gone, can
+// never be named. The Machine still says that an OS is installed, without
+// naming it, and shows the installs that follow. While its Installation exists,
+// even one only a live read shows, the projector waits for the name.
+func TestOSStatusOfAnInstallNothingCanName(t *testing.T) {
+	w := newOSWorld(t, false)
+	first := w.install("web-1-os-1", "debian-12", "", "Ready", ended(fleetv1.InstallResultInstalled, "Written"), w.at(20))
+	operation := w.operation(first, 1, ops.PhaseSucceeded, ops.DiskWritten, w.at(20))
+	delete(operation.Annotations, ops.AnnotationInstallationName)
+	if err := w.provider.Update(w.ctx, operation); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.project(); got != nil {
+		t.Fatalf("while its Installation exists = %+v", got)
+	}
+	live := w.consumer
+	behind := fake.NewClientBuilder().WithScheme(live.Scheme()).WithObjects(w.get()).WithStatusSubresource(&fleetv1.Machine{}).Build()
+	projector := OSProjector{Client: behind, Live: live, Project: w.identity, Provider: w.provider, Namespace: osNamespace}
+	if _, decided, err := projector.project(w.ctx, w.get(), w.machine); err != nil || decided {
+		t.Fatalf("with a cache that is behind: decided %t, %v", decided, err)
+	}
+
+	if err := w.consumer.Delete(w.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.project(); state(got) != fleetv1.OSInstalled || got.Current != nil || got.Attempt != nil || got.LastFailure != nil {
+		t.Fatalf("after its Installation is gone = %+v", got)
+	}
+	second := w.install("web-1-os-2", "debian-13", "", "Pending", nil, nil)
+	if got := w.project(); state(got) != fleetv1.OSWaiting || got.Current != nil || got.Attempt == nil || got.Attempt.InstallationRef.Name != second.Name {
+		t.Fatalf("while a newer install waits = %+v", got)
+	}
+	running := w.operation(second, 2, ops.PhaseDispatched, "", nil)
+	if got := w.project(); state(got) != fleetv1.OSInstalling || got.Current != nil || got.Attempt == nil || got.Attempt.InstallationRef.Name != second.Name {
+		t.Fatalf("while a newer install runs = %+v", got)
+	}
+	running.Status.Phase, running.Status.FinishedAt = ops.PhaseFailed, w.at(40)
+	running.Status.Outcome = &ops.Outcome{Result: ops.ResultFailed, DiskEffect: ops.DiskMayHaveChanged}
+	if err := w.provider.Update(w.ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.project(); state(got) != fleetv1.OSUnknown || got.Current != nil {
+		t.Fatalf("after an install that may have changed the disk = %+v", got)
+	}
+}
+
 // A failed reinstall keeps the old OS when the disk is proven unchanged, and
 // makes the OS Unknown when it may have changed. Unknown holds through a
 // later failure with the disk unchanged and the deletion of the failed

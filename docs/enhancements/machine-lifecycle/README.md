@@ -828,6 +828,8 @@ whole second.
   `Installed`, and in `Waiting`, `Installing` and `Reinstalling` while the old
   OS is still on the disk. `current.installationRef` always copies
   `currentInstallationRef`; the projector computes no current install of its own.
+  `current` is absent when the last success predates recorded install names and
+  its Installation is gone, because nothing can name that install any more.
 - `attempt` is the install that waits or runs, set only in `Waiting`,
   `Installing` and `Reinstalling`. Only the oldest waiting install is shown.
 - `lastFailure` is the newest attempt after `current`, or since handover when
@@ -851,7 +853,7 @@ The OS projector takes the first rule that holds:
 | 3 | Custody has an admitted installation for the allocation that has not ended. | `Installing`, or `Reinstalling` when its `expectedPredecessor` type is `Installation` or `ExistingWorkload` |
 | 4 | An Installation for this Machine is not final and has no admitted operation. `attempt` is the oldest. | `Waiting` |
 | 5 | An attempt after the current install, or since handover when there is none, may have changed the disk. | `Unknown` |
-| 6 | Custody has a succeeded installation for the allocation, and `currentInstallationRef` names its Installation. | `Installed` |
+| 6 | Custody has a succeeded installation for the allocation, and `currentInstallationRef` names its Installation, or nothing can name it any more. | `Installed` |
 | 7 | The allocation adopted the server with a workload. | `ExistingSystem` |
 | 8 | Otherwise. | `NotInstalled` |
 
