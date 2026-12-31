@@ -460,10 +460,10 @@ func hardware(in *ops.InspectedHardware) metal.Hardware {
 		out.Firmware = &metal.HardwareFirmware{BootMode: in.BootMode}
 	}
 	for _, disk := range in.Disks {
-		out.Disks = append(out.Disks, metal.HardwareDisk{Name: disk.Name, Capacity: disk.Capacity})
+		out.Disks = append(out.Disks, metal.HardwareDisk{Name: disk.Name, Capacity: disk.Capacity, Media: disk.Media, Interface: disk.Interface})
 	}
 	for _, nic := range in.Interfaces {
-		out.Interfaces = append(out.Interfaces, metal.HardwareInterface{Name: nic.Name, Speed: nic.Speed})
+		out.Interfaces = append(out.Interfaces, metal.HardwareInterface{Name: nic.Name, Type: nic.Type, Speed: nic.Speed})
 	}
 	return out
 }

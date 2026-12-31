@@ -1,6 +1,7 @@
 package redfishwork
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,8 +52,14 @@ func planSpec(t *testing.T, mutate func(*ops.CommissioningPlanContent)) ops.Devi
 
 func commission(t *testing.T, l *lab, r *site.Runner, uid string, spec ops.DeviceCommissioningSpec) (custody.SiteResult, ops.CommissioningEvidence) {
 	t.Helper()
+	return commissionWith(t, l, r, uid, spec, map[string]string{custody.SnapshotSerialNumber: "serial-001"})
+}
+
+// commissionWith runs a commissioning whose admission snapshot carries extra.
+func commissionWith(t *testing.T, l *lab, r *site.Runner, uid string, spec ops.DeviceCommissioningSpec, extra map[string]string) (custody.SiteResult, ops.CommissioningEvidence) {
+	t.Helper()
 	work := assignment(l, "DeviceCommissioning", uid, 1, spec)
-	work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: "serial-001"}
+	work.Snapshot.Extra = extra
 	result, err := r.Run(context.Background(), work)
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +94,62 @@ func TestCommissioningPassesAServerThatMeetsThePlan(t *testing.T) {
 	}
 	if _, open, _ := OpenAdmission(r.Store, mac, time.Now()); open {
 		t.Fatal("the burn-in admission stayed open")
+	}
+}
+
+// A manager that takes the hardware types gets each drive's media and
+// interface and each port's type, as the BMC reported them. One that
+// predates them gets the evidence without them, which it would otherwise
+// refuse.
+func TestCommissioningRecordsHardwareTypesTheManagerTakes(t *testing.T) {
+	for name, c := range map[string]struct {
+		extra                 map[string]string
+		media, iface, nicType string
+	}{
+		"accepted":      {extra: map[string]string{custody.SnapshotSerialNumber: "serial-001", custody.SnapshotHardwareTypes: custody.HardwareTypesAccepted}, media: "SSD", iface: "NVMe", nicType: "Ethernet"},
+		"earlier build": {extra: map[string]string{custody.SnapshotSerialNumber: "serial-001"}},
+	} {
+		l := newLab(t)
+		// The Storage drives carry MediaType and Protocol; SimpleStorage
+		// devices carry neither.
+		l.both = true
+		r := commissioningRunner(t, l)
+		result, evidence := commissionWith(t, l, r, "op-types-"+strings.ReplaceAll(name, " ", "-"), planSpec(t, nil), c.extra)
+		if result.Phase != ops.PhaseSucceeded || evidence.Result != ops.CommissioningPassed {
+			t.Fatalf("%s: result = %+v, evidence %+v", name, result, evidence)
+		}
+		hw := evidence.Hardware
+		if len(hw.Disks) != 1 || hw.Disks[0].Media != c.media || hw.Disks[0].Interface != c.iface || len(hw.Interfaces) != 1 || hw.Interfaces[0].Type != c.nicType {
+			t.Fatalf("%s: hardware = %+v", name, hw)
+		}
+		if c.media == "" && (bytes.Contains(result.Evidence, []byte(`"media"`)) || bytes.Contains(result.Evidence, []byte(`"interface"`)) || bytes.Contains(result.Evidence, []byte(`"type":"Ethernet"`))) {
+			t.Fatalf("%s: the evidence names a field an earlier manager refuses: %s", name, result.Evidence)
+		}
+	}
+}
+
+func TestInspectionMapsRedfishDriveTypes(t *testing.T) {
+	hw := redfish.Hardware{Disks: []redfish.Disk{
+		{Name: "a", CapacityBytes: 1 << 30, MediaType: "SSD", Protocol: "NVMe"},
+		{Name: "b", CapacityBytes: 1 << 30, MediaType: "HDD", Protocol: "SAS"},
+		{Name: "c", CapacityBytes: 1 << 30, MediaType: "SSD", Protocol: "SATA"},
+		{Name: "d", CapacityBytes: 1 << 30, MediaType: "SMR", Protocol: "PCIe"},
+		{Name: "e", CapacityBytes: 1 << 30},
+	}, Interfaces: []redfish.NetworkInterface{{ID: "NIC0", MACAddress: mac}}}
+	want := [][2]string{{"SSD", "NVMe"}, {"HDD", "SAS"}, {"SSD", "SATA"}, {"", ""}, {"", ""}}
+	out := inspected(hw, true)
+	for i, disk := range out.Disks {
+		if [2]string{disk.Media, disk.Interface} != want[i] {
+			t.Errorf("disk %s: media %q interface %q, want %q", disk.Name, disk.Media, disk.Interface, want[i])
+		}
+	}
+	if out.Interfaces[0].Type != "Ethernet" {
+		t.Errorf("interface type %q, want Ethernet", out.Interfaces[0].Type)
+	}
+	for _, disk := range inspected(hw, false).Disks {
+		if disk.Media != "" || disk.Interface != "" {
+			t.Errorf("disk %s without types: %+v", disk.Name, disk)
+		}
 	}
 }
 

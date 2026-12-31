@@ -204,7 +204,7 @@ func (l *lab) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		path + "/Memory/DIMM1":                            map[string]any{"Id": "DIMM1", "CapacityMiB": 2048, "Status": map[string]string{"State": "Disabled", "Health": "OK"}},
 		path + "/Storage":                                 map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/Storage/1"}}},
 		path + "/Storage/1":                               map[string]any{"Drives": l.drives()},
-		"/redfish/v1/Chassis/1/Drives/0":                  map[string]any{"Name": "disk-0", "CapacityBytes": diskBytes, "Status": l.health("disk-0")},
+		"/redfish/v1/Chassis/1/Drives/0":                  map[string]any{"Name": "disk-0", "CapacityBytes": diskBytes, "MediaType": "SSD", "Protocol": "NVMe", "Status": l.health("disk-0")},
 		path + "/SimpleStorage":                           map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/SimpleStorage/S0"}}},
 		path + "/SimpleStorage/S0":                        map[string]any{"Id": "S0", "Devices": []any{map[string]any{"Name": "disk-0", "CapacityBytes": diskBytes, "Status": l.health("disk-0")}}},
 		path + "/EthernetInterfaces":                      map[string]any{"Members": []any{map[string]string{"@odata.id": path + "/EthernetInterfaces/NIC0"}}},

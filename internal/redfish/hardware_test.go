@@ -108,7 +108,7 @@ func TestHardwareCountsChassisDrivesWhenStorageListsNone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := []Disk{{Name: "M.2-1", CapacityBytes: 960000000000}, {Name: "M.2-2", CapacityBytes: 960000000000}}
+			want := []Disk{{Name: "M.2-1", CapacityBytes: 960000000000, MediaType: "SSD", Protocol: "NVMe"}, {Name: "M.2-2", CapacityBytes: 960000000000, MediaType: "SSD", Protocol: "NVMe"}}
 			if !hw.DisksReported || !slices.Equal(hw.Disks, want) {
 				t.Fatalf("disks = %+v (reported %v)", hw.Disks, hw.DisksReported)
 			}
@@ -129,6 +129,14 @@ func TestHardwarePrefersStorageDrivesOverChassisDrives(t *testing.T) {
 	}
 	if !hw.DisksReported || len(hw.Disks) != 2 || b.count("GET /redfish/v1/Chassis/1") != 0 {
 		t.Fatalf("disks = %+v (reported %v), requests %v", hw.Disks, hw.DisksReported, b.requests)
+	}
+	// Each Storage drive keeps the media and protocol the BMC reported.
+	var types []string
+	for _, disk := range hw.Disks {
+		types = append(types, disk.MediaType+"/"+disk.Protocol)
+	}
+	if slices.Sort(types); !slices.Equal(types, []string{"HDD/SATA", "SSD/NVMe"}) {
+		t.Fatalf("disk types = %v", types)
 	}
 }
 

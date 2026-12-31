@@ -44,6 +44,23 @@ describe('fitsProfile', () => {
     expect(fitsProfile({ ...exact, interfaces: [{ name: 'a', type: 'Ethernet' }, { name: 'b', type: 'Ethernet' }] }, HARDWARE)).toBe(false);
   });
 
+  it('matches a commissioned server by drive media, interface and port type and speed', () => {
+    const drive = { capacity: '30720G', media: 'SSD', interface: 'NVMe' };
+    const port = { type: 'Ethernet', speed: '100000Mbps' };
+    const commissioned = { ...HARDWARE, disks: Array.from({ length: 5 }, (_, i) => ({ name: `Disk.Bay.${i}`, ...drive })), interfaces: [{ name: 'NIC.1', ...port }, { name: 'NIC.2', ...port }] } as Hardware;
+    const profile = {
+      ...exact,
+      disks: [{ name: 'data', count: { exact: 5 }, capacity: { min: '30T' }, media: 'SSD', interface: 'NVMe' }],
+      interfaces: [{ name: 'uplink-a', type: 'Ethernet', speed: { exact: '100G' } }, { name: 'uplink-b', type: 'Ethernet', speed: { exact: '100G' } }],
+    };
+    expect(fitsProfile(profile, commissioned)).toBe(true);
+    // A plain quantity still reads as before, and another speed does not match.
+    expect(fitsProfile(profile, { ...commissioned, interfaces: [{ name: 'NIC.1', ...port, speed: '100G' }, { name: 'NIC.2', ...port }] } as Hardware)).toBe(true);
+    expect(fitsProfile(profile, { ...commissioned, interfaces: [{ name: 'NIC.1', ...port, speed: '25000Mbps' }, { name: 'NIC.2', ...port }] } as Hardware)).toBe(false);
+    // A server commissioned before the types were recorded does not match.
+    expect(fitsProfile(profile, { ...commissioned, disks: commissioned.disks?.map((disk) => ({ name: disk.name, capacity: disk.capacity })) } as Hardware)).toBe(false);
+  });
+
   it('requires the GPU count the profile names', () => {
     expect(fitsProfile({ ...exact, gpus: { count: { exact: 1 } } }, HARDWARE)).toBe(false);
     expect(fitsProfile({ ...exact, gpus: { count: { exact: 0 } } }, HARDWARE)).toBe(true);
