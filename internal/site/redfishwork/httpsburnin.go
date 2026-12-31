@@ -346,8 +346,12 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
-		if !run.adopted && !work.Journaled(burnInFlow.window) {
-			err = core.returnArmPower(ctx, work, run.record, err)
+		switch {
+		case run.adopted || work.Journaled(burnInFlow.window):
+		case recovering:
+			err = appendCauseOf(burnInFlow.noun, ctx, err, core.armPowerLeft(work))
+		default:
+			err = core.returnArmPower(ctx, work, &run.unsent, err)
 		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")

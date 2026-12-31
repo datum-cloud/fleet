@@ -35,6 +35,9 @@ type refusedPower struct {
 	bmc      *installLab
 	endpoint *fakeEndpoint
 	boot     *HTTPSInstall
+	runner   *site.Runner
+	work     *site.Assignment
+	arm      string
 	run      func(*testing.T) custody.SiteResult
 }
 
@@ -42,15 +45,18 @@ func refusedPowerKinds() map[string]func(*testing.T) refusedPower {
 	return map[string]func(*testing.T) refusedPower{
 		"release wipe": func(t *testing.T) refusedPower {
 			r := newReleaseTest(t)
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.finish}
+			r.runner.Kinds["DeviceWipe"] = r.worker
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, releaseFlow.arm, r.finish}
 		},
 		"disk wipe": func(t *testing.T) refusedPower {
 			r := newWipeTest(t)
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
+			r.runner.Kinds["DeviceDiskWipe"] = r.worker
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, wipeFlow.arm, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
 		},
 		"burn-in": func(t *testing.T) refusedPower {
 			r := newBurnInTest(t)
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
+			r.runner.Kinds["DeviceCommissioning"] = r.worker
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, burnInFlow.arm, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
 		},
 	}
 }
@@ -73,9 +79,11 @@ func TestARunWithNoWindowReturnsThePowerItChanged(t *testing.T) {
 		"refused":             {refused, nil, []string{"On", "ForceOff"}, "Off", custody.ReasonMediaWindowRefused, "powered it off again"},
 		"answer was lost":     {errors.New("connection reset"), nil, []string{"On", "ForceOff"}, "Off", site.ReasonStep, "powered it off again"},
 		"powered off by someone": {refused, func(l *installLab, _ *resetClock) { l.powerOff() }, []string{"On"}, "Off", custody.ReasonMediaWindowRefused,
-			"the server reads off again, which this worker did not do"},
+			"the server now reads off, with no power off by this worker shown"},
 		"reset by someone": {refused, func(_ *installLab, c *resetClock) { c.move() }, []string{"On"}, "On", custody.ReasonMediaWindowRefused,
 			"something else reset the server since, so it was left as it is"},
+		"no reset time": {refused, func(_ *installLab, c *resetClock) { c.hide() }, []string{"On"}, "On", custody.ReasonMediaWindowRefused,
+			"nothing shows whether someone else reset it since, so it was left on"},
 		"a person's boot override": {refused, func(l *installLab, _ *resetClock) {
 			l.diagBMC.mu.Lock()
 			l.set("Once", "BiosSetup", nil)
@@ -131,6 +139,155 @@ func TestARunWithNoWindowLeavesPowerItDidNotChange(t *testing.T) {
 				}
 				if _, resets := labRequests(r.bmc); len(resets) != 0 || r.bmc.power() != power {
 					t.Fatalf("resets %v, power %s", resets, r.bmc.power())
+				}
+			})
+		}
+	}
+}
+
+func (c *resetClock) hide() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hidden = true
+}
+
+func (l *installLab) hideURI(hidden bool) {
+	l.diagBMC.mu.Lock()
+	defer l.diagBMC.mu.Unlock()
+	l.noURI = hidden
+}
+
+// stopAfterPowerOn stops the run from outside while it waits for the server
+// it powered on to become ready.
+func (r refusedPower) stopAfterPowerOn(t *testing.T) {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), runBound)
+	defer stop()
+	r.boot.ArmReady = time.Minute
+	r.bmc.hideURI(true)
+	go func() {
+		for ctx.Err() == nil {
+			journal, _ := r.runner.Store.Journal(r.work.Device)
+			if slices.ContainsFunc(journal, func(entry site.Entry) bool {
+				return entry.Step == r.arm+armPowerOnSuffix+armPowerSeenSuffix && entry.State == site.StepDone
+			}) {
+				stop()
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	if _, err := r.runner.Run(ctx, *r.work); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped run ended with %v", err)
+	}
+	r.bmc.hideURI(false)
+	r.boot.ArmReady = 5 * time.Second
+}
+
+// A site stopped after it powered the server on, and started again after the
+// deadline, sends the server nothing: someone may be using it by then.
+func TestALateRestartLeavesTheServerItPoweredOn(t *testing.T) {
+	for kind, start := range refusedPowerKinds() {
+		t.Run(kind, func(t *testing.T) {
+			r := start(t)
+			r.bmc.likeAST2600()
+			withResetClock(r.bmc)
+			r.stopAfterPowerOn(t)
+			deadline := r.work.Deadline
+			r.runner.Now = func() time.Time { return deadline.Add(time.Hour) }
+			result := r.run(t)
+			if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, "unknown") || !strings.Contains(result.Message, "This worker sent nothing") {
+				t.Fatalf("result %+v", result)
+			}
+			if kind != "release wipe" && !strings.Contains(result.Message, "this one left its power as it is") {
+				t.Fatalf("result %+v", result)
+			}
+			if patches, resets := labRequests(r.bmc); len(patches) != 0 || !slices.Equal(resets, []string{"On"}) || r.bmc.power() != "On" {
+				t.Fatalf("%d patches, resets %v, power %s", len(patches), resets, r.bmc.power())
+			}
+		})
+	}
+}
+
+// A site that stopped while the server got ready, and started again before
+// the deadline, still notices a reset someone made in between.
+func TestARestartNoticesAResetWhileItWasDown(t *testing.T) {
+	for kind, start := range refusedPowerKinds() {
+		for name, tc := range map[string]struct {
+			reset  bool
+			resets []string
+			says   string
+		}{
+			"reset":     {true, []string{"On"}, "something else reset the server since"},
+			"not reset": {false, []string{"On", "ForceOff"}, "powered it off again"},
+		} {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				r := start(t)
+				r.bmc.likeAST2600()
+				clock := withResetClock(r.bmc)
+				r.stopAfterPowerOn(t)
+				if tc.reset {
+					clock.move()
+				}
+				r.endpoint.openErr = httpsboot.ErrWindowConflict
+				result := r.run(t)
+				if result.Phase != ops.PhaseFailed || !strings.Contains(result.Message, tc.says) {
+					t.Fatalf("result %+v, want one that says %q", result, tc.says)
+				}
+				if _, resets := labRequests(r.bmc); !slices.Equal(resets, tc.resets) {
+					t.Fatalf("resets %v, want %v", resets, tc.resets)
+				}
+			})
+		}
+	}
+}
+
+// A server that never gets ready to be armed ends the run as one with no
+// window does: the power off is shown, or the outcome is unknown, or the
+// server is left on. The result says which, once.
+func TestAServerThatDoesNotGetReadyReturnsItsPower(t *testing.T) {
+	const poweredOn = "to read its HTTP boot settings, and"
+	for name, tc := range map[string]struct {
+		status int
+		reset  bool
+		resets []string
+		reason string
+		says   string
+	}{
+		"powered off":         {0, false, []string{"On", "ForceOff"}, ReasonUnsupportedTarget, "powered it off again"},
+		"power off not shown": {http.StatusInternalServerError, false, []string{"On", "ForceOff"}, site.ReasonStep, "outcome is unknown"},
+		"reset while waiting": {0, true, []string{"On"}, ReasonUnsupportedTarget, "something else reset the server since"},
+	} {
+		for kind, start := range refusedPowerKinds() {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				t.Parallel()
+				r := start(t)
+				r.bmc.likeAST2600()
+				clock := withResetClock(r.bmc)
+				r.boot.ArmReady = 200 * time.Millisecond
+				r.bmc.hideURI(true)
+				if tc.status != 0 {
+					r.bmc.resetStatus = map[string]int{"ForceOff": tc.status}
+				}
+				if tc.reset {
+					go func() {
+						for range 1000 {
+							journal, _ := r.runner.Store.Journal(r.work.Device)
+							if slices.ContainsFunc(journal, func(entry site.Entry) bool {
+								return entry.Step == r.arm+armPowerOnSuffix+armPowerSeenSuffix && entry.State == site.StepDone
+							}) {
+								clock.move()
+								return
+							}
+							time.Sleep(time.Millisecond)
+						}
+					}()
+				}
+				result := r.run(t)
+				if result.Phase != ops.PhaseFailed || result.Reason != tc.reason || !strings.Contains(result.Message, tc.says) || strings.Count(result.Message, poweredOn) != 1 {
+					t.Fatalf("result %+v, want %s that says %q once", result, tc.reason, tc.says)
+				}
+				if _, resets := labRequests(r.bmc); !slices.Equal(resets, tc.resets) {
+					t.Fatalf("resets %v, want %v", resets, tc.resets)
 				}
 			})
 		}

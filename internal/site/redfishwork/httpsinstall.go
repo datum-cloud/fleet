@@ -761,9 +761,6 @@ type installRecord struct {
 	// root is absent. They are not journaled, so a resumed worker reads
 	// again.
 	read, powered, enroll bool
-	// resetAt is the BMC's LastResetTime once the server the worker powered
-	// on to arm it on was ready. It is not journaled either.
-	resetAt time.Time
 }
 
 // sameBoot reports whether two reads show the same boot settings.

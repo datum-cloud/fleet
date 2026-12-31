@@ -205,8 +205,12 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
-		if !run.adopted && !work.Journaled(wipeFlow.window) {
-			err = core.returnArmPower(ctx, work, run.record, err)
+		switch {
+		case run.adopted || work.Journaled(wipeFlow.window):
+		case recovering:
+			err = appendCauseOf(wipeFlow.noun, ctx, err, core.armPowerLeft(work))
+		default:
+			err = core.returnArmPower(ctx, work, &run.unsent, err)
 		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(wipeFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")

@@ -417,7 +417,7 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 		err = k.undo(ctx, work, core, plan, run, err)
 	}
 	if !run.adopted && !work.Journaled(releaseFlow.window) {
-		err = core.returnArmPower(ctx, work, run.record, err)
+		err = core.returnArmPower(ctx, work, &run.unsent, err)
 	}
 	if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
