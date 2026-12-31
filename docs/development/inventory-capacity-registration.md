@@ -850,8 +850,10 @@ Environment-owned inputs, none of which this repository supplies:
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
-   username. The projector writes status through the provider project, so
-   its requests carry the project context the webhook requires.
+   username. The service does not start without a projector username, or with
+   the base manifest's placeholder. The projector writes status through the
+   provider project, so its requests carry the project context the webhook
+   requires.
    Before a power projector runs against the root, set `--machine-power-writer`
    to the username Milo reports for the manager in a routed project request.
    A mismatch refuses every power change and every removal of the
@@ -1139,7 +1141,7 @@ A request refused before a webhook decides it has no admission fields to log:
 | Flag | Meaning |
 | --- | --- |
 | `--client-identities` | Required. Subjects of the API-server webhook client certificates. The base manifest carries a placeholder that admits no caller. |
-| `--capacity-projectors` | Usernames of the capacity projector. Empty denies every status write to registered capacity. |
+| `--capacity-projectors` | Required. Usernames of the capacity projector, the only writer of registered capacity status. The service refuses to start when it is empty or still holds the base manifest's placeholder. |
 
 ## UI
 
