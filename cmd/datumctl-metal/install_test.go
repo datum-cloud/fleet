@@ -1437,7 +1437,8 @@ func TestFailureGuidanceFollowsTheOutcome(t *testing.T) {
 		t.Run(next, func(t *testing.T) {
 			newAPIWorld(t, machine("worker-01", ""), refused(installation(name, "worker-01", noPredecessor, "debian-12", phaseFailed, test.disk, t0), "Synthetic", "Synthetic sentence.", test.safety, test.advice, next))
 			code, stdout, _ := execute("installations", "describe", name)
-			if code != 0 || !strings.Contains(stdout, "\n"+test.advice+"\n") || strings.Contains(stdout, "datumctl metal") || strings.Contains(stdout, "To try again") || strings.Contains(stdout, "Reinstall before") {
+			if code != 0 || !strings.Contains(stdout, "\n"+test.advice+"\n") || strings.Contains(stdout, "datumctl metal") || strings.Contains(stdout, "To try again") ||
+				strings.Contains(stdout, "Reinstall before using the Machine.") != (test.disk == diskMayHaveChanged) {
 				t.Fatalf("describe = %d:\n%s", code, stdout)
 			}
 		})
@@ -1454,11 +1455,11 @@ func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 	t.Run("replaced since", func(t *testing.T) {
 		newAPIWorld(t, machine("worker-01", later.Name), earlier.DeepCopyObject().(*fleetv1.Installation), later.DeepCopyObject().(*fleetv1.Installation), image("debian-12", imageAvailable, true))
 		code, stdout, _ := execute("installations", "describe", name)
-		if code != 0 || !strings.Contains(stdout, "but "+later.Name+" has installed over it since.") || strings.Contains(stdout, "Reinstall before") || !strings.Contains(stdout, "now runs "+later.Name) {
+		if code != 0 || !strings.Contains(stdout, "but "+later.Name+" has installed over it since.") || strings.Contains(stdout, "Reinstall before") || !strings.Contains(stdout, "now runs "+later.Name+".") || strings.Contains(stdout, "datumctl metal") {
 			t.Fatalf("describe = %d:\n%s", code, stdout)
 		}
 		code, _, stderr := execute("install", "worker-01", "--image", "debian-12", "--no-ssh-key", "--yes")
-		if code != exitError || !strings.Contains(stderr, "has installed over it since.") || strings.Contains(stderr, "Reinstall before") || !strings.Contains(stderr, "--replaces "+later.Name) {
+		if code != exitError || !strings.Contains(stderr, "has installed over it since.") || strings.Contains(stderr, "Reinstall before") || !strings.Contains(stderr, "now runs "+later.Name+".") || strings.Contains(stderr, "datumctl metal") {
 			t.Fatalf("rerun = %d:\n%s", code, stderr)
 		}
 	})
@@ -1484,7 +1485,24 @@ func TestFailureGuidanceAfterALaterInstall(t *testing.T) {
 		unchanged.Status.Outcome = outcomeFor(phaseFailed, diskUnchanged)
 		newAPIWorld(t, machine("worker-01", later.Name), unchanged, later.DeepCopyObject().(*fleetv1.Installation))
 		code, stdout, _ := execute("installations", "describe", name)
-		if code != 0 || !strings.Contains(stdout, "The disk was not written.") || strings.Contains(stdout, "installed over it since") {
+		if code != 0 || !strings.Contains(stdout, "The disk was not written.") || strings.Contains(stdout, "installed over it since") ||
+			!strings.Contains(stdout, "now runs "+later.Name+".") || strings.Contains(stdout, "try again") || strings.Contains(stdout, "datumctl metal") {
+			t.Fatalf("describe = %d:\n%s", code, stdout)
+		}
+
+		// One with an unknown result ran after the later install.
+		after := failed(installation(name+"-3", "worker-01", later.Name, "debian-12", phaseFailed, diskMayHaveChanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic sentence.")
+		newAPIWorld(t, machine("worker-01", later.Name), unchanged, later.DeepCopyObject().(*fleetv1.Installation), after)
+		code, stdout, _ = execute("installations", "describe", name)
+		if code != 0 || !strings.Contains(stdout, after.Name+" may have written the disk") || strings.Contains(stdout, "try again") || !strings.Contains(stdout, "--replaces "+later.Name) {
+			t.Fatalf("describe with an unknown result since = %d:\n%s", code, stdout)
+		}
+	})
+	t.Run("the predecessor is still current", func(t *testing.T) {
+		retry := failed(installation(name+"-3", "worker-01", later.Name, "debian-13", phaseFailed, diskUnchanged, t0.Add(2*time.Hour)), "StepFailed", "Synthetic sentence.")
+		newAPIWorld(t, machine("worker-01", later.Name), later.DeepCopyObject().(*fleetv1.Installation), retry)
+		code, stdout, _ := execute("installations", "describe", retry.Name)
+		if code != 0 || !strings.Contains(stdout, "To try again, run:") || !strings.Contains(stdout, "--replaces "+later.Name) {
 			t.Fatalf("describe = %d:\n%s", code, stdout)
 		}
 	})

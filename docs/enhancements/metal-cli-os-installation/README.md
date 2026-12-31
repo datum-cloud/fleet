@@ -774,13 +774,16 @@ adds the disk outcome and, when trying again can help, the exact command:
 
 | Disk | CLI adds | Command shown |
 | --- | --- | --- |
-| Nothing sent or unchanged | The disk was not written. | The same install or reinstall with a new `--name`, when the outcome says that a retry is safe. |
-| May have changed or written | The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine. | `reinstall` replacing the current installation, or `install` with a new `--name` when there is none. |
+| Nothing sent or unchanged | The disk was not written. | The same install or reinstall with a new `--name`, when the outcome says that a retry is safe and the Machine still runs what the request replaces. |
+| May have changed or written | The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine. | When the next request is a reinstall, `reinstall` replacing the current installation, or `install` with a new `--name` when there is none. |
 | No outcome | Treated as may have changed. The service recorded no outcome, so it does not say whether trying again is safe. | None. |
-| May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. | `reinstall` replacing the current installation. |
+| May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. The Machine now runs the later install. | None. |
 
 The CLI reads the outcome's retry safety and next request, and keeps no list
-of reasons. When a retry is not safe, the next request decides what it shows:
+of reasons. It gives no command when a later install finished: it says which
+installation the Machine now runs. When another install's result is unknown, it
+shows the command that replaces what the Machine runs now. When a retry is not
+safe, the next request decides what it shows:
 
 - **Reinstall:** the command that replaces what the Machine runs now, read
   again. An overtaken install gets the guidance of

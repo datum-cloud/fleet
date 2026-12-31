@@ -480,7 +480,9 @@ const retrySafe = "Safe"
 // guidance explains a failed Installation: the service's reason and
 // sentence, what is known of the disk, and the command its recorded outcome
 // calls for. It suggests the same request again only when the outcome says
-// that is safe, and gives no command for an Installation with no outcome.
+// that is safe and the Machine still runs what the request replaces. It gives
+// no command for an Installation with no outcome, or when a later install
+// finished.
 func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope string) {
 	reason, message := "InstallationFailed", ""
 	if ready := apiMeta.FindStatusCondition(installation.Status.Conditions, "Ready"); ready != nil {
@@ -488,11 +490,10 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	}
 	fmt.Fprintf(w, "Installation %s failed (%s). %s\n", installation.Name, reason, message)
 	outcome := installation.Status.Outcome
-	switch later := installedSince(h, installation); {
+	later := installedSince(h, installation)
+	switch {
 	case mayHaveWritten(installation) && later != "":
 		fmt.Fprintf(w, "The disk may have been written, but %s has installed over it since.\n", later)
-	case mayHaveWritten(installation) && outcome != nil && outcome.Next != fleetv1.InstallNextReinstall:
-		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown.")
 	case mayHaveWritten(installation):
 		fmt.Fprintln(w, "The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine.")
 	default:
@@ -526,13 +527,28 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 	}
 	keys := len(installation.Spec.SSHAuthorizedKeys) > 0
 	image := installation.Spec.ImageRef.Name
-	current, _ := h.current(machine)
+	current, stale := h.current(machine)
+	replaces := predecessorOf(installation)
+	if replaces == noPredecessor {
+		replaces = ""
+	}
+	retry := again && current == replaces
+	if !retry && (later != "" || again && current != "" && !stale) {
+		fmt.Fprintf(w, "The Machine now runs %s.\n", current)
+		return
+	}
 	if warning := workloadWarning(h, machine); warning != "" {
 		fmt.Fprintln(w, strings.TrimSpace(warning))
 	}
 	var command string
 	switch {
-	case !again && (outcome.Next == fleetv1.InstallNextReinstall || current != ""):
+	case retry:
+		fmt.Fprintln(w, "To try again, run:")
+		command = suggestion(h, machine, replaces, image, keys, scope)
+	case outcome.Next == fleetv1.InstallNextReplaceWorkload && current == "":
+		fmt.Fprintln(w, "To install and replace the workload, run:")
+		command = suggestion(h, machine, "", image, keys, scope)
+	default:
 		// Act on the Machine as it is now. One that never wrote was
 		// overtaken by a newer install.
 		if newer := h.unknownSince(machine); newer != "" && newer != installation.Name {
@@ -544,17 +560,6 @@ func guidance(w io.Writer, h *history, installation *fleetv1.Installation, scope
 			fmt.Fprintln(w, "The Machine has no current installation. To install it, run:")
 		}
 		command = suggestion(h, machine, current, image, keys, scope)
-	default:
-		if again {
-			fmt.Fprintln(w, "To try again, run:")
-		} else {
-			fmt.Fprintln(w, "To install and replace the workload, run:")
-		}
-		replaces := predecessorOf(installation)
-		if replaces == noPredecessor {
-			replaces = ""
-		}
-		command = suggestion(h, machine, replaces, image, keys, scope)
 	}
 	fmt.Fprintln(w, "  "+command)
 }
