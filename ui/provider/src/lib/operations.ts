@@ -21,7 +21,7 @@ import { keepPreviousData, skipToken, useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { LABEL_DEVICE_UID, type Device, type DeviceCustody, type ObjectMeta, type OperationPhase, type PowerAction } from '../../../shared/fleet-api';
 import type { DeviceOperationStatus } from '../../../shared/machine-status';
-import { OPERATIONS_WORDS as W } from '../../../shared/wording';
+import { OPERATION_RESULT_WORDS, OPERATIONS_WORDS as W, type OperationResultKey } from '../../../shared/wording';
 import { useCustody } from './device-power';
 import { ApiError, PLUGIN_ID, PROVIDER_PROJECT, USE_FIXTURES, proxyFetch } from './api';
 import { INVENTORY_NAMESPACE } from './inventory-namespace';
@@ -322,8 +322,29 @@ const UNPROVEN = new Set(['StepFailed', 'DeadlineExceeded', 'InvalidEvidence', '
 
 const OUTCOME_TONE: Partial<Record<RecordPhase, OutcomeTone>> = { Succeeded: 'ok', Failed: 'fault', Cancelled: 'unknown' };
 
+const RESULT_TONE: Record<OperationResultKey, OutcomeTone> = {
+  Succeeded: 'ok', Failed: 'fault', Refused: 'attention', Interrupted: 'attention', Unknown: 'attention', Stopped: 'attention', Cancelled: 'unknown',
+};
+
 /**
- * How an operation ended. A refusal at admission reads Refused. After that,
+ * How a recorded outcome reads, in the words staff Activity uses
+ * (hack/activity-policies/policies.py): a missing or unexpected result reads
+ * as unknown, and a qualification that succeeded reads Passed.
+ */
+function recordedOutcome(record: OperationRecord, outcome: OperationOutcomeStatus): OperationOutcome {
+  const result = Object.hasOwn(OPERATION_RESULT_WORDS, outcome.result ?? '') ? outcome.result : 'Unknown';
+  if (result === 'Succeeded') return { label: record.kind === 'DeviceCommissioning' ? W.qualification.passed : OPERATION_RESULT_WORDS.Succeeded.staff, tone: 'ok' };
+  const detail = (result !== 'Cancelled' && outcome.cause?.message) || (record.message ?? record.reason);
+  return { label: OPERATION_RESULT_WORDS[result].staff, tone: RESULT_TONE[result], ...(detail && { detail }) };
+}
+
+/**
+ * How an operation ended: its recorded outcome, or for one that ended before
+ * Fleet recorded outcomes, and for the kinds without one, its phase. The
+ * evidence of a qualification whose server failed says more than its outcome
+ * does, so that is read first.
+ *
+ * By phase, a refusal at admission reads Refused. After that,
  * every kind reads its phase, except a qualification: its phase Succeeded
  * means the run finished, and the evidence says whether the server passed.
  * Its phase Failed is a refusal or a run whose result Fleet never got, so it
@@ -331,8 +352,10 @@ const OUTCOME_TONE: Partial<Record<RecordPhase, OutcomeTone>> = { Succeeded: 'ok
  * A diagnostic that booted reads as its boot, not as a qualification.
  */
 export function operationOutcome(record: OperationRecord): OperationOutcome | undefined {
-  const { phase } = record;
+  const { phase, outcome } = record;
   if (!phase || !ENDED.has(phase)) return undefined;
+  const evidenced = phase === 'Succeeded' && outcome?.result === 'Failed' && record.qualification?.result === 'Failed';
+  if (outcome && !evidenced) return recordedOutcome(record, outcome);
   const detail = record.message ?? record.reason;
   // A wipe request refused before it recorded an acceptance never ran a wipe.
   // Any other kind that failed without an admission was refused, and nothing ran.
