@@ -216,7 +216,7 @@ Flags of `install` and `reinstall`:
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
-| `--replace-workload` | `install` only: say in the request that it may erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
+| `--replace-workload` | `install` only: say in the request that it may erase the workload the server already runs, which Fleet did not install, or an OS of which the Machine names no installation. `--yes` needs this on such a server, or while Fleet cannot tell. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -346,6 +346,26 @@ Nothing was sent. To install anyway, run:
   datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
 ```
 
+A Machine can also have an OS and name no current installation. Its OS status
+then reads `Installed`, when Fleet can no longer tie the OS to a named
+installation, or `Unknown`, when an install may have changed the disk. The plan
+says `OS installed, by an installation Fleet can't name` or `OS unknown`, and
+that the install replaces what is on the boot disk. `--yes` alone is refused
+here too, and `reinstall` points to the same command, because there is no
+installation that it could name as replaced:
+
+```text
+Error: Machine worker-01 has an OS installed that Fleet can't tie to a named
+installation, and an install replaces what is on the boot disk. Nothing was
+sent. To install anyway, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
+```
+
+Here the request says `expectedPredecessor.type: None`, not `ExistingWorkload`:
+the service takes `ExistingWorkload` only while no install has succeeded on the
+server. It refuses `None` once an install that the Machine can name has
+succeeded, so the request never replaces an installation the plan did not show.
+
 On a server without such a workload, `--replace-workload` is accepted, and the
 service installs as it does without it. The CLI reads all this from the Machine,
 so it cannot warn about a Machine that has no server yet, or one bound to an
@@ -373,7 +393,8 @@ refuse with exit 1 when a check fails:
   pending, or installing. Its outcome is not known yet. The CLI names it and
   the `wait` command.
 - With `--yes`, the Machine does not say that its server runs, or may run, a
-  workload that Fleet did not install, or `--replace-workload` is given.
+  workload that Fleet did not install, or that it has or may have an OS with
+  no current installation named, or `--replace-workload` is given.
 - The image is published to the project and not marked withdrawn, and takes
   SSH keys if any were given.
 
@@ -385,9 +406,9 @@ When an earlier install on the Machine failed after it may have written the
 disk, the plan adds that the disk may hold an OS from that failed install.
 
 **Proposed:** the checks read the Machine's OS state instead of its
-Installations. `install` needs `Not installed`, `Existing system`, or `OS
-unknown` with no current installation. `Installed`, or `OS unknown` with a
-current installation, points to `reinstall`. `Waiting`, `Installing` and
+Installations. `install` needs `Not installed`, `Existing system`, or
+`Installed` or `OS unknown` with no current installation. Either of the last
+two with a current installation points to `reinstall`. `Waiting`, `Installing` and
 `Reinstalling` refuse, naming the attempt and the `wait` command. `OS unknown`
 adds that the install replaces whatever is on the disk.
 
@@ -909,7 +930,8 @@ notice when power is set, because Datum applies the setting again after it.
   prompt: every check still runs. It never says by itself that an OS or a
   workload may be replaced: `reinstall` also needs `--replaces` or `--name`,
   and `install` needs `--replace-workload` on a server that already runs, or may
-  run, a workload Fleet did not install.
+  run, a workload Fleet did not install, or that has or may have an OS with no
+  current installation named.
 - **Never guess the predecessor.** `reinstall` sends the installation it
   showed or was given as the one it replaces. A conflict ends the command; it
   does not retry.
