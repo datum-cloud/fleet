@@ -384,9 +384,9 @@ read, the operation ends `StepFailed` with its outcome unknown: check the
 server's power on its BMC.
 
 A worker that starts again after the operation's deadline sends the server no
-power off when the earlier run got no window and journaled no run record. When
-it finds a window or a run record, it undoes that run, and the undo of a wipe
-or a burn-in can power the server off.
+power off when the earlier run got no window and journaled no run record. A
+worker that finds a window or a run record undoes that run, and the undo of a
+wipe or a burn-in can power the server off without that comparison.
 
 After that power on the worker waits for the BMC to show the server on,
 `HttpBootUri`, the firmware's HTTP boot option when the BMC lists device

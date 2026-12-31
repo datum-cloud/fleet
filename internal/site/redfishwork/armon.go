@@ -478,12 +478,21 @@ func (k HTTPSInstall) armPowerOff(ctx context.Context, work *site.Work, shown bo
 	}
 	err = work.Step(undo, k.forceOffStep(work, name+armPowerUndoSuffix, firmwarePlan{Override: seen.Override}))
 	switch {
+	case errors.Is(err, errForeignOverride) && k.mayStayArmed(work):
+		return "the server reads on with a boot override that may be this run's own, since the one it sent could not be shown cleared, and was left on", false
 	case errors.Is(err, errForeignOverride):
 		return "the server reads on with another boot override than before the worker powered it on, as when a person boots it into firmware setup, and was left on", false
 	case err != nil:
 		return poweredOn + "it could not be shown powered off again; it may still be on", true
 	}
 	return poweredOn + "powered it off again", false
+}
+
+// mayStayArmed reports whether this run may have armed the server and did not
+// show its boot settings restored.
+func (k HTTPSInstall) mayStayArmed(work *site.Work) bool {
+	_, armed, err := journalEntry(work, k.as().arm)
+	return (err != nil || armed) && !work.Journaled(k.as().restore)
 }
 
 // armPowerLeft is the note of a recovery that leaves on a server an earlier

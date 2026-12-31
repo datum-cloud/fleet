@@ -38,6 +38,7 @@ type refusedPower struct {
 	runner   *site.Runner
 	work     *site.Assignment
 	arm      string
+	restore  string
 	run      func(*testing.T) custody.SiteResult
 }
 
@@ -46,17 +47,17 @@ func refusedPowerKinds() map[string]func(*testing.T) refusedPower {
 		"release wipe": func(t *testing.T) refusedPower {
 			r := newReleaseTest(t)
 			r.runner.Kinds["DeviceWipe"] = r.worker
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, releaseFlow.arm, r.finish}
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, releaseFlow.arm, releaseFlow.restore, r.finish}
 		},
 		"disk wipe": func(t *testing.T) refusedPower {
 			r := newWipeTest(t)
 			r.runner.Kinds["DeviceDiskWipe"] = r.worker
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, wipeFlow.arm, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, wipeFlow.arm, wipeFlow.restore, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
 		},
 		"burn-in": func(t *testing.T) refusedPower {
 			r := newBurnInTest(t)
 			r.runner.Kinds["DeviceCommissioning"] = r.worker
-			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, burnInFlow.arm, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
+			return refusedPower{r.bmc, r.endpoint, r.worker.Boot, r.runner, &r.work, burnInFlow.arm, burnInFlow.restore, func(t *testing.T) custody.SiteResult { result, _ := r.run(t); return result }}
 		},
 	}
 }
@@ -301,15 +302,18 @@ func TestAnOpenWindowsUndoReturnsOnlyThePowerItCanShow(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change func(*resetClock)
 		// arms is true for a server that gets ready and refuses the arm.
-		arms   bool
+		arms bool
+		// stays is true when the restore of the boot settings then fails.
+		stays  bool
 		forced bool
 		says   string
 	}{
-		"unchanged":                   {nil, false, true, "powered it off again"},
-		"reset by someone":            {(*resetClock).move, false, false, "something else reset the server since"},
-		"no reset time":               {(*resetClock).hide, false, false, "nothing shows whether someone else reset it since"},
-		"arm refused, unchanged":      {nil, true, true, "powered it off again"},
-		"arm refused, reset by other": {(*resetClock).move, true, false, "something else reset the server since"},
+		"unchanged":                   {nil, false, false, true, "powered it off again"},
+		"reset by someone":            {(*resetClock).move, false, false, false, "something else reset the server since"},
+		"no reset time":               {(*resetClock).hide, false, false, false, "nothing shows whether someone else reset it since"},
+		"arm refused, unchanged":      {nil, true, false, true, "powered it off again"},
+		"arm refused, reset by other": {(*resetClock).move, true, false, false, "something else reset the server since"},
+		"arm not shown cleared":       {nil, true, true, false, "a boot override that may be this run's own"},
 	} {
 		for kind, start := range refusedPowerKinds() {
 			t.Run(kind+", "+name, func(t *testing.T) {
@@ -351,9 +355,16 @@ func TestAnOpenWindowsUndoReturnsOnlyThePowerItCanShow(t *testing.T) {
 				if tc.arms {
 					r.bmc.armFault = "fail"
 				}
+				if tc.stays {
+					r.bmc.restoreFault = "patch"
+					r.bmc.restoring = func() bool {
+						journal, _ := r.runner.Store.Journal(r.work.Device)
+						return slices.ContainsFunc(journal, func(entry site.Entry) bool { return entry.Step == r.restore })
+					}
+				}
 				result := r.run(t)
 				<-done
-				if result.Phase != ops.PhaseFailed || strings.Count(result.Message, tc.says) != 1 || !strings.Contains(result.Message, "window was closed") || strings.Contains(result.Message, "shown powered off") {
+				if result.Phase != ops.PhaseFailed || strings.Count(result.Message, tc.says) != 1 || !strings.Contains(result.Message, "window was closed") || strings.Contains(result.Message, "shown powered off") || strings.Contains(result.Message, "a person") {
 					t.Fatalf("result %+v, want one that says %q once", result, tc.says)
 				}
 				want, power := []string{"GracefulShutdown", "On"}, "On"
