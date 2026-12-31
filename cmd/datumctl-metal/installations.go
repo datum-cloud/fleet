@@ -180,8 +180,9 @@ func (h *history) current(machine *fleetv1.Machine) (name string, stale bool) {
 // that ran a workload before Fleet took it over.
 var adoptedReasons = []string{"Adopted", "AdoptedUnobserved", "AdoptedNetworkNotAttached"}
 
-// workloadState is what is known of a workload that Fleet did not install on
-// a Machine's server.
+// workloadState is what is known of what a first install would erase on a
+// Machine's server: a workload that Fleet did not install, or an OS of which
+// the Machine names no install.
 type workloadState int
 
 const (
@@ -191,6 +192,12 @@ const (
 	ranWorkload
 	// unknownWorkload: Fleet does not say now whether there is one.
 	unknownWorkload
+	// unnamedOS: Fleet installed an OS, and the Machine names no install of
+	// it.
+	unnamedOS
+	// unknownOS: an install may have changed the disk, and the Machine names
+	// no current one.
+	unknownOS
 )
 
 // workload reports whether the Machine's server was adopted with a workload,
@@ -198,7 +205,9 @@ const (
 // not say so, because it stays after an install. The service also says so when
 // it refuses an Installation that does not mention it. The reason CustodyLost
 // replaces it on any Machine that Fleet bound to a server and can no longer
-// confirm holds it. A Machine never bound has other reasons.
+// confirm holds it. A Machine never bound has other reasons. With no current
+// installation named, the Machine's OS status says whether an OS may be there
+// all the same.
 func (h *history) workload(machine *fleetv1.Machine) workloadState {
 	mine := h.of(machine)
 	if current, _ := h.current(machine); current != "" || slices.ContainsFunc(mine, func(i *fleetv1.Installation) bool { return i.Status.Phase == phaseReady }) {
@@ -208,9 +217,18 @@ func (h *history) workload(machine *fleetv1.Machine) workloadState {
 	if bound := apiMeta.FindStatusCondition(machine.Status.Conditions, "Bound"); !refused && bound != nil && bound.Status != metav1.ConditionTrue && bound.Reason == "CustodyLost" {
 		return unknownWorkload
 	}
+	osState := ""
+	if status := machine.Status.OperatingSystem; status != nil {
+		osState = status.State
+	}
 	ready := apiMeta.FindStatusCondition(machine.Status.Conditions, "Ready")
+	adopted := refused || ready != nil && slices.Contains(adoptedReasons, ready.Reason)
 	switch {
-	case !refused && (ready == nil || !slices.Contains(adoptedReasons, ready.Reason)):
+	case osState == fleetv1.OSInstalled:
+		return unnamedOS
+	case !adopted && osState == fleetv1.OSUnknown:
+		return unknownOS
+	case !adopted:
 		return noWorkload
 	case slices.ContainsFunc(mine, mayHaveWritten):
 		return ranWorkload
@@ -226,6 +244,10 @@ func workloadWarning(h *history, machine *fleetv1.Machine) string {
 		return fmt.Sprintf("Machine %s's server already runs a workload that Fleet did not install, and an install erases it. ", machine.Name)
 	case ranWorkload:
 		return fmt.Sprintf("Machine %s's server already ran a workload that Fleet did not install, and an install erases what is left of it. ", machine.Name)
+	case unnamedOS:
+		return fmt.Sprintf("Machine %s has an OS installed that Fleet can't tie to a named installation, and an install replaces what is on the boot disk. ", machine.Name)
+	case unknownOS:
+		return fmt.Sprintf("Fleet can't tell which OS Machine %s has, and an install replaces what is on the boot disk. ", machine.Name)
 	case unknownWorkload:
 		return fmt.Sprintf("Fleet cannot confirm now which server Machine %s holds, so it cannot tell whether the server runs a workload that an install would erase. ", machine.Name)
 	}

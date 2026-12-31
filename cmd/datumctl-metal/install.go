@@ -50,7 +50,8 @@ func newInstallCommand() *cobra.Command {
 			"A server may already run a workload that Fleet did not install. The plan\n" +
 			"says so, and the install erases it. With --yes, also pass\n" +
 			"--replace-workload to say that is intended. The same holds while Fleet\n" +
-			"cannot tell whether the server runs one.\n\n" +
+			"cannot tell whether the server runs one, and while the Machine has an OS\n" +
+			"installed, or may have one, but names no current installation.\n\n" +
 			"For an image that takes SSH keys, pass --ssh-key with your public key to\n" +
 			"log in as the image's login user, or --no-ssh-key to install an OS nobody\n" +
 			"can log in to.",
@@ -100,7 +101,7 @@ func (o *installOptions) register(cmd *cobra.Command, reinstall bool) {
 	if reinstall {
 		flags.StringVar(&o.replaces, "replaces", "", "the Machine's current installation, which this one replaces; refuses if it runs another. --yes needs this or --name")
 	} else {
-		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "say that the install may erase the workload the server already runs, which Fleet did not install; --yes needs this on such a server, or while Fleet cannot tell")
+		flags.BoolVar(&o.replaceWorkload, "replace-workload", false, "say that the install may erase the workload the server already runs, which Fleet did not install, or an OS the Machine names no installation of; --yes needs this on such a server, or while Fleet cannot tell")
 	}
 }
 
@@ -115,7 +116,8 @@ type request struct {
 	name        string
 	keys        []string
 	// replaceWorkload: the install may erase a workload Fleet did not
-	// install, and the Installation says so.
+	// install, or an OS the Machine names no installation of, and the
+	// Installation says so.
 	replaceWorkload bool
 }
 
@@ -456,7 +458,7 @@ func unchangedSincePlan(ctx context.Context, c client.Client, shown *fleetv1.Mac
 		return fmt.Errorf("Machine %s's current installation changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
 	}
 	if h.workload(machine) != workload {
-		return fmt.Errorf("Machine %s's record of a workload that Fleet did not install changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
+		return fmt.Errorf("Machine %s's record of the workload or OS an install would erase changed after the plan was shown. Nothing was sent. Run the command again to see the new plan", shown.Name)
 	}
 	return nil
 }
@@ -681,6 +683,12 @@ func printPlan(w io.Writer, cmd *cobra.Command, opts *installOptions, r *request
 		case ranWorkload:
 			facts = append(facts, "ran a workload Fleet did not install")
 			erases = "The install erases the Machine's install disk, including what is left of the workload the server already ran."
+		case unnamedOS:
+			facts = append(facts, "OS installed, by an installation Fleet can't name")
+			erases = "The install replaces what is on the Machine's boot disk, including the installed OS and its data."
+		case unknownOS:
+			facts = append(facts, "OS unknown")
+			erases = "The install replaces what is on the Machine's boot disk, including any OS and its data."
 		case unknownWorkload:
 			facts = append(facts, "may run a workload Fleet did not install")
 			erases = "The install erases the Machine's install disk, including any workload the server runs and its data."
