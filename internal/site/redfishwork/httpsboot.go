@@ -534,10 +534,10 @@ func (k Commissioning) awaitDelivery(ctx context.Context, work *site.Work, recor
 		if err == nil && settings.OverrideEnabled != "Once" {
 			return correlation, true, nil
 		}
-		if !k.now().Before(deadline) {
-			if err != nil {
-				return correlation, false, unread
-			}
+		// The bound may have passed while the delivery was awaited, so a
+		// failed read is made again past it, for as long as the outage may
+		// last.
+		if err == nil && !k.now().Before(deadline) {
 			return correlation, false, nil
 		}
 		if err := sleep(ctx, poll); err != nil {
@@ -593,20 +593,28 @@ func (k Commissioning) restoreHTTPSBoot(ctx context.Context, work *site.Work, re
 		return redfish.BootSettings{}, settledBoot{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
 	poll, _, _, _ := k.durations()
+	outage := k.readOutage()
 	end := k.now().Add(k.HTTPSBoot.settle())
+	limit := end.Add(k.HTTPSBoot.settle() + outage.within)
 	var settled settledBoot
 	var settings redfish.BootSettings
-	outage := k.readOutage()
+	gap, restarted := false, false
 	for {
 		settings, err = connection.BMC.BootSettings(ctx, connection.System)
-		if !outage.passing(err) {
+		if !outage.passing(err) || (err != nil && !k.now().Before(limit)) {
 			return redfish.BootSettings{}, settled, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
 		if err != nil {
+			gap = true
 			if err := sleep(ctx, poll); err != nil {
 				return redfish.BootSettings{}, settled, err
 			}
 			continue
+		}
+		// Nothing was read in a gap, so the settle window starts again after
+		// the first one. A later gap does not restart it.
+		if gap && !restarted {
+			restarted, settled.reads, end = true, 0, k.now().Add(k.HTTPSBoot.settle())
 		}
 		settled.reads++
 		if !redfish.Cleared(settings) || settings.BootNext != record.BootNext || !slices.Equal(settings.BootOrder, record.BootOrder) {

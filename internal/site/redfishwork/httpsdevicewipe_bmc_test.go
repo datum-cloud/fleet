@@ -347,6 +347,49 @@ func TestAReleaseWipeReadsATaskMonitorAgain(t *testing.T) {
 	}
 }
 
+// One failed read of the server or of the RAID controller around the erases
+// is made again, whichever it is, and each drive is erased once.
+func TestAReleaseWipeChecksAgainAroundABMCErase(t *testing.T) {
+	for name, path := range map[string]string{"the server": systemPath, "the RAID controller": raidStorage} {
+		for posts := range 2 {
+			for nth := 1; nth <= 6; nth++ {
+				t.Run(fmt.Sprintf("read %d of %s after %d erases", nth, name, posts), func(t *testing.T) {
+					r, raid := newBMCReleaseTest(t)
+					r.worker.BMCListWait = 0
+					var mu sync.Mutex
+					reads, erases := 0, false
+					serve := r.bmc.extra
+					r.bmc.extra = func(w http.ResponseWriter, req *http.Request) bool {
+						at := strings.TrimSuffix(req.URL.Path, "/")
+						waits := r.eraseIs(func(s *httpsboot.EraseStatus) bool { return s.State == httpsboot.EraseReady && s.AuthorizedAt == nil })
+						mu.Lock()
+						// The erases begin with a read of the controller, once
+						// the boot settings are restored.
+						erases = erases || waits && at == raidStorage
+						ready := waits && erases
+						mu.Unlock()
+						if sent, _ := raid.sent(); ready && len(sent) == posts && req.Method == http.MethodGet && at == path {
+							mu.Lock()
+							reads++
+							fail := reads == nth
+							mu.Unlock()
+							if fail {
+								w.WriteHeader(http.StatusServiceUnavailable)
+								return true
+							}
+						}
+						return serve(w, req)
+					}
+					r.requireProven(t, r.finish(t))
+					if sent, _ := raid.sent(); !slices.Equal(sent, raid.paths) {
+						t.Fatalf("posts %v", sent)
+					}
+				})
+			}
+		}
+	}
+}
+
 // A refused login ends the wait at its first read, long before the time for
 // the BMC erases does.
 func TestAReleaseWipeStopsAtARefusedLogin(t *testing.T) {

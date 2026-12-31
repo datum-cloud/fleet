@@ -24,6 +24,7 @@ func TestReadOutageIsBounded(t *testing.T) {
 		"refused login":  redfish.Status{Code: http.StatusUnauthorized},
 		"forbidden":      redfish.Status{Code: http.StatusForbidden},
 		"not found":      redfish.Status{Code: http.StatusNotFound},
+		"not offered":    redfish.Status{Code: http.StatusNotImplemented},
 	} {
 		if fresh().passing(err) {
 			t.Errorf("%s: read again", name)
@@ -129,6 +130,65 @@ func TestHTTPSBootDiagnosticSettlesPastAPassingError(t *testing.T) {
 	result, _ := r.run(t)
 	if patches, _ := r.bmc.counts(); result.Phase != ops.PhaseSucceeded || failed() != 1 || patches != 2 {
 		t.Fatalf("%d reads failed, %d patches, result %+v", failed(), patches, result)
+	}
+}
+
+// A gap in the reads starts the settle window again, once, so the restored
+// settings are read back for a whole window after it.
+func TestHTTPSBootDiagnosticSettlesAgainAfterAGap(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.HTTPSBoot.Settle = 100 * time.Millisecond
+	r.bmc.firmware = r.deliver(mac, true)
+	reads := 0
+	var began, ended time.Time
+	failed := failSystemReads(r.bmc.lab, http.StatusServiceUnavailable, func() bool {
+		if patches, _ := r.bmc.counts(); patches < 2 {
+			return false
+		}
+		// The first read is the restore's own read back and the second the
+		// settle window's first. Then a gap outlasts the window.
+		if reads++; reads <= 2 {
+			return false
+		}
+		if began.IsZero() {
+			began = time.Now()
+		}
+		if time.Since(began) < 150*time.Millisecond {
+			return true
+		}
+		if ended.IsZero() {
+			ended = time.Now()
+		}
+		return false
+	})
+	result, evidence := r.run(t)
+	settled := time.Since(ended)
+	if result.Phase != ops.PhaseSucceeded || failed() == 0 || ended.IsZero() {
+		t.Fatalf("%d reads failed, result %+v", failed(), result)
+	}
+	if got := evidence.BurnIn.HTTPSBoot.SettledReads; got < 2 || settled < 100*time.Millisecond {
+		t.Fatalf("%d reads settled in %s after the gap", got, settled)
+	}
+}
+
+// A failed read of the boot settings once the delivery's bound has passed is
+// made again, so the diagnostic still says that nothing was delivered.
+func TestHTTPSBootDiagnosticReadsAgainPastItsBound(t *testing.T) {
+	r := newDiagRun(t)
+	r.worker.Now = fastClock()
+	reads := 0
+	failed := failSystemReads(r.bmc.lab, http.StatusServiceUnavailable, func() bool {
+		if _, resets := r.bmc.counts(); len(resets) == 2 {
+			reads++
+		}
+		// The first read shows the power on. The next one follows the wait
+		// for the delivery.
+		return reads == 2
+	})
+	result, evidence := r.run(t)
+	if result.Phase != ops.PhaseSucceeded || failed() != 1 || evidence.BurnIn == nil || evidence.BurnIn.Result != ops.BurnInFailed ||
+		!strings.Contains(strings.Join(evidence.Mismatches, " "), "no complete loader delivery") {
+		t.Fatalf("%d reads failed, result %+v, evidence %+v", failed(), result, evidence)
 	}
 }
 

@@ -274,16 +274,18 @@ var runningTaskStates = []string{"New", "Starting", "Running", "Pending", "Stopp
 // EraseTaskState reads the task once. A task that has not ended returns its
 // state with Done false. A task that ended without completing, or completed
 // with a Critical status, wraps ErrTaskFailed; an answer with no readable
-// TaskState wraps ErrTaskUnreadable. A task monitor that answers 5xx returns
-// its Status, which Unrenderable reports: the error may be the BMC's own and
-// pass, so the caller reads again until its wait ends. Any other answer but
-// 200, 202 or 204 wraps ErrTaskUnreadable: a 404 or 410 says that the monitor
-// is gone and not how the task ended. One that answers 200 or 204 with a
-// TaskState is read as a task. A monitor that answers 200 or 204 with no
-// TaskState is read through its task, when its path names one under the
-// TaskService; otherwise it wraps ErrTaskUnreadable, so a reply that does not
-// report the task completed never counts as an erase. A failed read of that
-// task returns its error, which the caller reads again until its wait ends.
+// TaskState wraps ErrTaskUnreadable. A task monitor that answers 5xx, except
+// 501, is read through its task when its path names one. When that gives no
+// task, it returns the monitor's Status, which Unrenderable reports: the
+// error may be the BMC's own and pass, so the caller reads again until its
+// wait ends. Any other answer but 200, 202 or 204 wraps ErrTaskUnreadable: a
+// 404 or 410 says that the monitor is gone and not how the task ended. One
+// that answers 200 or 204 with a TaskState is read as a task. A monitor that
+// answers 200 or 204 with no TaskState is read through its task, when its
+// path names one under the TaskService; otherwise it wraps ErrTaskUnreadable,
+// so a reply that does not report the task completed never counts as an
+// erase. A failed read of that task returns its error, which the caller reads
+// again until its wait ends.
 func (c *Client) EraseTaskState(ctx context.Context, task EraseTask) (TaskOutcome, error) {
 	p, err := cleanPath(task.URI)
 	if err != nil || p != task.URI || !strings.HasPrefix(p, "/redfish/v1/") {
@@ -310,11 +312,20 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 	resp, err := api.Get(path)
 	defer schemas.DeferredCleanupHTTPResponse(resp)
 	if err != nil {
+		err = classify(err)
 		var status Status
-		if errors.As(classify(err), &status) && status.Code < 500 {
+		if !errors.As(err, &status) {
+			return TaskOutcome{}, err
+		}
+		if status.Code < 500 || status.Code == http.StatusNotImplemented {
 			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d", ErrTaskUnreadable, status.Code)
 		}
-		return TaskOutcome{}, classify(err)
+		if task, ok := monitoredTask(path); ok {
+			if state, status, taskErr := readTask(api, task); taskErr == nil && state != "" {
+				return taskOutcome(state, status)
+			}
+		}
+		return TaskOutcome{}, err
 	}
 	switch resp.StatusCode {
 	case http.StatusAccepted:
@@ -331,24 +342,36 @@ func monitorOutcome(api *gofish.APIClient, path string) (TaskOutcome, error) {
 	if len(strings.TrimSpace(string(body))) > 0 && json.Unmarshal(body, &doc) == nil && doc.TaskState != nil {
 		return taskOutcome(*doc.TaskState, doc.TaskStatus)
 	}
-	task, ok := strings.CutSuffix(path, "/Monitor")
-	if !ok || !strings.HasPrefix(task, tasksPrefix) || len(task) == len(tasksPrefix) || strings.Contains(task[len(tasksPrefix):], "/") {
+	task, ok := monitoredTask(path)
+	if !ok {
 		return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState and names no task to read", ErrTaskUnreadable, resp.StatusCode)
-	}
-	var state struct {
-		TaskState  string
-		TaskStatus string
 	}
 	// A body that is not a task fails the erase. Any other failed read,
 	// such as a 404 or a dropped connection, is read again until the wait
 	// ends, as a direct task read is.
-	if err := getDocument(api, task, &state, "member", "", true); err != nil {
+	state, status, err := readTask(api, task)
+	if err != nil {
 		if errors.Is(err, ErrMalformed) {
 			return TaskOutcome{}, fmt.Errorf("%w: the task monitor answered HTTP %d with no TaskState, and its task %s is not a task: %w", ErrTaskUnreadable, resp.StatusCode, task, err)
 		}
 		return TaskOutcome{}, err
 	}
-	return taskOutcome(state.TaskState, state.TaskStatus)
+	return taskOutcome(state, status)
+}
+
+// monitoredTask is the task under the TaskService that a monitor's path names.
+func monitoredTask(monitor string) (string, bool) {
+	task, ok := strings.CutSuffix(monitor, "/Monitor")
+	return task, ok && strings.HasPrefix(task, tasksPrefix) && len(task) > len(tasksPrefix) && !strings.Contains(task[len(tasksPrefix):], "/")
+}
+
+func readTask(api *gofish.APIClient, path string) (state, status string, err error) {
+	var doc struct {
+		TaskState  string
+		TaskStatus string
+	}
+	err = getDocument(api, path, &doc, "member", "", true)
+	return doc.TaskState, doc.TaskStatus, err
 }
 
 func taskOutcome(state, status string) (TaskOutcome, error) {
