@@ -805,8 +805,12 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		// did and lost its finalizer is released once it is gone.
 		return manager.Outcome{}
 	}
+	// The addresses go before the release can finish or fail. A failed write
+	// does not hold the release back, only the finalizer, so the clear is
+	// tried again until it succeeds.
+	addressErr := h.clearAddresses(ctx, claim)
 	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
-		return manager.Outcome{RetryError: err}
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
@@ -814,8 +818,11 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil || !released {
 		if reportErr := h.reportRelease(ctx, claim, machine, err); reportErr != nil {
-			return manager.Outcome{RetryError: errors.Join(err, reportErr)}
+			return manager.Outcome{RetryError: errors.Join(err, reportErr, addressErr)}
 		}
+	}
+	if addressErr != nil {
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	if allocation.ReleaseStopped(err) {
 		// The allocation says why.
@@ -833,6 +840,16 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
 	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
+}
+
+// clearAddresses removes the server's addresses from a Machine whose release
+// starts.
+func (h Handler) clearAddresses(ctx context.Context, claim *fleetv1.Machine) error {
+	if claim.Status.Addresses == nil {
+		return nil
+	}
+	claim.Status.Addresses = nil
+	return h.Public.Status().Update(ctx, claim)
 }
 
 // releaseResults records, before the finalizer goes, that the Machine's disks
@@ -927,11 +944,6 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 		}
 	}
 	changed := !keep && apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message))
-	// A Machine whose release started no longer offers its server's
-	// addresses.
-	if claim.Status.Addresses != nil {
-		claim.Status.Addresses, changed = nil, true
-	}
 	if !changed && !erased {
 		return nil
 	}

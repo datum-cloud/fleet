@@ -115,10 +115,12 @@ func TestOneMachineAllocatesExclusivelyThenReusesAfterRelease(t *testing.T) {
 func TestLostCustodyKeepsTheMachinePendingWithItsOwnReason(t *testing.T) {
 	s := startStack(t)
 	device := s.server(1)
+	s.number(device.Name, numbered...)
 	handler := s.handler()
 	claim := s.claim("lost")
 	drive(t, s.ctx, handler, consumerProject, claim, 2)
 	assertPhase(t, s.get(claim), "Ready")
+	assertAddresses(t, s.get(claim), numberedMachine)
 	active, err := s.allocator.Get(s.ctx, machineIdentity(consumerProject, claim))
 	if err != nil || active == nil {
 		t.Fatalf("allocation = %v, %v", active, err)
@@ -133,6 +135,7 @@ func TestLostCustodyKeepsTheMachinePendingWithItsOwnReason(t *testing.T) {
 	got := s.get(claim)
 	assertPhase(t, got, "Pending")
 	assertCondition(t, got, "Bound", metav1.ConditionFalse, "CustodyLost")
+	assertAddresses(t, got, nil)
 	assertCondition(t, got, "Ready", metav1.ConditionFalse, "CustodyLost")
 }
 
