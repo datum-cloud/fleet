@@ -1,12 +1,16 @@
 package redfishwork
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -118,6 +122,58 @@ func TestARunWhoseServerStopsAnsweringSaysSo(t *testing.T) {
 				proven := proofs.Window != nil && (!proofs.Window.Opened || proofs.Window.Closed && !proofs.Window.ConfigHandedOut)
 				if want := kind != "burn-in" && !tc.taken && !tc.older; proven != want {
 					t.Fatalf("evidence %s, want a proof: %v", result.Evidence, want)
+				}
+			})
+		}
+	}
+}
+
+// dropWrite has the BMC take the first write whose body holds what, give no
+// reply to it, and then stop answering for its System.
+func dropWrite(l *installLab, what string) (dropped *atomic.Bool) {
+	dropped = &atomic.Bool{}
+	next := l.lab.server.Config.Handler
+	l.lab.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch || r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(what)) && !dropped.Load() {
+				next.ServeHTTP(httptest.NewRecorder(), r)
+				dropped.Store(true)
+				panic(http.ErrAbortHandler)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+	failSystemReads(l.lab, http.StatusServiceUnavailable, dropped.Load)
+	return dropped
+}
+
+// A boot override, a power on or a restart that gets no reply may have taken
+// effect. The BMC that does not answer is still named, since that ended the
+// run and staff act on it, and the message says that what was sent is not
+// known to have worked. Nothing claims that it was not sent.
+func TestAWriteWithoutAReplyIsNotClaimedEitherWay(t *testing.T) {
+	kinds := unreachableKinds()
+	kinds["install armed on"] = func(t *testing.T) unreachableRun {
+		r := newArmOnInstall(t)
+		return unreachableRun{r.bmc, r.endpoint, func() *site.Store { return r.runner.Store }, &r.work, stepInstallWindow, installFlow.enrollRecord, custody.OutcomeInstall, func() custody.SiteResult { result, _ := r.run(t); return result }}
+	}
+	for kind, start := range kinds {
+		for name, tc := range map[string]struct{ what, says string }{
+			"the boot override": {`"Once"`, "the HTTP boot arm was sent and its outcome is unknown"},
+			"the power on":      {`"ResetType":"On"`, "the power on was sent and was not observed"},
+			"the restart":       {`"ResetType":"ForceRestart"`, "into the armed HTTP boot was sent and was not shown taken"},
+		} {
+			if armedOn := kind == "install armed on"; armedOn && name == "the power on" || !armedOn && name == "the restart" {
+				continue
+			}
+			t.Run(kind+", "+name, func(t *testing.T) {
+				r := start(t)
+				dropped := dropWrite(r.bmc, tc.what)
+				result := r.run()
+				if !dropped.Load() || result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || result.Cause != ops.CauseServerUnreachable || result.Unsent || !strings.Contains(result.Message, tc.says) {
+					t.Fatalf("dropped %v, result %+v", dropped.Load(), result)
 				}
 			})
 		}
