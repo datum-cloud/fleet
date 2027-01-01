@@ -12,6 +12,7 @@ import (
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	fleetv1 "go.datum.net/fleet/internal/api/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 )
 
 // ReleaseErase is what a releasing Machine shows of the erase of its disks:
@@ -64,14 +65,15 @@ func (a *Allocator) ReleaseErase(ctx context.Context, allocation *fleetv1.Machin
 	ours := holder.AllocationRef != nil && holder.AllocationRef.Name == allocation.Name && (holder.Type == ops.HolderAllocation || holder.Type == ops.HolderRelease)
 	// The Cleaning gate is closed while the release holds the Device without
 	// it, and once custody returned the Device after every gate closed.
+	// A release that ended without its custody closed no gate.
+	stop := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
+	stopped := stop != nil && stop.Status == metav1.ConditionFalse
 	cleaned := (ours && holder.Type == ops.HolderRelease && !slices.Contains(holder.OpenGates, ops.GateCleaning)) ||
-		(!ours && (allocation.Status.Phase == fleetv1.AllocationReleasing || allocation.Status.Phase == fleetv1.AllocationReleased))
+		(!ours && !(stopped && stop.Reason == custody.ReasonCustodyLost) && (allocation.Status.Phase == fleetv1.AllocationReleasing || allocation.Status.Phase == fleetv1.AllocationReleased))
 	var active *ops.ActiveOperation
 	if named := state.Spec.ActiveOperation; named != nil && named.Kind == "DeviceWipe" && named.Name == wipe.Name {
 		active = named
 	}
-	stop := apiMeta.FindStatusCondition(allocation.Status.Conditions, ConditionCleaning)
-	stopped := stop != nil && stop.Status == metav1.ConditionFalse
 	return EraseOf(wipe, active, cleaned, stopped), nil
 }
 
