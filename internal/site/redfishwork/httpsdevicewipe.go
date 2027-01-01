@@ -150,7 +150,10 @@ type releasePlan struct {
 type releaseRun struct {
 	record                 installRecord
 	adopted, windowRefused bool
-	unsent                 unsentWrites
+	// foreign is true once the endpoint showed another window under this
+	// operation's key.
+	foreign bool
+	unsent  unsentWrites
 }
 
 func (k HTTPSDeviceWipe) offObserve() time.Duration {
@@ -425,7 +428,24 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 	if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 	}
-	return nil, k.withBMCEvidence(work, plan, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work)))
+	err = k.withBMCEvidence(work, plan, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work)))
+	return nil, k.withProof(ctx, work, core, plan, run, unknownErase(work, plan, run.adopted, err))
+}
+
+// withProof adds to a failed wipe the proof that it changed no drive, when
+// there is one. A BMC erases its drives only once the installer runs, but one
+// this process began is never claimed as no change. A manager that does not say
+// it reads the window gets none.
+func (k HTTPSDeviceWipe) withProof(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, err error) error {
+	var failed *site.FailedWith
+	if errors.As(err, &failed) || run.foreign || bmcBegun(work, plan) || work.Snapshot.Extra[custody.SnapshotWipeWindow] != custody.WipeWindowAccepted {
+		return err
+	}
+	window := core.unchangedProof(ctx, work, plan.boot.key, run.adopted)
+	if window == nil {
+		return err
+	}
+	return &site.FailedWith{Err: err, Evidence: ops.WipeEvidence{PolicyDigest: plan.spec.Policy.Digest, Window: window}}
 }
 
 func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run *releaseRun) (any, error) {
@@ -435,6 +455,7 @@ func (k HTTPSDeviceWipe) begin(ctx context.Context, work *site.Work, core HTTPSI
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	case found && !ownWindow(work, status):
+		run.foreign = true
 		return nil, &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
 	case found:
 		run.adopted = true

@@ -103,7 +103,7 @@ func checkWipeTime(wipe *ops.DeviceWipe) *Refusal {
 
 func wipeSnapshot(admission *Admission) map[string]string {
 	extra := map[string]string{SnapshotWipeDrives: WipeDrivesAccepted, SnapshotWipeBlockErase: WipeBlockEraseAccepted, SnapshotWipeCanary: WipeCanaryAccepted,
-		SnapshotWipeBMCErase: WipeBMCEraseAccepted, SnapshotWipeBootEntries: WipeBootEntriesAccepted}
+		SnapshotWipeBMCErase: WipeBMCEraseAccepted, SnapshotWipeBootEntries: WipeBootEntriesAccepted, SnapshotWipeWindow: WipeWindowAccepted}
 	optional := map[string]string{SnapshotSerialNumber: admission.Device.Spec.Identity.Serial}
 	if system := discoveredSystem(admission.Device); system != nil {
 		optional[SnapshotSystemID] = system.ID

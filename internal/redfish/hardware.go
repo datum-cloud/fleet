@@ -102,7 +102,7 @@ func (c *Client) Hardware(ctx context.Context, sys System) (Hardware, error) {
 		Links              struct{ Chassis []link }
 	}
 	if err := getJSON(api, sys.Path, &doc); err != nil {
-		return Hardware{}, err
+		return Hardware{}, systemRead(err)
 	}
 	hw := Hardware{SerialNumber: strings.TrimSpace(doc.SerialNumber), SKU: strings.TrimSpace(doc.SKU), UUID: canonicalUUID(doc.UUID), Healthy: true}
 	// Two Storage controllers may link the same drive; it counts once.

@@ -201,7 +201,7 @@ func releaseOn(t *testing.T, bmc *installLab, runner *site.Runner) *releaseTest 
 func (r *releaseTest) assign(spec ops.DeviceWipeSpec) {
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceWipe", "wipe", 1, spec)
-	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted,
+	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeDrives: custody.WipeDrivesAccepted, custody.SnapshotWipeWindow: custody.WipeWindowAccepted,
 		custody.SnapshotWipeBlockErase: custody.WipeBlockEraseAccepted, custody.SnapshotWipeCanary: custody.WipeCanaryAccepted}
 	r.work.Deadline = time.Now().Add(custody.DeviceWipeKind().DeadlineFor(r.operation()))
 	r.bmc.key = httpsboot.WindowKey(r.work.Key())

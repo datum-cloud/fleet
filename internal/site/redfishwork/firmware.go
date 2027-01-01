@@ -283,7 +283,7 @@ func (k HTTPSInstall) planFirmware(ctx context.Context, work *site.Work, plan in
 	}
 	incomplete, err := connection.BMC.BootCertificatesIncomplete(ctx, connection.System)
 	if err != nil {
-		return firmwarePlan{}, false, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
+		return firmwarePlan{}, false, certificatesUnread(err, "")
 	}
 	firmware := firmwarePlan{Option: redfish.HTTPBootOption(options, macs), Incomplete: incomplete, Enroll: record.enroll,
 		Baseline: record.digest(), Override: overrideDigest(record.Enabled, record.Target), MACs: macs, Force: contains(connection.System.ResetTypes, "ForceOff"), ArmOn: record.ArmOn}

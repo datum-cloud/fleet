@@ -16,6 +16,7 @@ import (
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/cleaning"
 	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/redfish"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -930,6 +931,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if err == nil || errors.As(err, &proven) {
 			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err, Outcome: ops.CauseInterrupted}
 		}
+		if observedCause(err) == ops.CauseServerUnreachable {
+			err = &Cause{Message: sanitize(err), Err: err, Outcome: ops.CauseUnknown}
+		}
 		reason, message := outcomeReason(ctx, err), sanitize(err)
 		if past && reason == ReasonStep {
 			reason, message = ReasonDeadline, errDeadline.Error()+"; "+message
@@ -937,6 +941,10 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return fail(reason, message, err)
 	}
 	if refusal != nil {
+		if work.sent && unanswered(refusal) {
+			// What the earlier run sent is not known to have ended.
+			return fail(refusal.Reason, refusal.Message, &Cause{Message: refusal.Message, Err: refusal.Cause, Outcome: ops.CauseUnknown})
+		}
 		return fail(refusal.Reason, refusal.Message, refusal.Cause)
 	}
 	var evidence any
@@ -1053,8 +1061,9 @@ func (c *Cause) Error() string {
 func (c *Cause) Unwrap() error { return c.Err }
 
 // observedCause is the cause the site observed for a failure: the one a
-// kind named, Interrupted when the site could not tell what ran or the
-// worker stopped on an error no kind named, and none otherwise, so the
+// kind named, ServerUnreachable when the kind named none and a BMC that did
+// not answer ended the run, Interrupted when the site could not tell what ran
+// or the worker stopped on an error no kind named, and none otherwise, so the
 // coordinator places the result by its reason. A site never names a cause
 // it did not observe.
 func observedCause(err error) ops.CauseReason {
@@ -1063,12 +1072,14 @@ func observedCause(err error) ops.CauseReason {
 	switch {
 	case err == nil, errors.As(err, &refusal):
 		return ""
-	case errors.As(err, &cause):
+	case errors.As(err, &cause) && (cause.Outcome != "" || !redfish.Unanswered(err)):
 		return cause.Outcome
 	case errors.Is(err, errStepUnobserved), errors.Is(err, ErrRecordInDoubt):
 		return ops.CauseInterrupted
 	case errors.Is(err, errSuperseded), errors.Is(err, context.DeadlineExceeded), errors.Is(err, errDeadline):
 		return ""
+	case redfish.Unanswered(err):
+		return ops.CauseServerUnreachable
 	}
 	return ops.CauseInterrupted
 }

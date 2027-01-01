@@ -154,19 +154,46 @@ func bmcMayErase(ctx context.Context, work *site.Work, plan releasePlan, adopted
 	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) {
 		return false
 	}
-	begun := slices.ContainsFunc(plan.bmc, func(drive ops.PlannedDrive) bool {
-		_, begun, err := journalEntry(work, stepBMCErasePrefix+drive.Name)
-		return (begun || err != nil) && !work.Journaled(stepBMCDonePrefix+drive.Name)
-	})
-	ended := errors.Is(cause, redfish.ErrTaskFailed) || errors.Is(cause, redfish.ErrEraseRefused) || errors.Is(cause, errBMCEraseEnded)
 	switch {
-	case begun && !ended:
+	case bmcUnended(work, plan, cause):
 		return true
 	case !adopted && !bmcBegun(work, plan):
 		return false
 	}
 	running, err := conn(work).BMC.RunningTask(ctx)
 	return err != nil || running != ""
+}
+
+// bmcUnended reports whether this process began a BMC erase that it does not
+// show ended.
+func bmcUnended(work *site.Work, plan releasePlan, cause error) bool {
+	if errors.Is(cause, redfish.ErrTaskFailed) || errors.Is(cause, redfish.ErrEraseRefused) || errors.Is(cause, errBMCEraseEnded) {
+		return false
+	}
+	return slices.ContainsFunc(plan.bmc, func(drive ops.PlannedDrive) bool {
+		_, begun, err := journalEntry(work, stepBMCErasePrefix+drive.Name)
+		return (begun || err != nil) && !work.Journaled(stepBMCDonePrefix+drive.Name)
+	})
+}
+
+// unknownErase names the cause of a failure unknown, and not the BMC that did
+// not answer, while a BMC erase of this wipe is not shown ended. So does one
+// of a wipe taken over from a process whose journal, which would show its
+// erases, is lost.
+func unknownErase(work *site.Work, plan releasePlan, adopted bool, err error) error {
+	if len(plan.bmc) == 0 || work.Journaled(stepReleaseBMCErased) || !redfish.Unanswered(err) || !adopted && !bmcUnended(work, plan, err) {
+		return err
+	}
+	var cause *site.Cause
+	if errors.As(err, &cause) && cause.Outcome != "" {
+		return err
+	}
+	unknown := &site.Cause{Message: causeMessage(err), Outcome: ops.CauseUnknown, Err: err}
+	var failed *site.FailedWith
+	if errors.As(err, &failed) {
+		return &site.FailedWith{Err: unknown, Evidence: failed.Evidence}
+	}
+	return unknown
 }
 
 // bmcEraseUntil is when a wipe whose installer became ready at ready stops
@@ -290,6 +317,9 @@ func (k HTTPSDeviceWipe) eraseBMC(ctx context.Context, work *site.Work, core HTT
 				why := "the BMC erase of drive " + drive.Name + " may have been sent, and its outcome is unknown"
 				if errors.Is(err, redfish.ErrEraseRefused) {
 					why = "the BMC erase of drive " + drive.Name + " was not sent"
+				}
+				if !errors.Is(err, redfish.ErrEraseRefused) {
+					return k.bmcFailed(work, plan, &site.Cause{Message: why, Outcome: ops.CauseUnknown, Err: err})
 				}
 				return k.bmcFailed(work, plan, &site.Cause{Message: why, Err: err})
 			}
@@ -529,7 +559,16 @@ func (k HTTPSDeviceWipe) bmcFailed(work *site.Work, plan releasePlan, err error)
 	if len(evidence.Drives) == 0 {
 		return err
 	}
-	return &site.FailedWith{Err: &site.Cause{Message: causeMessage(err) + "; the BMC erased " + strings.Join(evidence.WipedDisks, ", ") + " before it", Err: err}, Evidence: evidence}
+	return &site.FailedWith{Err: &site.Cause{Message: causeMessage(err) + "; the BMC erased " + strings.Join(evidence.WipedDisks, ", ") + " before it", Outcome: namedCause(err), Err: err}, Evidence: evidence}
+}
+
+// namedCause is the cause the error's own Cause names, or none.
+func namedCause(err error) ops.CauseReason {
+	var cause *site.Cause
+	if errors.As(err, &cause) {
+		return cause.Outcome
+	}
+	return ""
 }
 
 func (k HTTPSDeviceWipe) bmcOnlyEvidence(work *site.Work, plan releasePlan) ops.WipeEvidence {
