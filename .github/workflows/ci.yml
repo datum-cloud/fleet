@@ -45,9 +45,9 @@ jobs:
   # is always tested. The custody, allocation, staging and redfishwork
   # packages run their tests one after another, so their tests are dealt
   # round-robin across shards: five for custody, eight for allocation, nine
-  # for staging and two for redfishwork.
-  # Allocation's tests take about 50 minutes together, staging's about 45 and
-  # custody's about 28,
+  # for staging and four for redfishwork.
+  # Allocation's tests take about 50 minutes together, staging's about 45,
+  # custody's about 28 and redfishwork's about 17,
   # so an even shard takes five to seven, inside go test's ten-minute package
   # timeout. Some run a few minutes over. Add a shard before one comes near it.
   # -count=1 keeps a restored cache from replaying results, and a skipped test
@@ -85,8 +85,10 @@ jobs:
         - {shard: staging-7, packages: staging, part: 7, parts: 9}
         - {shard: staging-8, packages: staging, part: 8, parts: 9}
         - {shard: staging-9, packages: staging, part: 9, parts: 9}
-        - {shard: redfishwork-1, packages: redfishwork, part: 1, parts: 2}
-        - {shard: redfishwork-2, packages: redfishwork, part: 2, parts: 2}
+        - {shard: redfishwork-1, packages: redfishwork, part: 1, parts: 4}
+        - {shard: redfishwork-2, packages: redfishwork, part: 2, parts: 4}
+        - {shard: redfishwork-3, packages: redfishwork, part: 3, parts: 4}
+        - {shard: redfishwork-4, packages: redfishwork, part: 4, parts: 4}
         - {shard: api, packages: api, part: 1, parts: 1}
         - {shard: rest, packages: rest, part: 1, parts: 1}
     steps:

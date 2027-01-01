@@ -1653,6 +1653,11 @@ recovery looks for them:
 | No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |
 | No window, no override pending, and the server is powered off | Sends nothing. Nothing is left to undo, but the earlier process may have written the disk before it restored the boot settings | Unknown |
 
+A run that stopped can also be started again by the same site process. If that
+process then cannot check the server, the operation ends `Failed`. The site
+asks the endpoint to close the operation's window, sends the server nothing,
+and the message says whether the window was shown closed.
+
 Unknown is `StepFailed` before the operation's deadline and
 `DeadlineExceeded` after it. A recovery never reports `Stale`: with a begun
 record, nothing the server shows afterwards proves that nothing ran. An
