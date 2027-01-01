@@ -40,6 +40,52 @@ func TestANetworkBootInstallReportsEachStepInOrder(t *testing.T) {
 	}
 }
 
+// TestANetworkBootInstallReportsAWriteBetweenReads covers an installer whose
+// image-write posts fall between two reads of its latest status.
+func TestANetworkBootInstallReportsAWriteBetweenReads(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		status   httpsboot.InstallerStatus
+		succeeds bool
+		want     []string
+	}{
+		{
+			name:     "written",
+			status:   httpsboot.InstallerStatus{State: httpsboot.InstallerWritten},
+			succeeds: true,
+			want:     []string{ops.StepAwaitingInstaller, ops.StepWritingImage, ops.StepRestartingToDisk},
+		},
+		{
+			name:   "first-boot data",
+			status: httpsboot.InstallerStatus{State: httpsboot.InstallerStarted, Code: httpsboot.InstallerCodeBootData},
+			want:   []string{ops.StepAwaitingInstaller, ops.StepWritingImage, ops.StepWritingBootData, ops.StepUndoing},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := newInstallRun(t)
+			steps := recordRunnerSteps(r.runner)
+			r.bmc.installer = func(l *installLab) {
+				l.endpoint.change(l.key, func(s *httpsboot.WindowStatus) {
+					s.Served = httpsboot.Served{Loader: true, Script: true, Vmlinuz: true, Initrd: true, Config: true}
+					s.Installer = test.status
+				})
+				l.powerOff()
+			}
+			wantPhase := ops.PhaseFailed
+			if test.succeeds {
+				wantPhase = ops.PhaseSucceeded
+			}
+			if result, _ := r.run(t); result.Phase != wantPhase {
+				t.Fatalf("%+v", result)
+			}
+			got, _ := steps()
+			if !inOrder(got, test.want) {
+				t.Fatalf("steps = %s, want %s in order", strings.Join(got, ", "), strings.Join(test.want, ", "))
+			}
+		})
+	}
+}
+
 // TestAFailedInstallReportsUndoingLast checks that an install the installer
 // refused reports Undoing once it starts to undo.
 func TestAFailedInstallReportsUndoingLast(t *testing.T) {
