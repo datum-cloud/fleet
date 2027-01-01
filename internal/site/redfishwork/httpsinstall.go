@@ -164,9 +164,10 @@ func (k HTTPSInstall) ReportedStep(journaled string) (string, bool) {
 // reports the step the installer is on. Once the installer's configuration
 // is fetched the installer runs; its started post means it writes the image,
 // and started with the boot-data code that it writes the first-boot data.
-// A written disk stays in the step it was until the site restarts the
-// server to it.
-func heardInstall(work *site.Work, now time.Time, status httpsboot.WindowStatus, served *httpsboot.Served) {
+// An installer state beyond the image write supplies that step if no read saw
+// the started post. A written disk otherwise stays in its current step until
+// the site restarts the server to it.
+func heardInstall(work *site.Work, now time.Time, status httpsboot.WindowStatus, served *httpsboot.Served, writeReported *bool) {
 	seen := status.Served
 	if seen.Loader && !served.Loader || seen.Script && !served.Script || seen.Vmlinuz && !served.Vmlinuz || seen.Initrd && !served.Initrd || seen.Config && !served.Config {
 		work.Heard(now)
@@ -177,8 +178,16 @@ func heardInstall(work *site.Work, now time.Time, status httpsboot.WindowStatus,
 	}
 	switch installer := status.Installer; {
 	case installer.State == httpsboot.InstallerStarted && installer.Code == httpsboot.InstallerCodeBootData:
+		if !*writeReported {
+			*writeReported = true
+			work.Report(ops.StepWritingImage, nil)
+		}
 		work.Report(ops.StepWritingBootData, nil)
 	case installer.State == httpsboot.InstallerStarted:
+		*writeReported = true
+		work.Report(ops.StepWritingImage, nil)
+	case installer.State == httpsboot.InstallerWritten && !*writeReported:
+		*writeReported = true
 		work.Report(ops.StepWritingImage, nil)
 	case installer.State == "" && (seen.Config || status.ConfigHandedOut()):
 		work.Report(ops.StepInstallerRunning, nil)
@@ -2504,6 +2513,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 	watch, written := k.watchPower(work), false
 	var offSince time.Time
 	var served httpsboot.Served
+	var writeReported bool
 	fetchExpires := window.Request.FetchExpires
 	work.Report(ops.StepAwaitingInstaller, &fetchExpires)
 	for {
@@ -2524,7 +2534,7 @@ func (k HTTPSInstall) awaitInstaller(ctx context.Context, work *site.Work, plan 
 			if _, err := k.servedLoader(status); err != nil {
 				return err
 			}
-			heardInstall(work, k.now(), status, &served)
+			heardInstall(work, k.now(), status, &served, &writeReported)
 			switch {
 			case status.Closed:
 				return &site.Cause{Message: "the install window closed before the installer finished", Outcome: ops.CauseTimedOut}
