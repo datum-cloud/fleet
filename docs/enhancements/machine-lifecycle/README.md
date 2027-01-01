@@ -43,6 +43,10 @@ stage: alpha
 
 ## Summary
 
+For operator-initiated delivery into a consumer project, see the proposed
+[Machine assignment enhancement](../machine-assignment/README.md). It reuses
+the allocation and release contracts below; it does not add a second allocator.
+
 Metal defines the common public contract; Fleet is an optional provider
 implementation. Consumers use `MachineClass`, `MachineProfile`, `Machine`, and
 `Installation`; providers expose supply through `MachineCapacity`. Fleet keeps immutable

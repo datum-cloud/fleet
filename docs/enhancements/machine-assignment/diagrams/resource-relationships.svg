@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="474" viewBox="0 0 820 474" role="img" aria-labelledby="title desc">
+<title id="title">Resource relationships across projects</title><desc id="desc">Assignment restricts capacity to a project. A separate private allocation binds the consumer Machine to the server. Installation targets the Machine.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker></defs>
+<style>text{font-family:Arial,Helvetica,sans-serif;fill:#172b4d;text-anchor:middle}.head{font-size:20px;font-weight:bold}.node{font-size:18px;font-weight:bold}.detail{font-size:15px;fill:#475569}.edge{font-size:15px;fill:#334155}</style>
+<rect width="820" height="474" fill="white"/>
+<rect x="12" y="10" width="328" height="452" rx="10" fill="#eff6ff" stroke="#a2b4c4"/>
+<text x="176" y="43" class="head">Provider project</text>
+<rect x="480" y="10" width="328" height="452" rx="10" fill="#f0fdf4" stroke="#a2b4c4"/>
+<text x="644" y="43" class="head">Consumer project</text>
+<rect x="34" y="63" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="176" y="92" class="node">MachineAssignment</text>
+<text x="176" y="116" class="detail">Provider policy</text>
+<rect x="502" y="63" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="644" y="92" class="node">Project identity</text>
+<text x="644" y="116" class="detail">Beneficiary: acme</text>
+<rect x="34" y="215" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="176" y="244" class="node">MachineCapacity</text>
+<text x="176" y="268" class="detail">Registered supply for one Device</text>
+<rect x="502" y="215" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="644" y="244" class="node">Machine</text>
+<text x="644" y="268" class="detail">Request using local class and profile</text>
+<rect x="34" y="367" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="176" y="396" class="node">MachineAllocation</text>
+<text x="176" y="420" class="detail">Protected custody record</text>
+<rect x="502" y="367" width="284" height="70" rx="9" fill="white" stroke="#94a3b8"/>
+<text x="644" y="396" class="node">Installation</text>
+<text x="644" y="420" class="detail">Separate customer request</text>
+<path d="M318 98H502" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="410" y="87" class="edge">names beneficiary</text>
+<path d="M176 133V215" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="236" y="177" class="edge">restricts</text>
+<path d="M176 367V285" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="234" y="330" class="edge">pins asset</text>
+<path d="M318 402H410V268H502" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="457" y="258" class="edge">pins lifetime</text>
+<path d="M644 367V285" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+<text x="701" y="330" class="edge">targets</text>
+</svg>
