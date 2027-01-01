@@ -74,6 +74,7 @@ Each topic folder has a `README.md` entry point:
 | [Enhancements](enhancements/machine-lifecycle/README.md) | Focused machine lifecycle contracts and acceptance requirements |
 | [Inventory names](enhancements/inventory-names/README.md) | Proposed random IDs for every inventory record, and hostnames taken from the Machine |
 | [Device operations](enhancements/device-operations/README.md) | Proposed custody and operations for every physical action on a server |
+| [Device cleaning](enhancements/device-cleaning/README.md) | Proposed cleaning policy and evidence for reusing a server |
 | [OS images and bootstrap data](enhancements/machine-images/README.md) | Proposed image catalog and sealed bootstrap data for installs |
 | [Boot delivery](enhancements/boot-delivery/README.md) | Proposed network boot and virtual media behind one install contract |
 | [Capacity supply](enhancements/capacity-supply/README.md) | Proposed provider view of available machines, and offer, withdraw and supply hold actions |
