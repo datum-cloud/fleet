@@ -573,6 +573,7 @@ func TestEveryHealthReason(t *testing.T) {
 		run(t, "Available "+reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), w)
 	}
 	run(t, "Available CleaningPolicyUnknown", inputs(d(), newCapacity(preparedTrue, healthyTrue, cond(custody.ConditionAvailable, metav1.ConditionUnknown, "CleaningPolicyUnknown", ""))), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "CleaningPolicyUnknown"})
+	run(t, "Available EarlierWorkUnknown", inputs(d(), newCapacity(preparedTrue, healthyTrue, cond(custody.ConditionAvailable, metav1.ConditionUnknown, custody.ReasonEarlierWorkUnknown, ""))), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: custody.ReasonEarlierWorkUnknown})
 	run(t, "Available NotHealthy with healthy evidence", inputs(d(), newCapacity(preparedTrue, healthyTrue, notHealthy)), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: "NotHealthy"})
 	run(t, "Available unworded", inputs(d(), newCapacity(preparedTrue, healthyTrue, avail("SomethingNew"))), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "NotAllocatable"})
 	run(t, "Available unreported", inputs(d(), newCapacity(preparedTrue, healthyTrue)), want{stage: ops.StageQualified, health: ops.HealthUnknown, reason: "AvailabilityUnknown"})
@@ -1044,6 +1045,11 @@ func TestEveryHealthReason(t *testing.T) {
 	if message := "Its site wipes released servers but would refuse this one's drives, so nobody is given it: drive disk-1 (serial SN-1) is SATA, and the site erases only NVMe drives."; len(named.Reasons) == 0 || named.Reasons[0].Message != message {
 		t.Errorf("reasons = %+v, want the first to say %q", named.Reasons, message)
 	}
+	earlier := cond(custody.ConditionAvailable, metav1.ConditionFalse, custody.ReasonOperationInProgress, "DeviceWipe example may still run there until 2000-01-02T00:00:00Z")
+	waits := run(t, "Earlier work may still run", inputs(d(), newCapacity(preparedTrue, healthyTrue, earlier)), want{stage: ops.StageQualified, health: ops.HealthOK, reason: custody.ReasonOperationInProgress})
+	if message := "Earlier work on this server may still run, so nobody is given it: DeviceWipe example may still run there until 2000-01-02T00:00:00Z."; len(waits.Reasons) == 0 || waits.Reasons[0].Message != message {
+		t.Errorf("reasons = %+v, want the first to say %q", waits.Reasons, message)
+	}
 	for _, reason := range []string{"StillAllocated", "WipeRequired", "NoReleaseWipe", "DrivesNotErasable"} {
 		run(t, reason, inputs(d(), newCapacity(preparedTrue, healthyTrue, avail(reason))), want{stage: ops.StageQualified, health: ops.HealthNeedsAction, reason: reason})
 	}
@@ -1115,6 +1121,10 @@ func TestWordingForEveryProjectorReason(t *testing.T) {
 			reason = custody.ReasonNoReleaseWipe
 		case "ReasonReleaseWipeUnknown":
 			reason = custody.ReasonReleaseWipeUnknown
+		case "ReasonEarlierWorkUnknown":
+			reason = custody.ReasonEarlierWorkUnknown
+		case "ReasonOperationInProgress":
+			reason = custody.ReasonOperationInProgress
 		case "ReasonDrivesNotErasable":
 			reason = custody.ReasonDrivesNotErasable
 		case "ReasonNoDevice":
