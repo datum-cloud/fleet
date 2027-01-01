@@ -931,6 +931,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		if err == nil || errors.As(err, &proven) {
 			err = &Cause{Message: "an earlier site process began the operation and its recovery could not tell what ran; the outcome is unknown", Err: err, Outcome: ops.CauseInterrupted}
 		}
+		if observedCause(err) == ops.CauseServerUnreachable {
+			err = &Cause{Message: sanitize(err), Err: err, Outcome: ops.CauseUnknown}
+		}
 		reason, message := outcomeReason(ctx, err), sanitize(err)
 		if past && reason == ReasonStep {
 			reason, message = ReasonDeadline, errDeadline.Error()+"; "+message
@@ -938,6 +941,10 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return fail(reason, message, err)
 	}
 	if refusal != nil {
+		if work.sent && unanswered(refusal) {
+			// What the earlier run sent is not known to have ended.
+			return fail(refusal.Reason, refusal.Message, &Cause{Message: refusal.Message, Err: refusal.Cause, Outcome: ops.CauseUnknown})
+		}
 		return fail(refusal.Reason, refusal.Message, refusal.Cause)
 	}
 	var evidence any

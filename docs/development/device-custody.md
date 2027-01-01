@@ -3442,7 +3442,9 @@ sets `wipeEvidenceBootEntries` to `accepted`, because an earlier manager
 refuses evidence with a field it does not know. Without that key the site
 names the deleted entries in the operation's message. Custody checks the form of
 `bootEntries` and nothing else: neither the wipe's proof nor the clean handoff
-depends on it. Unit tests cover this against a fake firmware, and tests against a
+depends on it. Likewise the site adds a failed release wipe's boot window only
+when the snapshot sets `wipeEvidenceWindow` to `accepted`, because an earlier
+manager tries a refused wipe again when it carries any evidence. Unit tests cover this against a fake firmware, and tests against a
 real API server cover the window's field. It has not run on hardware.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the

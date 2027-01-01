@@ -177,7 +177,7 @@ func TestAWipeClaimsNoChangeOnlyFromProof(t *testing.T) {
 					t.Error(refusal)
 					return
 				}
-				plan.bmc = []ops.PlannedDrive{{Name: "disk-0"}}
+				plan.bmc = []ops.PlannedDrive{{ManifestDrive: ops.ManifestDrive{Name: "disk-0"}}}
 				for _, step := range []string{releaseFlow.window, tc.journal} {
 					if step == "" {
 						continue
@@ -233,5 +233,106 @@ func TestALostJournalIsNotBlamedOnTheServer(t *testing.T) {
 	var cause *site.Cause
 	if !redfish.Unanswered(got) || !errors.As(got, &cause) || cause.Outcome != ops.CauseUnknown {
 		t.Fatalf("error %v, want an unknown cause", got)
+	}
+}
+
+// A wipe names a silent BMC as its cause before it sends a BMC erase and
+// after each has ended. In between, the cause is unknown.
+func TestAWipeNamesASilentBMCOnlyWithNoErasePending(t *testing.T) {
+	// The BMC drops the connection and answers nothing.
+	drop := func() { panic(http.ErrAbortHandler) }
+	for name, tc := range map[string]struct {
+		edit  func(*raidLab)
+		posts int
+		want  ops.CauseReason
+	}{
+		"the drives' list gets no reply": {func(l *raidLab) { l.lists = func() bool { drop(); return false } }, 0, ops.CauseServerUnreachable},
+		"the first request gets no reply": {func(l *raidLab) {
+			l.answer = func(int, string) (int, http.Header, string) { drop(); return 0, nil, "" }
+		}, 1, ops.CauseUnknown},
+		"the second request gets no reply": {func(l *raidLab) {
+			answer := l.answer
+			l.answer = func(n int, drive string) (int, http.Header, string) {
+				if n == 1 {
+					drop()
+				}
+				return answer(n, drive)
+			}
+		}, 2, ops.CauseUnknown},
+		"the task gets no reply": {func(l *raidLab) {
+			l.task = func(string, int) (int, string) { drop(); return 0, "" }
+		}, 1, ops.CauseUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, raid := newBMCReleaseTest(t)
+			r.worker.BMCEraseWait, r.worker.BMCListWait = time.Second, 50*time.Millisecond
+			tc.edit(raid)
+			result := r.finish(t)
+			cause := result.Cause
+			if cause == "" {
+				cause = custody.CauseForReason(custody.OutcomeWipe, result.Reason)
+			}
+			if posts, _ := raid.sent(); result.Phase != ops.PhaseFailed || cause != tc.want || len(posts) != tc.posts {
+				t.Fatalf("result %+v after %d posts, want cause %s after %d", result, len(posts), tc.want, tc.posts)
+			}
+		})
+	}
+}
+
+// Whatever fails a wipe while one of its BMC erases is not shown ended, a BMC
+// that does not answer is not named. A process that lost the journal cannot
+// show them ended.
+func TestNoSilentBMCIsNamedWhileAnEraseIsPending(t *testing.T) {
+	silent := &site.Cause{Message: "synthetic", Err: redfish.ErrNoReply}
+	for name, tc := range map[string]struct {
+		steps   []string
+		adopted bool
+		err     error
+		want    ops.CauseReason
+	}{
+		"nothing sent":         {nil, false, silent, ""},
+		"one begun":            {[]string{stepBMCErasePrefix + "disk-0"}, false, silent, ops.CauseUnknown},
+		"one begun and ended":  {[]string{stepBMCErasePrefix + "disk-0", stepBMCDonePrefix + "disk-0"}, false, silent, ""},
+		"the journal was lost": {nil, true, silent, ops.CauseUnknown},
+		"all ended":            {[]string{stepReleaseBMCErased}, true, silent, ""},
+		"a named cause":        {nil, true, &site.Cause{Outcome: ops.CauseEraseFailed, Err: redfish.ErrNoReply}, ops.CauseEraseFailed},
+		"another failure":      {nil, true, &site.Cause{Message: "synthetic"}, ""},
+		"with evidence":        {nil, true, &site.FailedWith{Err: silent, Evidence: ops.WipeEvidence{PolicyDigest: "kept"}}, ops.CauseUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newReleaseTest(t)
+			var got error
+			r.runner.Kinds["DeviceWipe"] = workProbe{r.worker, func(ctx context.Context, work *site.Work) {
+				for _, step := range tc.steps {
+					if err := work.Step(ctx, site.Step{Name: step, Send: func(context.Context) error { return nil }}); err != nil {
+						t.Error(err)
+					}
+				}
+				got = unknownErase(work, releasePlan{bmc: []ops.PlannedDrive{{ManifestDrive: ops.ManifestDrive{Name: "disk-0"}}}}, tc.adopted, tc.err)
+			}}
+			if _, err := r.runner.Run(t.Context(), r.work); err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || namedCause(got) != tc.want || got.Error() == "" {
+				t.Fatalf("error %v names %q, want %q", got, namedCause(got), tc.want)
+			}
+			var before, after *site.FailedWith
+			if errors.As(tc.err, &before) && (!errors.As(got, &after) || after.Evidence.(ops.WipeEvidence).PolicyDigest != "kept") {
+				t.Fatal("the evidence was lost")
+			}
+		})
+	}
+}
+
+// A manager from before the site sent a failed release wipe's window does not
+// say that it reads one, and gets none.
+func TestAReleaseWipeKeepsItsProofFromAnEarlierManager(t *testing.T) {
+	r := newReleaseTest(t)
+	r.worker.OffObserve = 20 * time.Millisecond
+	delete(r.work.Snapshot.Extra, custody.SnapshotWipeWindow)
+	r.bmc.lab.power = "On"
+	failSystemReads(r.bmc.lab, http.StatusServiceUnavailable, func() bool { return rootLooked(r.runner.Store, r.work, releaseFlow.enrollRecord) })
+	if result := r.finish(t); result.Cause != ops.CauseServerUnreachable || len(result.Evidence) != 0 && string(result.Evidence) != "null" {
+		t.Fatalf("result %+v, evidence %s", result, result.Evidence)
 	}
 }

@@ -429,15 +429,16 @@ func (k HTTPSDeviceWipe) settle(ctx context.Context, work *site.Work, core HTTPS
 		err = appendCauseOf(releaseFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 	}
 	err = k.withBMCEvidence(work, plan, appendCauseOf(releaseFlow.noun, ctx, err, core.leftoverNote(work)))
-	return nil, k.withProof(ctx, work, core, plan, run, err)
+	return nil, k.withProof(ctx, work, core, plan, run, unknownErase(work, plan, run.adopted, err))
 }
 
 // withProof adds to a failed wipe the proof that it changed no drive, when
 // there is one. A BMC erases its drives only once the installer runs, but one
-// this process began is never claimed as no change.
+// this process began is never claimed as no change. A manager that does not say
+// it reads the window gets none.
 func (k HTTPSDeviceWipe) withProof(ctx context.Context, work *site.Work, core HTTPSInstall, plan releasePlan, run releaseRun, err error) error {
 	var failed *site.FailedWith
-	if errors.As(err, &failed) || run.foreign || bmcBegun(work, plan) {
+	if errors.As(err, &failed) || run.foreign || bmcBegun(work, plan) || work.Snapshot.Extra[custody.SnapshotWipeWindow] != custody.WipeWindowAccepted {
 		return err
 	}
 	window := core.unchangedProof(ctx, work, plan.boot.key, run.adopted)

@@ -41,9 +41,11 @@ const (
 	SnapshotWipeDropped      = "wipeEvidenceDropped"
 	WipeDroppedAccepted      = "accepted"
 	// SnapshotWipeWindow is the snapshot field a manager that reads a failed
-	// disk wipe's boot window sets to WipeWindowAccepted. A site worker leaves
-	// the window out without it, because a manager from before it refuses the
-	// whole evidence for a field it does not know.
+	// wipe's boot window sets to WipeWindowAccepted, on disk wipes and release
+	// wipes. A site worker leaves the window out without it. A manager from
+	// before it refuses a disk wipe's whole evidence for a field it does not
+	// know, and takes any evidence of a refused release wipe to mean that
+	// another try may succeed.
 	SnapshotWipeWindow = "wipeEvidenceWindow"
 	WipeWindowAccepted = "accepted"
 )

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/redfish"
 )
 
@@ -197,5 +198,40 @@ func TestAResumedRunHasReachedNothingOfItsOwn(t *testing.T) {
 	work.Undoing(ops.StepResuming)
 	if got := work.reached(); got != ops.StepWritingImage {
 		t.Fatalf("reached = %q, want %q", got, ops.StepWritingImage)
+	}
+}
+
+// A run that is started again in the same process may have sent something
+// before it stopped, so a BMC that then does not answer leaves the cause
+// unknown. With nothing sent, the unreachable server is named.
+func TestARunStartedAgainOnASilentBMCHasAnUnknownCause(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sent bool
+		want ops.CauseReason
+	}{"something was sent": {true, ops.CauseUnknown}, "nothing was sent": {false, ops.CauseServerUnreachable}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, testUUID)
+			assignment := f.assignment(1, "op-again")
+			if tc.sent {
+				ctx, stop := context.WithCancel(context.Background())
+				f.runner.Kinds["DeviceInstallation"] = &outcomeKind{after: func(ctx context.Context, _ *Work) error {
+					stop()
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				if _, err := f.runner.Run(ctx, assignment); err == nil {
+					t.Fatal("the stopped run stored a result")
+				}
+			}
+			f.bmc.server.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+			result, err := f.runner.Run(context.Background(), assignment)
+			cause := result.Cause
+			if cause == "" {
+				cause = custody.CauseForReason(custody.OutcomeInstall, result.Reason)
+			}
+			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != ReasonBMCUnavailable || cause != tc.want {
+				t.Fatalf("result %+v, cause %q, %v; want %s", result, cause, err, tc.want)
+			}
+		})
 	}
 }

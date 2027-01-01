@@ -707,7 +707,9 @@ Customers never see wipe, burn-in or BMC reset causes.
   configuration never handed out.
 - A run that ended because the BMC did not answer, or answered a read of the
   System with a 5xx, names `ServerUnreachable` unless the kind named another
-  cause. A 5xx to any other request is an answer, so it names nothing.
+  cause. A 5xx to any other request, or a reply that is too large or cannot be
+  decoded, is an answer, so it names nothing. While the outcome of something
+  the run sent to the BMC is unknown, a worker names `Unknown`.
 - The fixed message prefix that the manager and the coordinator parse today is
   removed. Nothing reads a cause out of a message.
 

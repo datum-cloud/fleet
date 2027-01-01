@@ -62,6 +62,8 @@ type bmcStub struct {
 	ifMatch  []string
 	bodies   []string
 	agents   []string
+	// override, when set, answers a request itself when it returns true.
+	override func(http.ResponseWriter, *http.Request) bool
 }
 
 func newStub() *bmcStub {
@@ -85,6 +87,12 @@ func newStub() *bmcStub {
 }
 
 func (b *bmcStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	override := b.override
+	b.mu.Unlock()
+	if override != nil && override(w, r) {
+		return
+	}
 	key := r.URL.Path
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery
@@ -582,5 +590,41 @@ func TestUnansweredIsOnlyASilentBMCOrSystem(t *testing.T) {
 		if Unanswered(tc.err) != tc.want {
 			t.Errorf("%s: %v", name, tc.err)
 		}
+	}
+}
+
+// A reply that Fleet cannot use is still a reply. A dropped connection is not.
+func TestAnUnusableReplyIsAnAnswer(t *testing.T) {
+	sys := System{ID: "A", UUID: uuidA, Path: "/redfish/v1/Systems/A"}
+	for name, tc := range map[string]struct {
+		reply http.HandlerFunc
+		want  bool
+	}{
+		"not JSON": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false},
+		"too large": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"Id":"` + strings.Repeat("x", maxBody) + `"}`))
+		}, false},
+		"a dropped connection": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			client := stubClient(t, b, time.Second)
+			if _, err := client.Observe(context.Background(), sys); err != nil {
+				t.Fatal(err)
+			}
+			b.mu.Lock()
+			b.override = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != sys.Path {
+					return false
+				}
+				tc.reply(w, r)
+				return true
+			}
+			b.mu.Unlock()
+			_, err := client.Observe(context.Background(), sys)
+			if !errors.Is(err, errTransport) || Unanswered(err) != tc.want {
+				t.Fatalf("Unanswered(%v) = %v, want %v", err, Unanswered(err), tc.want)
+			}
+		})
 	}
 }

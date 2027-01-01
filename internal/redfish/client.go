@@ -320,6 +320,11 @@ func classify(err error) error {
 	if errors.Is(readError(err), ErrNoReply) {
 		return errTimedOut{}
 	}
+	var request *url.Error
+	var network net.Error
+	if errors.As(err, &request) || errors.As(err, &network) {
+		return errNoAnswer{}
+	}
 	return errTransport
 }
 
@@ -340,13 +345,23 @@ func systemRead(err error) error {
 }
 
 // Unanswered reports an error of a BMC that did not answer, or did not answer
-// for its System. A 5xx to any other request does not count: the BMC answered.
+// for its System. A 5xx to any other request does not count, and neither does
+// a reply that is too large or that cannot be decoded: the BMC answered.
 func Unanswered(err error) bool {
 	var system systemUnanswered
-	return errors.As(err, &system) || errors.Is(err, errTransport) || errors.Is(err, ErrNoReply)
+	var silent errNoAnswer
+	var late errTimedOut
+	return errors.As(err, &system) || errors.As(err, &silent) || errors.As(err, &late) || errors.Is(err, ErrNoReply)
 }
 
 var errTransport = errors.New("redfish: transport failure or unreadable response")
+
+// errNoAnswer is the errTransport of a request that got no response, such as
+// one whose connection was refused or reset.
+type errNoAnswer struct{}
+
+func (errNoAnswer) Error() string { return errTransport.Error() }
+func (errNoAnswer) Unwrap() error { return errTransport }
 
 // errTimedOut is the errTransport of a request the BMC did not answer in time.
 type errTimedOut struct{}
