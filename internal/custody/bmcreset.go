@@ -141,9 +141,17 @@ func checkAutomaticBMCReset(ctx context.Context, admission *Admission) *Refusal 
 // ended, which nothing may ever end once its Device is gone. The time then
 // counts from that deadline, so it always passes.
 func BMCEraseMayRun(ctx context.Context, reader client.Reader, device *inventory.Device, state *ops.DeviceCustody, now time.Time) (string, error) {
+	wipe, _, err := BMCEraseMayRunUntil(ctx, reader, device, state, now)
+	return wipe, err
+}
+
+// BMCEraseMayRunUntil is BMCEraseMayRun, and when that wipe's erase has ended
+// at the latest. Of several such wipes it names the one with the latest time.
+// The time is zero when no record bounds it.
+func BMCEraseMayRunUntil(ctx context.Context, reader client.Reader, device *inventory.Device, state *ops.DeviceCustody, now time.Time) (string, time.Time, error) {
 	var list ops.DeviceWipeList
 	if err := reader.List(ctx, &list, client.InNamespace(state.Namespace)); err != nil {
-		return "", fmt.Errorf("list wipes: %w", err)
+		return "", time.Time{}, fmt.Errorf("list wipes: %w", err)
 	}
 	// The site sends an erase only while the BMC runs no task, so a wipe
 	// whose own erases all ended shows that every earlier one had.
@@ -170,20 +178,26 @@ func BMCEraseMayRun(ctx context.Context, reader client.Reader, device *inventory
 			unproven = append(unproven, wipe)
 		}
 	}
+	name, until := "", time.Time{}
 	for _, wipe := range unproven {
 		lastSent := wipe.Status.FinishedAt
 		if deadline := wipe.Status.Deadline; lastSent == nil || CustodyWasLost(wipe.Status) && deadline != nil && deadline.After(lastSent.Time) {
 			lastSent = deadline
 		}
-		if lastSent == nil || lastSent.After(idle) && now.Before(lastSent.Add(slowest(unerased(wipe)))) {
-			return wipe.Name, nil
+		if lastSent == nil {
+			return wipe.Name, time.Time{}, nil
+		}
+		if end := lastSent.Add(slowest(unerased(wipe))); lastSent.After(idle) && now.Before(end) && end.After(until) {
+			name, until = wipe.Name, end
 		}
 	}
 	// A deleted wipe no longer says which drives it planned.
-	if !recorded && mayHaveRun(ops.OperationStatus{Phase: last.Phase, Reason: last.Reason, Admission: &ops.OperationAdmission{Fence: last.Fence}}) && now.Before(last.FinishedAt.Add(slowest(nil))) {
-		return last.Name, nil
+	if !recorded && mayHaveRun(ops.OperationStatus{Phase: last.Phase, Reason: last.Reason, Admission: &ops.OperationAdmission{Fence: last.Fence}}) {
+		if end := last.FinishedAt.Add(slowest(nil)); now.Before(end) && end.After(until) {
+			name, until = last.Name, end
+		}
 	}
-	return "", nil
+	return name, until, nil
 }
 
 // mayHaveRun is Unproven, and also a wipe that a newer operation overtook.

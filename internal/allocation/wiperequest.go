@@ -63,7 +63,8 @@ const (
 
 // wipeBMCWait is how long a request waits for the server's BMC before its
 // next wipe, from its acceptance or the end of its last wipe. It covers both
-// automatic resets, the hour between them and discovery's hourly read.
+// automatic resets, the hour between them and discovery's hourly read, unless
+// Fleet holds the resets back for an erase that may still run on the BMC.
 // wipeBMCRecheck is how often a waiting request looks again. Custody and the
 // Device wake it sooner; a reset that ends before it is admitted does not.
 const (
@@ -592,7 +593,8 @@ func runsBMCReset(state *ops.DeviceCustody) bool {
 // needs a BMC that answers, and the request makes only a few. So it waits
 // while a BMC reset is pending or runs, while discovery reports that it could
 // not read the BMC, and, once one of its wipes ran, until discovery has read
-// the server after that wipe and after any later reset.
+// the server after that wipe and after any later reset. A wipe whose erase
+// failed or was not proven shows that the BMC answered, so it needs no read.
 func waitsForBMC(request *ops.DeviceWipeRequest, device *inventory.Device, resets []ops.DeviceBMCReset, spec *ops.DeviceCustodySpec) string {
 	if active := spec.ActiveOperation; active != nil {
 		return fmt.Sprintf("%s %s is running", active.Kind, active.Name)
@@ -607,7 +609,10 @@ func waitsForBMC(request *ops.DeviceWipeRequest, device *inventory.Device, reset
 	}
 	since, after := time.Time{}, ""
 	if own := custody.OwnResult(request.Status.Wipes, spec); own != nil {
-		since, after = own.FinishedAt.Time, "wipe "+own.Name
+		since = own.FinishedAt.Time
+		if !failedAtErase(own) {
+			after = "wipe " + own.Name
+		}
 	}
 	if bmc := spec.LastBMCResult; bmc != nil && bmc.FinishedAt.After(request.Status.Acceptance.At.Time) && bmc.FinishedAt.After(since) {
 		since, after = bmc.FinishedAt.Time, bmc.Kind+" "+bmc.Name
@@ -619,6 +624,16 @@ func waitsForBMC(request *ops.DeviceWipeRequest, device *inventory.Device, reset
 		return fmt.Sprintf("discovery has not read the server since %s ended", after)
 	}
 	return ""
+}
+
+// failedAtErase reports whether the wipe ended for its erase, which does not
+// concern the BMC.
+func failedAtErase(result *ops.OperationResult) bool {
+	if result.Outcome == nil || result.Outcome.Cause == nil {
+		return false
+	}
+	cause := result.Outcome.Cause.Reason
+	return cause == ops.CauseEraseFailed || cause == ops.CauseEraseNotProven
 }
 
 // waitForBMC records what the request waits for and looks again later. The
@@ -637,13 +652,23 @@ func (a *Allocator) waitForBMC(ctx context.Context, request *ops.DeviceWipeReque
 	if own := custody.OwnResult(request.Status.Wipes, &state.Spec); own != nil {
 		since = own.FinishedAt.Time
 	}
+	// Fleet holds its own resets back for such a wipe, and staff must too.
+	hold := ""
+	if wipe, until, err := custody.BMCEraseMayRunUntil(ctx, a.Custody.Client, device, state, a.now()); err != nil {
+		return WipeRequestResult{}, fmt.Errorf("read whether the BMC may still run an erase: %w", err)
+	} else if wipe != "" && until.IsZero() {
+		hold = fmt.Sprintf(" Wipe %s may still be working on the server: do not reset the BMC before it ends.", wipe)
+	} else if wipe != "" {
+		hold = fmt.Sprintf(" Wipe %s may still be working on the server until %s: do not reset the BMC before then.", wipe, until.UTC().Format(time.RFC3339))
+	}
 	until := since.Add(wipeBMCWait)
 	left := until.Sub(a.now())
 	if left <= 0 {
-		return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestBMCNotReady, fmt.Sprintf("the server's BMC was not ready for a wipe within %s: %s", wipeBMCWait, waiting))
+		return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestBMCNotReady,
+			fmt.Sprintf("The server's BMC was not ready for a wipe within %s: %s.%s Correct what discovery reports, and create a new request once discovery reads the server.", wipeBMCWait, waiting, hold))
 	}
 	result := WipeRequestResult{RequeueAfter: min(wipeBMCRecheck, left)}
-	message := custody.BoundMessage(fmt.Sprintf("Waiting until %s at the latest to make the next wipe: %s.", until.UTC().Format(time.RFC3339), waiting))
+	message := custody.BoundMessage(fmt.Sprintf("Waiting until %s at the latest to make the next wipe: %s.%s", until.UTC().Format(time.RFC3339), waiting, hold))
 	if status := &request.Status; status.Reason != WipeRequestWaitingForBMC || status.Message != message {
 		status.Reason, status.Message = WipeRequestWaitingForBMC, message
 		return result, a.Releaser.Status().Update(ctx, request)

@@ -840,6 +840,78 @@ func TestAWaitingWipeRequestEnds(t *testing.T) {
 	}
 }
 
+// TestARequestReadsTheServerAgainUnlessItsEraseFailed ends the first wipe
+// with no discovery read since. Only an outcome that names the erase, which
+// does not concern the BMC, goes on without one, and not after a reset.
+func TestARequestReadsTheServerAgainUnlessItsEraseFailed(t *testing.T) {
+	for name, test := range map[string]struct {
+		cause ops.CauseReason
+		reset bool
+		wipes int
+	}{
+		"the erase failed":               {ops.CauseEraseFailed, false, 2},
+		"the erase was not proven":       {ops.CauseEraseNotProven, false, 2},
+		"the erase failed, then a reset": {ops.CauseEraseFailed, true, 1},
+		"the server was unreachable":     {ops.CauseServerUnreachable, false, 1},
+		"the eraser did not start":       {ops.CauseEraserNotStarted, false, 1},
+		"an unknown cause":               {ops.CauseUnknown, false, 1},
+		"no outcome":                     {"", false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, now := failedWipe(t)
+			s.readAt(now.Add(-time.Minute))
+			c := &s.custody.Spec
+			c.LastResult.Reason = custody.ReasonStepFailed
+			if test.cause != "" {
+				c.LastResult.Outcome = &ops.Outcome{Result: ops.ResultFailed, Cause: &ops.OutcomeCause{Reason: test.cause}}
+			}
+			if test.reset {
+				c.Fence++
+				c.LastBMCResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(now.Add(time.Second))}
+			}
+			s.rebuild()
+			if got, err := s.pass(); err != nil || got.Status.Phase.Ended() || len(got.Status.Wipes) != test.wipes {
+				t.Fatalf("request = %+v, %v, want %d wipes", got.Status, err, test.wipes)
+			}
+		})
+	}
+}
+
+// TestAWaitSaysWhenTheBMCMustNotBeReset waits, and reaches the limit, with and
+// without a wipe that may still be working on the server.
+func TestAWaitSaysWhenTheBMCMustNotBeReset(t *testing.T) {
+	for name, erasing := range map[string]bool{"a wipe may still be working": true, "no wipe may": false} {
+		t.Run(name, func(t *testing.T) {
+			s, now := failedWipe(t)
+			ended := *now
+			s.discovered(metav1.ConditionFalse, "AuthenticationFailed")
+			wipe := s.others[0].(*ops.DeviceWipe)
+			wipe.Status.Reason = custody.ReasonStepFailed
+			if erasing {
+				wipe.Spec.Drives[0].Attachment = ops.AttachmentRAIDController
+				wipe.Spec.Drives[0].CapacityBytes, wipe.Spec.Drives[0].TimePerTiB = 10<<40, &metav1.Duration{Duration: time.Hour}
+			}
+			allowed, _ := custody.WipeTime(wipe.Spec.Drives[:1])
+			if allowed <= wipeBMCWait && erasing {
+				t.Fatalf("the drive's time %s is inside the wait", allowed)
+			}
+			hold := fmt.Sprintf("Wipe %s may still be working on the server until %s: do not reset the BMC before then.", wipe.Name, ended.Add(allowed).UTC().Format(time.RFC3339))
+			s.rebuild()
+			for _, at := range []time.Time{ended, ended.Add(wipeBMCWait)} {
+				*now = at
+				got, err := s.pass()
+				message := got.Status.Message
+				if err != nil || got.Status.Phase.Ended() != at.After(ended) || strings.Contains(message, hold) != erasing || strings.Contains(message, "do not reset") != erasing || !strings.Contains(message, "AuthenticationFailed") {
+					t.Fatalf("request = %+v, %v, want it to name the wipe: %v", got.Status, err, erasing)
+				}
+				if got.Status.Phase.Ended() && (got.Status.Reason != WipeRequestBMCNotReady || !strings.Contains(message, "Correct what discovery reports")) {
+					t.Fatalf("request = %+v", got.Status)
+				}
+			}
+		})
+	}
+}
+
 // TestAWipeRequestMadeDuringABMCResetWaits accepts a request while a reset
 // holds the free server, and makes its first wipe once the reset ended.
 func TestAWipeRequestMadeDuringABMCResetWaits(t *testing.T) {

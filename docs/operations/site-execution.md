@@ -1337,8 +1337,10 @@ kubectl get devicewiperequest node7-wipe-request-1 -o custom-columns='PHASE:.sta
 It goes `Pending`, `Wiping` and ends `Succeeded`, `Failed` or `Cancelled`.
 While it is `Wiping` with `WaitingForBMC`, its next wipe waits for the server's
 BMC: a BMC reset is pending or runs, or discovery has not read the server since.
-The message says which, and until when it waits, four hours at most. You need
-not do anything: the request goes on once discovery reads the server. It
+The message says which, and until when it waits, four hours at most. The
+request goes on by itself once discovery reads the server. If the message names
+a wipe that may still be working on the server, do not reset the BMC before the
+time it gives. It
 refuses, and sends nothing, when:
 
 | Reason | Why |
@@ -1355,7 +1357,7 @@ refuses, and sends nothing, when:
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
 | `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |
-| `BMCNotReady` | The server's BMC did not answer discovery within four hours. Reset it, and create a new request once discovery reads the server |
+| `BMCNotReady` | The server's BMC was not ready for a wipe within four hours. The message says what discovery reports. Correct that: it can be a rejected credential or a wrong endpoint as well as a BMC that does not answer. Reset the BMC only when it does not answer. If the message names a wipe that may still be working on the server, do not reset the BMC before the time it gives, which can be later than the four hours. Create a new request once discovery reads the server |
 | `ServerChanged` | An operation other than a BMC reset ran, or the capacity's policy, boot interface or drives changed, since the request looked |
 | `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, its Device was deleted since, or the records that show it could not be read for five minutes |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |

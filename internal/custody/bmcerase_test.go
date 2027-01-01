@@ -338,3 +338,46 @@ func TestWhetherABMCEraseMayStillRun(t *testing.T) {
 		t.Fatalf("wipes that cannot be read: %+v", refusal)
 	}
 }
+
+// TestTheLatestPossibleEndOfABMCEraseIsNamed names, of two wipes that may
+// each have left an erase running, the one that may run longest, and no time
+// when no record bounds it.
+func TestTheLatestPossibleEndOfABMCEraseIsNamed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := ops.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	device := freeDevice("node7", uid(1), "EXAMPLE-SERIAL-7", "EXAMPLE-DRIVE-7")
+	device.SetUID("uid-node7")
+	wipe := func(name string, ended time.Time) *ops.DeviceWipe {
+		drive := hiddenDrive("disk-0", "EXAMPLE-DRIVE-7")
+		drive.CapacityBytes, drive.TimePerTiB = 4<<40, &metav1.Duration{Duration: time.Hour}
+		finished := metav1.NewTime(ended)
+		out := &ops.DeviceWipe{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+			Status: ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonStepFailed, Admission: &ops.OperationAdmission{Fence: 3}, FinishedAt: &finished}}
+		out.Spec.Drives = []ops.PlannedDrive{drive}
+		return out
+	}
+	allowed, _ := WipeTime(wipe("a", now).Spec.Drives)
+	unbounded := wipe("c", now)
+	unbounded.Status.Phase, unbounded.Status.FinishedAt = ops.PhaseDispatched, nil
+	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: "default"}}
+	early, late := wipe("a", now.Add(-time.Hour)), wipe("b", now.Add(-time.Minute))
+	for name, c := range map[string]struct {
+		wipes []client.Object
+		want  string
+		until time.Time
+	}{
+		"two wipes":                 {[]client.Object{early, late}, "b", now.Add(allowed - time.Minute)},
+		"one that no record bounds": {[]client.Object{early, unbounded}, "c", time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(c.wipes...).Build()
+			got, until, err := BMCEraseMayRunUntil(t.Context(), reader, device, state, now)
+			if err != nil || got != c.want || !until.Equal(c.until) {
+				t.Fatalf("wipe %q until %s, %v; want %q until %s", got, until, err, c.want, c.until)
+			}
+		})
+	}
+}
