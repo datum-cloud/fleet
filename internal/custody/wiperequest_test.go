@@ -597,7 +597,8 @@ func TestALaterRequestWipeIsRefusedOverAnotherOperation(t *testing.T) {
 		"the fence rose and nothing says so": {6, first(ReasonStepFailed), nil, true},
 		"an installation ended":              {6, result("DeviceInstallation", "install-a", 6, ""), nil, true},
 		"a disk wipe ended":                  {6, result("DeviceDiskWipe", "diskwipe-a", 6, ""), nil, true},
-		"a BMC reset ended":                  {6, first(ReasonDeadlineExceeded), result("DeviceBMCReset", "reset-a", 6, ""), true},
+		"a BMC reset ended":                  {6, first(ReasonStepFailed), result("DeviceBMCReset", "reset-a", 6, ""), false},
+		"two BMC resets, one not on record":  {7, first(ReasonStepFailed), result("DeviceBMCReset", "reset-b", 7, ""), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRequestedWipe(t)

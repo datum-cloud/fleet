@@ -1072,25 +1072,112 @@ func TestAClaimBeatsAWipeRequest(t *testing.T) {
 	}
 }
 
+// resetBMC runs a BMC reset of the free server to its end.
+func (e *env) resetBMC(device *inventory.Device) {
+	e.t.Helper()
+	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+		Spec: ops.DeviceBMCResetSpec{OperationEnvelope: staffEnvelope(device), ExpectedSystemUUID: device.Spec.Identity.SystemUUID}}
+	e.create(reset)
+	e.until("the BMC reset ends", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(reset), reset); err != nil {
+			e.t.Fatal(err)
+		}
+		return reset.Status.Phase.Ended()
+	})
+	if reset.Status.Admission == nil {
+		e.t.Fatalf("the BMC reset was not admitted: %+v", reset.Status)
+	}
+}
+
+// rediscover records a read of the server that is newer than any operation.
+func (e *env) rediscover(name string) {
+	e.t.Helper()
+	device := e.device(name)
+	device.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(time.Now().Add(time.Minute))
+	if err := e.admin.Status().Update(e.ctx, device); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// TestAWipeRequestDuringABMCResetKeepsTheProof asks for a wipe of a server that
+// its release's wipe proved clean, while a real reset runs. The proof is
+// custody's current one again once the reset ended, so nothing wipes the server
+// and it stays available.
+func TestAWipeRequestDuringABMCResetKeepsTheProof(t *testing.T) {
+	e, device := usedServer(t)
+	proof := e.custody(device.Name).Spec.LastResult
+	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+		Spec: ops.DeviceBMCResetSpec{OperationEnvelope: staffEnvelope(device), ExpectedSystemUUID: device.Spec.Identity.SystemUUID}}
+	e.create(reset)
+	for range 20 {
+		if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
+			break
+		}
+		if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state := e.custody(device.Name); !runsBMCReset(state) || custody.CurrentResult(&state.Spec) != nil {
+		t.Fatalf("custody = %+v, want a running reset that hides the proof", state.Spec)
+	}
+	request := newWipeRequest("wipe-during-reset", device)
+	e.create(request)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readWipeRequest(request.Name); got.Status.Acceptance == nil {
+		t.Fatalf("request = %+v, want it accepted", got.Status)
+	}
+	e.until("the reset and the request end", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
+			t.Logf("wipe request: %v", err)
+		}
+		return e.readWipeRequest(request.Name).Status.Phase.Ended()
+	})
+	got, state := e.readWipeRequest(request.Name), e.custody(device.Name)
+	if got.Status.Reason != WipeRequestAlreadyWiped || len(got.Status.Wipes) != 0 {
+		t.Fatalf("request = %+v, want it ended by the proof", got.Status)
+	}
+	if state.Spec.LastBMCResult == nil || state.Spec.LastResult.Name != proof.Name || custody.CurrentProof(&state.Spec, proof.Name, proof.Fence) != nil {
+		t.Fatalf("custody = %+v, want the proof kept after the reset", state.Spec)
+	}
+	e.until("the server is available", func() bool {
+		condition := e.available(device.Name)
+		return condition != nil && condition.Status == metav1.ConditionTrue
+	})
+}
+
 // TestAWipeRequestRetriesAFailedWipe fails the first wipe at the site, which
-// may have changed the server: it never counts as clean, and the next step
-// wipes again once the site can.
+// may have changed the server: it never counts as clean. The request waits
+// while the BMC is reset and until discovery reads the server again, and then
+// the next step wipes again once the site can.
 func TestAWipeRequestRetriesAFailedWipe(t *testing.T) {
 	e, device := usedServer(t)
 	e.unwipe(device.Name)
 	e.addDrive(device.Name, "disk-1")
 	request := newWipeRequest("wipe-retried", device)
 	e.create(request)
-	e.until("the first wipe fails", func() bool {
-		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
-			t.Logf("wipe request: %v", err)
-		}
-		got := e.readWipeRequest(request.Name)
-		if got.Status.Phase.Ended() {
-			t.Fatalf("request ended %+v", got.Status)
-		}
-		return len(got.Status.Wipes) == 2
+	until := func(what string, done func(ops.DeviceWipeRequestStatus) bool) {
+		e.until(what, func() bool {
+			if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
+				t.Logf("wipe request: %v", err)
+			}
+			got := e.readWipeRequest(request.Name)
+			if got.Status.Phase.Ended() {
+				t.Fatalf("request ended %+v", got.Status)
+			}
+			return done(got.Status)
+		})
+	}
+	until("the first wipe fails", func(status ops.DeviceWipeRequestStatus) bool {
+		return status.Reason == WipeRequestWaitingForBMC && len(status.Wipes) == 1
 	})
+	// Two resets run. Custody keeps only the last one's result.
+	for range 2 {
+		e.resetBMC(device)
+	}
+	e.rediscover(device.Name)
+	until("the second wipe is made", func(status ops.DeviceWipeRequestStatus) bool { return status.Reason == "" && len(status.Wipes) == 2 })
 	failed := e.readWipeRequest(request.Name).Status.Wipes[0]
 	if failed.Phase != ops.PhaseFailed {
 		t.Fatalf("first wipe = %+v", failed)

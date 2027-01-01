@@ -7,6 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -69,7 +70,11 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 	}
 	// The fence alone does not show an operation that already had the fence
 	// when the request recorded the wipe.
-	if ran := RanSince(request, request.Status.Wipes[:index], &admission.Custody.Spec); ran != "" {
+	resets, err := BMCResets(ctx, admission.Reader, admission.Device)
+	if err != nil {
+		return undecided(ReasonWipeRequestMismatch, "waiting: the server's BMC resets could not be read: %v", err)
+	}
+	if ran := RanSince(request, request.Status.Wipes[:index], resets, &admission.Custody.Spec); ran != "" {
 		return refuse(ReasonWipeRequestMismatch, "%s", ran)
 	}
 	if digest, err := SpecDigest(request.Spec); err != nil || digest != accepted.InputDigest {
@@ -104,36 +109,74 @@ func checkRequestWipe(ctx context.Context, admission *Admission) *Refusal {
 }
 
 // RanSince returns what ran on the server since the request was accepted, or
-// "". wipes are the request's wipes made so far. Custody runs nothing, and its
-// fence is the one the request accepted, or was last raised by the admission
-// and end of the last of those wipes that was admitted. That wipe is then
-// custody's last result, and no BMC operation has a later one.
+// "". wipes are the request's wipes made so far, and resets the Device's BMC
+// resets. Custody runs nothing, and its last result is the last of those
+// wipes that was admitted, or one from before the acceptance. Every rise of
+// the fence since then is a BMC reset's, which touches no drive.
 //
-// The end of a wipe raises the fence only when custody ended it without a
-// result it could accept. Any other rise is an operation's.
-func RanSince(request *ops.DeviceWipeRequest, wipes []ops.RequestWipe, spec *ops.DeviceCustodySpec) string {
+// A rise that no reset accounts for is another operation's, also when its
+// record is gone.
+func RanSince(request *ops.DeviceWipeRequest, wipes []ops.RequestWipe, resets []ops.DeviceBMCReset, spec *ops.DeviceCustodySpec) string {
 	if active := spec.ActiveOperation; active != nil {
 		return fmt.Sprintf("%s %s is running on the server", active.Kind, active.Name)
 	}
-	// A wipe refused before it was admitted left the fence it was made at.
-	for len(wipes) != 0 && wipes[len(wipes)-1].Fence == spec.Fence {
-		wipes = wipes[:len(wipes)-1]
+	// Every operation but a BMC one replaces the last result when it ends.
+	since, made, last := request.Status.Acceptance.Fence, "the request was accepted", spec.LastResult
+	if own := OwnResult(wipes, spec); own != nil {
+		since, made = own.Fence, "wipe "+own.Name
+	} else if last != nil && last.Fence > since {
+		return fmt.Sprintf("%s %s ran on the server since the request was accepted", last.Kind, last.Name)
 	}
-	if len(wipes) == 0 {
-		if accepted := request.Status.Acceptance.Fence; spec.Fence != accepted {
-			return fmt.Sprintf("custody's fence is %d, not the %d the request accepted: an operation ran on the server since", spec.Fence, accepted)
+	rises := map[int64]bool{}
+	account := func(result *ops.OperationResult) {
+		rises[result.Fence] = true
+		if endRaisedFence(result) {
+			rises[result.Fence+1] = true
 		}
-		return ""
 	}
-	previous, last := wipes[len(wipes)-1], spec.LastResult
-	if last == nil || last.Kind != "DeviceWipe" || last.Name != previous.Name || last.Fence <= previous.Fence ||
-		(spec.Fence != last.Fence && !(spec.Fence == last.Fence+1 && endRaisedFence(last))) {
-		return fmt.Sprintf("an operation other than wipe %s ran on the server since the request made it", previous.Name)
+	if last != nil && last.Fence == since && endRaisedFence(last) {
+		rises[since+1] = true
 	}
-	if bmc := spec.LastBMCResult; bmc != nil && bmc.Fence > last.Fence {
-		return fmt.Sprintf("%s %s ran on the server after wipe %s", bmc.Kind, bmc.Name, previous.Name)
+	if bmc := spec.LastBMCResult; bmc != nil && bmc.Kind == "DeviceBMCReset" {
+		account(bmc)
+	}
+	for index := range resets {
+		if status := &resets[index].Status; status.Admission != nil && status.Phase.Ended() {
+			account(&ops.OperationResult{Fence: status.Admission.Fence, Phase: status.Phase, Reason: status.Reason})
+		}
+	}
+	for fence := since + 1; fence <= spec.Fence; fence++ {
+		if !rises[fence] {
+			return fmt.Sprintf("custody's fence rose to %d after %s, and no BMC reset accounts for it: another operation ran on the server since", fence, made)
+		}
+	}
+	if spec.Fence < since {
+		return fmt.Sprintf("custody's fence is %d, below the %d at which %s", spec.Fence, since, made)
 	}
 	return ""
+}
+
+// OwnResult returns custody's last result when it is one of the wipes, at a
+// fence above the one that wipe was made at, or nil.
+func OwnResult(wipes []ops.RequestWipe, spec *ops.DeviceCustodySpec) *ops.OperationResult {
+	last := spec.LastResult
+	if last == nil || last.Kind != "DeviceWipe" || !slices.ContainsFunc(wipes, func(made ops.RequestWipe) bool { return made.Name == last.Name && last.Fence > made.Fence }) {
+		return nil
+	}
+	return last
+}
+
+// BMCResets returns the Device incarnation's BMC resets.
+func BMCResets(ctx context.Context, reader client.Reader, device *inventory.Device) ([]ops.DeviceBMCReset, error) {
+	var list ops.DeviceBMCResetList
+	if err := reader.List(ctx, &list, client.InNamespace(device.Namespace)); meta.IsNoMatchError(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list.Items, func(reset ops.DeviceBMCReset) bool {
+		return reset.Spec.DeviceRef.Name != device.Name || reset.Labels[ops.LabelDeviceUID] != string(device.UID)
+	}), nil
 }
 
 // endRaisedFence reports whether the result is one failActive records, which

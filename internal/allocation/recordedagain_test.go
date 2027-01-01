@@ -81,6 +81,40 @@ func TestCapacityIsWithheldForAnEarlierRecord(t *testing.T) {
 	e.until("the capacity is offered again", func() bool { return available().Status == metav1.ConditionTrue })
 }
 
+// TestAWipeRequestWaitsOutAnEarlierRecord asks for a wipe of a free server while
+// an operation may still run under an earlier record of it. Custody would refuse
+// the wipe, so the request makes none until custody admits it.
+func TestAWipeRequestWaitsOutAnEarlierRecord(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	deadline := time.Now().Add(time.Hour).Truncate(time.Second)
+	earlier := e.runsUnderAnEarlierRecord(e.device(device.Name), deadline)
+	request := newWipeRequest("wipe-after-earlier", device)
+	e.create(request)
+	e.until("the request says what it waits for", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+			t.Logf("wipe request: %v", err)
+		}
+		got := e.readWipeRequest(request.Name)
+		if got.Status.Phase.Ended() || len(got.Status.Wipes) != 0 {
+			t.Fatalf("request = %+v, want it to make no wipe and go on", got.Status)
+		}
+		return got.Status.Reason == WipeRequestWaitingForEarlierRun && strings.Contains(got.Status.Message, earlier.Name)
+	})
+	// The operation's site ends it.
+	finished := metav1.Now()
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(earlier), earlier); err != nil {
+		t.Fatal(err)
+	}
+	earlier.Status.Phase, earlier.Status.FinishedAt = ops.PhaseSucceeded, &finished
+	if err := e.admin.Status().Update(e.ctx, earlier); err != nil {
+		t.Fatal(err)
+	}
+	// The coordinator keeps what it read for a minute.
+	e.loop.Coordinator.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	e.requireRequestWipes(e.wipeFreeUntil(e.allocator, request.Name, ops.WipeRequestSucceeded))
+}
+
 // custodyLists counts how often custody is listed. Only the lookup of earlier
 // records lists it through the coordinator for a server that is held.
 type custodyLists struct {
