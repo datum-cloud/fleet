@@ -3932,7 +3932,14 @@ The site sends `bootEntry` only when the admitted snapshot sets
 `wipeEvidenceDropped` to `accepted`. It sends a failed wipe's boot window only
 when the snapshot sets `wipeEvidenceWindow` to `accepted`. So a coordinator
 never gets evidence it refuses, whichever rolls first. Evidence under a
-snapshot without the key does not say whether there was a boot entry, or whether a list was trimmed.
+snapshot without the key does not say whether there was a boot entry, or
+whether a list was trimmed.
+
+The CRDs can also roll after the manager. An API server whose
+`DeviceDiskWipe` schema does not declare the window drops it from the
+operation's `status.evidence`. The outcome still says that the disks are
+unchanged and why: the coordinator decides it from the site's result, and
+custody's `lastResult` keeps any evidence.
 
 The snapshot does not cover the status the installer posts to the endpoint.
 An endpoint replica from before a field refuses it, and a refused written

@@ -3488,6 +3488,18 @@ spec:
                   bootRootReason:
                     type: string
                     maxLength: 512
+                  # The fate of a failed wipe's boot window, set only when it
+                  # proves that no installer ran.
+                  window:
+                    type: object
+                    required: [opened]
+                    properties:
+                      opened:
+                        type: boolean
+                      closed:
+                        type: boolean
+                      configHandedOut:
+                        type: boolean
             x-kubernetes-validations:
             - rule: '!has(oldSelf.phase) || (has(self.phase) && self.phase in {''Pending'': [''Pending'', ''Admitted'', ''Failed'', ''Cancelled''], ''Admitted'': [''Admitted'', ''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Dispatched'': [''Dispatched'', ''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Verifying'': [''Verifying'', ''Succeeded'', ''Failed'', ''Cancelled''], ''Succeeded'': [''Succeeded''], ''Failed'': [''Failed''], ''Cancelled'': [''Cancelled'']}[oldSelf.phase])'
               message: operation phases move forward only, and an ended phase is final
