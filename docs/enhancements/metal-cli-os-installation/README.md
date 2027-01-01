@@ -62,11 +62,13 @@ fields that do not exist yet:
 | The Machine's power reading, reading time and lasting setting | [Machine allocation and installation](../machine-lifecycle/README.md) |
 | An image's label and build date | [OS images and bootstrap data](../machine-images/README.md) |
 
+The outcome's disk effect, retry safety and next request are read already, as
+[when an install fails](#when-an-install-fails) says. The rest of the outcome
+output is still proposed.
+
 Until each field exists, the CLI behaves as the unmarked text says. When the
 field arrives, the CLI's own reading that it replaces is deleted, not kept
-beside it: the list of reasons not to retry, the list of reasons that mean
-another install came first, the reading of the Installation's disk field, the
-`stale` mark, and the workload states built from the Machine's `Ready`
+beside it: the `stale` mark, and the workload states built from the Machine's `Ready`
 reasons.
 
 ## Why a separate document
@@ -214,7 +216,7 @@ Flags of `install` and `reinstall`:
 | `--no-ssh-key` | Install with no SSH keys. Nobody will be able to log in. |
 | `--name NAME` | The Installation's name. By default the CLI derives one. |
 | `--replaces NAME` | `reinstall` only: the Installation the Machine runs now. Refuses if it runs another. `--yes` needs this or `--name`. |
-| `--replace-workload` | `install` only: say in the request that it may erase the workload the server already runs, which Fleet did not install. `--yes` needs this on such a server, or while Fleet cannot tell. |
+| `--replace-workload` | `install` only: say in the request that it may erase the workload the server already runs, which Fleet did not install, or an OS of which the Machine names no installation. `--yes` needs this on such a server, or while Fleet cannot tell. |
 | `--yes` | Skip the confirmation prompt. Required unless stdin and stderr are both terminals. |
 | `--wait` | After the request is created, wait for it to finish. |
 | `--timeout DURATION` | How long `--wait` waits. Default 30 minutes. Only with `--wait`. |
@@ -344,6 +346,26 @@ Nothing was sent. To install anyway, run:
   datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
 ```
 
+A Machine can also have an OS and name no current installation. Its OS status
+then reads `Installed`, when Fleet can no longer tie the OS to a named
+installation, or `Unknown`, when an install may have changed the disk. The plan
+says `OS installed, by an installation Fleet can't name` or `OS unknown`, and
+that the install replaces what is on the boot disk. `--yes` alone is refused
+here too, and `reinstall` points to the same command, because there is no
+installation that it could name as replaced:
+
+```text
+Error: Machine worker-01 has an OS installed that Fleet can't tie to a named
+installation, and an install replaces what is on the boot disk. Nothing was
+sent. To install anyway, run:
+  datumctl metal install worker-01 --image debian-12 --no-ssh-key --replace-workload --name worker-01-3d90be17 --project project-a
+```
+
+Here the request says `expectedPredecessor.type: None`, not `ExistingWorkload`:
+the service takes `ExistingWorkload` only while no install has succeeded on the
+server. It refuses `None` once an install that the Machine can name has
+succeeded, so the request never replaces an installation the plan did not show.
+
 On a server without such a workload, `--replace-workload` is accepted, and the
 service installs as it does without it. The CLI reads all this from the Machine,
 so it cannot warn about a Machine that has no server yet, or one bound to an
@@ -371,7 +393,8 @@ refuse with exit 1 when a check fails:
   pending, or installing. Its outcome is not known yet. The CLI names it and
   the `wait` command.
 - With `--yes`, the Machine does not say that its server runs, or may run, a
-  workload that Fleet did not install, or `--replace-workload` is given.
+  workload that Fleet did not install, or that it has or may have an OS with
+  no current installation named, or `--replace-workload` is given.
 - The image is published to the project and not marked withdrawn, and takes
   SSH keys if any were given.
 
@@ -383,9 +406,9 @@ When an earlier install on the Machine failed after it may have written the
 disk, the plan adds that the disk may hold an OS from that failed install.
 
 **Proposed:** the checks read the Machine's OS state instead of its
-Installations. `install` needs `Not installed`, `Existing system`, or `OS
-unknown` with no current installation. `Installed`, or `OS unknown` with a
-current installation, points to `reinstall`. `Waiting`, `Installing` and
+Installations. `install` needs `Not installed`, `Existing system`, or
+`Installed` or `OS unknown` with no current installation. Either of the last
+two with a current installation points to `reinstall`. `Waiting`, `Installing` and
 `Reinstalling` refuse, naming the attempt and the `wait` command. `OS unknown`
 adds that the install replaces whatever is on the disk.
 
@@ -569,9 +592,8 @@ one finishes and has replaced the OS, the second does not run: it fails with
 the disk unchanged. With `--wait`, the second command exits 1:
 
 ```text
-Installation worker-01-5d93ce20 failed (PredecessorMismatch). Another
-installation finished on this Machine after this one was asked for, or at about
-the same time, so this one did not run. …
+Installation worker-01-5d93ce20 failed (OvertakenByInstall). Another install on
+this machine came first.
 The disk was not written.
 The Machine now runs worker-01-a41f0b37. To replace it, run:
   datumctl metal reinstall worker-01 --image debian-12 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
@@ -579,12 +601,11 @@ The Machine now runs worker-01-a41f0b37. To replace it, run:
 
 If the first one failed without writing the disk, the second runs. If the
 first one ended and the service cannot rule out that it wrote the disk, the
-second does not run either, and the message says that the Machine's OS is
-unknown and should be reinstalled. The CLI builds this message from the
-service's reason and a fresh read of the Machine.
+second does not run either, and the message names the first one and says that
+the Machine's OS is unknown and should be reinstalled. The CLI builds this
+message from the outcome's next request and a fresh read of the Machine.
 
-**Proposed:** the service names this cause itself, `OvertakenByInstall`, and
-the CLI prints it as [when an install fails](#when-an-install-fails)
+**Proposed:** the CLI prints the outcome as [when an install fails](#when-an-install-fails)
 describes:
 
 ```text
@@ -596,8 +617,7 @@ To replace worker-01-a41f0b37, which the Machine runs now, run:
   datumctl metal reinstall worker-01 --image debian-12 --no-ssh-key --replaces worker-01-a41f0b37 --project project-a
 ```
 
-The CLI no longer recognises the reason itself. It still reads the Machine
-again for the `--replaces` value.
+It still reads the Machine again for the `--replaces` value.
 
 The CLI never retries against the newer installation itself. That is a new
 decision, which the person or script makes. A request that replaces another
@@ -775,18 +795,29 @@ adds the disk outcome and, when trying again can help, the exact command:
 
 | Disk | CLI adds | Command shown |
 | --- | --- | --- |
-| Unchanged | The disk was not written. | The same install or reinstall with a new `--name`, unless the reason means a retry cannot help. |
-| May have changed | The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine. | `reinstall` replacing the current installation, or `install` with a new `--name` when there is none. |
-| Not reported | Treated as may have changed. | As above. |
-| May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. | `reinstall` replacing the current installation. |
+| Nothing sent or unchanged | The disk was not written. | The same install or reinstall with a new `--name`, when the outcome says that a retry is safe and the Machine still runs what the request replaces. |
+| May have changed or written | The disk may have been written, so the OS on it is unknown. Reinstall before using the Machine. | When the next request is a reinstall, `reinstall` replacing the current installation, or `install` with a new `--name` when there is none. |
+| No outcome | Treated as may have changed. The service recorded no outcome, so it does not say whether trying again is safe. | None. |
+| May have changed, and a later install finished since | The disk may have been written, but the later install has installed over it since. The Machine now runs the later install. | None. |
 
-A retry cannot help when the image is withdrawn or does not fit the server, a
-key was refused, the Machine is missing, is being deleted, no longer has this
-server or is another Machine of the same name, or the Machine's allocation or
-Installation conflicts with another. Then the CLI shows the service's sentence and no command. When the
-request did not run because another installation got there first, the CLI
-shows the guidance of [two reinstalls at once](#two-reinstalls-at-once), with
-the Machine's current installation read again.
+The CLI reads the outcome's retry safety and next request, and keeps no list
+of reasons. It gives no command when a later install finished: it says which
+installation the Machine now runs. When another install's result is unknown, it
+shows the command that replaces what the Machine runs now. When a retry is not
+safe, the next request decides what it shows:
+
+- **Reinstall:** the command that replaces what the Machine runs now, read
+  again. An overtaken install gets the guidance of
+  [two reinstalls at once](#two-reinstalls-at-once).
+- **Replace the workload:** `install` with `--replace-workload`, or a reinstall
+  when the Machine has a current installation by now.
+- **Any other:** the outcome's advice, such as `Choose another image.`, and no
+  command.
+
+An Installation that ended under a manager from before outcomes were recorded
+has none. The CLI then shows its `Ready` condition and gives no command. The
+current manager records the outcome once it sees that Installation.
+
 The CLI never turns a failed or unknown result into success.
 
 **Proposed:** the service writes one outcome on every ended Installation, and
@@ -899,7 +930,8 @@ notice when power is set, because Datum applies the setting again after it.
   prompt: every check still runs. It never says by itself that an OS or a
   workload may be replaced: `reinstall` also needs `--replaces` or `--name`,
   and `install` needs `--replace-workload` on a server that already runs, or may
-  run, a workload Fleet did not install.
+  run, a workload Fleet did not install, or that has or may have an OS with no
+  current installation named.
 - **Never guess the predecessor.** `reinstall` sends the installation it
   showed or was given as the one it replaces. A conflict ends the command; it
   does not retry.
@@ -969,7 +1001,7 @@ for every other ended outcome.
 | A way to stop an install | No cancel command. Ctrl-C and timeouts do not stop an install. |
 | Bare Metal published in the service catalog | Through datumctl, the commands work only where the provider publishes Bare Metal, as for the existing commands. |
 | Install steps and waiting reasons on the Installation | `wait` prints phase changes and the service's sentence, as today. |
-| One outcome on each ended Installation | The CLI keeps its own failure guidance, built from the `Ready` reason and the disk field. |
+| One outcome on each ended Installation | Recorded. The CLI reads its disk effect, retry safety and next request, and does not print its label, side or steps yet. |
 | The Machine's OS status and the `Replaced` phase | The CLI works out the current installation and the `stale` mark from the Machine's Installations. |
 | The Machine's drive summary | The plan names no drive and shows no drive health. |
 | The Machine's power reading time and lasting setting | Power commands keep their one-shot sessions. |

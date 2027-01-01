@@ -634,10 +634,10 @@ func TestInstallRemovesEarlierFleetBootEntries(t *testing.T) {
 		{
 			name:    "earlier Debian and Talos entries",
 			fixture: newFixture,
-			old:     map[string]string{"0002": oldDebianEntry, "0003": oldTalosEntry, "0004": oldDebianEntry, "0006": strings.ToUpper(BootLabel) + " (2)\tHD(1,GPT,x)", "0005": ubuntuEntry},
+			old:     map[string]string{"0002": oldDebianEntry, "0003": oldTalosEntry, "0004": oldDebianEntry, "0005": ubuntuEntry},
 			wantDeleted: []string{
 				"--bootnum 0002 --delete-bootnum", "--bootnum 0003 --delete-bootnum",
-				"--bootnum 0004 --delete-bootnum", "--bootnum 0006 --delete-bootnum",
+				"--bootnum 0004 --delete-bootnum",
 			},
 			wantLeft: []string{"0005"},
 		},
@@ -662,6 +662,16 @@ func TestInstallRemovesEarlierFleetBootEntries(t *testing.T) {
 			old:      map[string]string{"0005": ubuntuEntry, "0007": notFleetEntry},
 			oldNext:  "0005",
 			wantLeft: []string{"0005", "0007"},
+		},
+		{
+			// foreignEntries holds a longer label, one in another case and
+			// network entries with a Fleet label.
+			name:        "entries that look like Fleet's",
+			fixture:     newFixture,
+			old:         entries(map[string]string{"0002": oldDebianEntry}),
+			oldNext:     "0011",
+			wantDeleted: []string{"--bootnum 0002 --delete-bootnum"},
+			wantLeft:    slices.Sorted(maps.Keys(foreignEntries())),
 		},
 	}
 	for _, c := range cases {

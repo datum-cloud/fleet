@@ -570,15 +570,16 @@ func (c Config) powerOff(ctx context.Context, work *site.Work) error {
 		bound = defaultPowerOffBound
 	}
 	deadline := c.now().Add(bound)
+	outage := c.readOutage()
 	for {
 		power, err := conn(work).Observe(ctx)
-		if err != nil {
+		if !outage.passing(err) {
 			return err
 		}
-		if power.State == "Off" {
+		if err == nil && power.State == "Off" {
 			return nil
 		}
-		if !requested {
+		if err == nil && !requested {
 			// A slow or lost ForceOff is observed, not trusted.
 			if err := conn(work).Reset(ctx, "ForceOff"); errors.Is(err, redfish.ErrUnauthorized) || errors.Is(err, redfish.ErrUnsupported) {
 				return err
@@ -586,6 +587,9 @@ func (c Config) powerOff(ctx context.Context, work *site.Work) error {
 			requested = true
 		}
 		if c.now().After(deadline) {
+			if err != nil {
+				return err
+			}
 			return errors.New("the server did not power off")
 		}
 		if err := sleep(ctx, poll); err != nil {

@@ -67,6 +67,11 @@ func TestDeliveredFollowsTheSlot(t *testing.T) {
 	untyped.Spec.DeviceTypeRef = nil
 	retyped := recorded("server-1", claim.Name, "Example 1U", 1)
 	retyped.Spec.DeviceTypeRef.Name = "example-1u-rev-b"
+	incomplete := func(change func(*inventory.DeviceSpec)) []client.Object {
+		device := recorded("server-1", claim.Name, "Example 1U", 1)
+		change(&device.Spec)
+		return []client.Object{claim, device}
+	}
 	for name, test := range map[string]struct {
 		capacity *metal.MachineCapacity
 		objects  []client.Object
@@ -80,14 +85,24 @@ func TestDeliveredFollowsTheSlot(t *testing.T) {
 		"no hardware model":             {planned, []client.Object{claim, untyped}, metav1.ConditionFalse, metal.ReasonMismatch},
 		"same model text, another type": {planned, []client.Object{claim, retyped}, metav1.ConditionFalse, metal.ReasonMismatch},
 		"two candidates":                {planned, []client.Object{claim, recorded("server-1", claim.Name, "Example 1U", 1), recorded("server-2", claim.Name, "Example 1U", 2)}, metav1.ConditionFalse, metal.ReasonMismatch},
-		"no claim":                      {planned, nil, metav1.ConditionUnknown, metal.ReasonDeviceClaimMissing},
-		"attached":                      {attached, nil, metav1.ConditionTrue, metal.ReasonAttached},
+		"no system UUID":                {planned, incomplete(func(s *inventory.DeviceSpec) { s.Identity.SystemUUID = "" }), metav1.ConditionFalse, metal.ReasonIdentityIncomplete},
+		"no serial":                     {planned, incomplete(func(s *inventory.DeviceSpec) { s.Identity.Serial = "" }), metav1.ConditionFalse, metal.ReasonIdentityIncomplete},
+		"placeholders": {planned, incomplete(func(s *inventory.DeviceSpec) {
+			s.Identity.Serial, s.Identity.SystemUUID = "None", "ffffffff-ffff-ffff-ffff-ffffffffffff"
+		}), metav1.ConditionFalse, metal.ReasonIdentityIncomplete},
+		"half a provider reference": {planned, incomplete(func(s *inventory.DeviceSpec) { s.ProviderHostRef = &inventory.ExternalReference{System: "example"} }), metav1.ConditionFalse, metal.ReasonIdentityIncomplete},
+		"no claim":                  {planned, nil, metav1.ConditionUnknown, metal.ReasonDeviceClaimMissing},
+		"attached":                  {attached, nil, metav1.ConditionTrue, metal.ReasonAttached},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reader := fake.NewClientBuilder().WithScheme(deliveryScheme(t)).WithObjects(test.objects...).Build()
 			got, err := (&Projector{Reader: reader}).Delivery(context.Background(), test.capacity)
 			if err != nil || got.Type != metal.ConditionDelivered || got.Status != test.status || got.Reason != test.reason || got.ObservedGeneration != test.capacity.Generation {
 				t.Fatalf("Delivered = %+v, %v; want %s %s", got, err, test.status, test.reason)
+			}
+			if missing, ok := map[string]string{"no system UUID": "a system UUID", "no serial": "a serial", "placeholders": "a serial that is not a placeholder and a valid system UUID",
+				"half a provider reference": "a complete provider host reference"}[name]; ok && got.Message != "Device server-1 is recorded at the slot, but cannot be attached until it records "+missing+"." {
+				t.Fatalf("message %q does not name %s", got.Message, missing)
 			}
 			if name == "two candidates" && got.Message != "More than one candidate Device is recorded at the slot: server-1, server-2." {
 				t.Fatalf("message %q does not name both candidates", got.Message)

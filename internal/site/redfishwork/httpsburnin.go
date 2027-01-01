@@ -308,7 +308,10 @@ func (k HTTPSBurnIn) RecoverWithin() time.Duration {
 // describes.
 func (k HTTPSBurnIn) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(burnInFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return lostJournal(burnInFlow.noun, "the worker could not read the burn-in's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err
@@ -346,6 +349,13 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
+		switch {
+		case run.adopted || work.Journaled(burnInFlow.window):
+		case recovering:
+			err = appendCauseOf(burnInFlow.noun, ctx, err, core.armPowerLeft(work))
+		default:
+			err = core.returnArmPower(ctx, work, &run.unsent, err)
+		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(burnInFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
@@ -367,13 +377,13 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	// A window the endpoint already holds for this operation was opened by a
 	// site process whose journal is gone, which may have booted the server.
 	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && !(recovering && superseded(work)):
 		return nil, err
 	case err != nil && recovering:
 		// Nothing says what the earlier process sent the server, so nothing
 		// is powered off blind.
 		return nil, &site.Cause{Message: "an earlier site process began this burn-in and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn what it left. This worker sent nothing: the server's power and boot override were not verified, and a burn-in window may stay open until it expires. " +
+			" to learn what it left. This worker sent the server nothing; " + core.closeUnread(ctx, work) + ". " +
 			"Check that the server is off and its boot override is clear before commissioning again; the burn-in's outcome is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
@@ -436,7 +446,7 @@ func (k HTTPSBurnIn) run(ctx context.Context, work *site.Work, recovering bool) 
 	}
 	// The image is running or has refused to: the armed boot is spent, and
 	// the boot settings go back before the long wait.
-	restored, err := core.restore(ctx, work, plan.boot, run.record)
+	restored, err := core.restore(ctx, work, plan.boot, run.record, nil)
 	if err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
@@ -530,8 +540,8 @@ func (k HTTPSBurnIn) window(ctx context.Context, work *site.Work, core HTTPSInst
 		case errors.Is(err, httpsboot.ErrBurnInImage):
 			return "the site's boot endpoint serves another burn-in image than the plan pins; replace the plan with one that pins the image the endpoint serves, or deploy the plan's image"
 		case errors.Is(err, httpsboot.ErrLoaderImage):
-			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds, " +
-				"and nothing was sent to the server. Commission again once both run the same build"
+			return "the boot endpoint serves another loader than this site's build expects: the endpoint and the site run different builds" +
+				core.sentNothing(work, ", and nothing was sent to the server") + ". Commission again once both run the same build"
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the burn-in window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -949,11 +959,16 @@ func (k HTTPSBurnIn) undo(ctx context.Context, work *site.Work, core HTTPSInstal
 	// sent to the server for it.
 	switch {
 	case !run.adopted && opened && !windowDone:
-		notes = append(notes, "nothing was sent to the server")
+		if note := core.sentNothing(work, "nothing was sent to the server"); note != "" {
+			notes = append(notes, note)
+		}
 	case k.superseded(work):
 		// The fence can move while the undo runs, and the power-off is sent
 		// outside the journal, so it is checked again here.
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(ctx, work, &run.unsent, cause)
 	case core.forceOff(ctx, work, 0, k.offObserve()) == nil:
 		notes = append(notes, "the server was shown powered off")
 	default:

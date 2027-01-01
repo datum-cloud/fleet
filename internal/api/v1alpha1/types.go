@@ -336,8 +336,13 @@ const (
 	// at the slot.
 	ReasonAwaitingDelivery = "AwaitingDelivery"
 	// ReasonArrived: exactly one identified, non-Retired Device is recorded at
-	// the slot and it is the model the slot expects. It is not attached.
+	// the slot, it is the model the slot expects and its identity is complete.
+	// It is not attached.
 	ReasonArrived = "Arrived"
+	// ReasonIdentityIncomplete: the one Device at the slot is the expected
+	// model, but lacks identity that attaching it requires. The message names
+	// what is missing.
+	ReasonIdentityIncomplete = "IdentityIncomplete"
 	// ReasonMismatch: the Device at the slot is not the expected model, or
 	// more than one candidate Device is recorded there.
 	ReasonMismatch = "Mismatch"
@@ -567,8 +572,8 @@ type PowerStatus struct {
 	// that matches, or by a cleared or changed setting.
 	PendingSince *metav1.Time `json:"pendingSince,omitempty"`
 	// BootOverride is the server's boot override, from the same discovery
-	// read as the power reading. It is absent when that read reported none,
-	// or when no discovery read counts.
+	// read as the power reading. It is absent when that read reported none
+	// or an unknown Enabled value, or when no discovery read counts.
 	BootOverride *BootOverrideStatus `json:"bootOverride,omitempty"`
 }
 
@@ -641,7 +646,8 @@ const (
 	// ReasonPowerRefused: False. The request was refused.
 	ReasonPowerRefused = "Refused"
 	// ReasonPowerRetrying: False. The last attempt to apply powerState
-	// ended without the setting shown, and Fleet tries again.
+	// ended without the setting shown, or the server left it, and Fleet
+	// tries again.
 	ReasonPowerRetrying = "Retrying"
 	// ReasonPowerFailed: False. A restart ended without restarting the
 	// server.
@@ -722,7 +728,8 @@ type OperatingSystemStatus struct {
 	// Current is the last OS an install proved on the disk. It is set in
 	// Installed, and in Waiting, Installing and Reinstalling while that OS
 	// is still on the disk. Its installationRef copies
-	// currentInstallationRef.
+	// currentInstallationRef. It is absent when the Machine does not name
+	// that install and its Installation is gone.
 	Current *OperatingSystemInstall `json:"current,omitempty"`
 	// Attempt is the install that waits or runs: only in Waiting,
 	// Installing and Reinstalling.

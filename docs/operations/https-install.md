@@ -372,6 +372,22 @@ leaves it out is armed on, powered on under the flow's arm step with
 `-power-on` added, inside the window. A server found off is read once,
 before the window opens, and powered on then under the same step.
 
+A run that fails after that power on, and before it restarts the server into
+the armed boot, powers the server off again, but only when it can show that
+nothing else changed it. The worker records the BMC's `LastResetTime` when it
+first reads the server on, and compares it before the power off, with or
+without an open window. It leaves the server on, and the operation's message
+says so, when that time changed, when the BMC reports none, when the server
+reads another boot override than before the power on, or when the BMC offers no
+`ForceOff`. If the power off can't be shown, or the server's power can't be
+read, the operation ends `StepFailed` with its outcome unknown: check the
+server's power on its BMC.
+
+A worker that starts again after the operation's deadline sends the server no
+power off when the earlier run got no window and journaled no run record. A
+worker that finds a window or a run record undoes that run, and the undo of a
+wipe or a burn-in can power the server off without that comparison.
+
 After that power on the worker waits for the BMC to show the server on,
 `HttpBootUri`, the firmware's HTTP boot option when the BMC lists device
 paths, and a `Boot.Certificates` collection it can read whole. Before the
@@ -967,7 +983,7 @@ reads it:
 | What the recovery finds | What it does |
 | --- | --- |
 | The endpoint still holds the operation's window | Closes the window and clears an override that is still the install's. It never powers the server on or off. A customer install's window closes only for its owner, so the new process closes it with the owner the endpoint reports for it |
-| The endpoint cannot be reached | Keeps asking for 2 minutes, then sends nothing: `the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires`. The same when the BMC checks fail |
+| The endpoint cannot be reached | Keeps asking for 2 minutes, then sends the server nothing. It still asks the endpoint to close the window, so a retry does not wait for the window to expire. The endpoint refuses that close for a customer install's window it could not show, and that window stays open until it expires. The message says whether the window was shown closed, and `The server's power and boot override were not read`. The same, without the 2 minutes, when the BMC checks fail |
 | No window, and an override or HTTP boot URI is pending | Sends nothing. The endpoint lost the window of an install that armed the server, and the worker cannot prove the override is its own, so it leaves it: `clear the boot override before running the install again` |
 | No window, no override pending, and the server is on | Sends nothing. The server may be running the installer or the OS the earlier process booted. The same when the power state cannot be read |
 | No window, no override pending, and the server is off | Sends nothing. Nothing is left to undo, and the disk may still have been written: `That does not show that nothing ran` |
@@ -1388,7 +1404,18 @@ For each drive the site:
 The wipe fails, with the drives the BMC already erased named in its
 evidence, if the BMC returns no task, the task ends in `Exception`,
 `Killed`, `Cancelled` or `Critical`, has no state the site can read, does
-not end in time, or a monitor answers another code. The evidence records
+not end in time, or a monitor answers another code below 500, or 501. While a
+read gets no answer or another 5xx, the site reads again until the 25 minutes
+end, and sends no second erase. So a monitor that never answers anything but
+500 costs those 25 minutes. When its path names a task, the site reads that
+task meanwhile and stops early if it failed. It takes a completed erase only
+from the monitor. A wrong TLS key fails the wipe at once. After a refused login the site
+reads the task again a minute later, within the 25 minutes, and a second refusal
+before a read succeeds fails the wipe. A task does
+not name its server, so another system's identity fails the wipe at the next
+check of the server, once the task ended. Around each erase, the site repeats
+the checks of the drive and of the hold for up to 5 minutes when the BMC fails
+to answer them. The evidence records
 each hidden drive's path, the serial number and size the BMC listed there,
 its task, the task's state and status, and when the site sent the erase and
 saw it finish. Custody closes the cleaning gate only with the installer's
@@ -1442,13 +1469,17 @@ one; see the wipe's
 
 The installer creates one UEFI boot entry, labelled `Fleet Debian 12` or
 `Fleet Talos`, puts it first in `BootOrder` and sets `BootNext` to it. Before
-it creates the entry it deletes every entry whose label starts with either
-label, so a server keeps at most one Fleet entry however often it is
-installed. It also clears a `BootNext` that names a deleted entry. It reads
-the entries back and fails with `boot-entry-failed` if one is still there.
-Entries with any other label, such as one the server's earlier OS created,
-are left alone. A Fleet entry that starts an earlier install on another
-disk is deleted too. The console log names each entry it deleted.
+it creates the entry it deletes every entry whose label is exactly one of
+these and that starts from a disk, as a
+[release wipe](#the-boot-entries-a-release-wipe-deletes) does. So a server
+keeps at most one Fleet entry however often it is installed, unless its
+firmware rewrites labels: an entry with a rewritten label stays. It also
+clears a `BootNext` that names a deleted entry. It reads the entries back and
+fails with `boot-entry-failed` if one is still there.
+Every other entry is left alone, such as one the server's earlier OS created,
+a network entry, and one whose label only begins like Fleet's. A Fleet entry
+that starts an earlier install on another disk is deleted too. The console log
+names each entry it deleted.
 
 When the install then fails, the disarm deletes only the entry this install
 created, even when that entry took the number of a deleted one. It does not

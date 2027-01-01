@@ -50,7 +50,7 @@ func bindFlags(flags *flag.FlagSet) *options {
 	flags.StringVar(&o.key, "tls-key", "/etc/fleet/registration/tls.key", "serving key")
 	flags.StringVar(&o.clientCA, "client-ca", "/etc/fleet/registration/client-ca.crt", "CA dedicated to trusted API-server webhook clients")
 	flags.StringVar(&o.clients, "client-identities", "", "required comma-separated subjects of the API-server webhook client certificates; any other certificate is refused")
-	flags.StringVar(&o.projectors, "capacity-projectors", "", "comma-separated usernames of the capacity projector, the only writer of registered capacity status")
+	flags.StringVar(&o.projectors, "capacity-projectors", "", "required comma-separated usernames of the capacity projector, the only writer of registered capacity status")
 	flags.StringVar(&o.uuidCompleter, "uuid-completer", "", "username of the only identity that may complete a Device system UUID; every other caller is refused, whatever its permissions; empty leaves completion to any caller with the completeuuid permission")
 	o.zap.BindFlags(flags)
 	return o
@@ -86,6 +86,9 @@ func run(ctx context.Context, o *options) error {
 		return err
 	}
 	if err := separateCompleter(o.uuidCompleter, o.powerWriter, list(o.projectors)); err != nil {
+		return err
+	}
+	if err := namedProjectors(list(o.projectors)); err != nil {
 		return err
 	}
 	scheme := runtime.NewScheme()
@@ -130,6 +133,23 @@ func run(ctx context.Context, o *options) error {
 
 func webhookServer(handler http.Handler, tlsConfig *tls.Config, logger logr.Logger) *http.Server {
 	return &http.Server{Addr: ":9443", Handler: http.MaxBytesHandler(handler, 2<<20), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, TLSConfig: tlsConfig, ErrorLog: serverErrorLog(logger)}
+}
+
+// projectorPlaceholder is the value config/base/registration ships for
+// --capacity-projectors.
+const projectorPlaceholder = "replace-with-capacity-projector"
+
+// namedProjectors refuses a start that would deny every status write to
+// registered capacity: with no projector named, or with the base manifest's
+// placeholder left in place.
+func namedProjectors(projectors []string) error {
+	if len(projectors) == 0 {
+		return errors.New("--capacity-projectors must name the capacity projector: without it every status write to registered capacity is refused")
+	}
+	if slices.Contains(projectors, projectorPlaceholder) {
+		return fmt.Errorf("--capacity-projectors still holds the placeholder %q: set it to the capacity projector's username", projectorPlaceholder)
+	}
+	return nil
 }
 
 func separateCompleter(completer, powerWriter string, projectors []string) error {

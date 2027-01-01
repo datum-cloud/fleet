@@ -47,12 +47,18 @@ From the top:
    back, rejected or lost its server (`CustodyLost`) does not. The network
    figure counts the ports with a network attached.
 3. **Network** and **Storage**, side by side on a wide screen and stacked on a
-   phone, only while the Machine has a server. Network lists each port the
-   server reported, joined by name to `status.network.interfaces`: its speed as a rate (`25G` reads 25 Gb/s),
-   the network attached and its addresses with Copy, the external ones marked
-   Public, or "Not connected". Only a port whose attach conditions (`Allocated`,
-   `Prepared`, `Programmed`) are not all True is marked, "Connecting" or "Not
-   attached", with a fixed sentence for the first one not done in its tooltip.
+   phone, only while the Machine has a server. Network first lists the server's
+   own addresses (`status.addresses`) bare, with Copy: the primary first and
+   marked Primary, then public before private space (RFC 1918, shared address
+   space and IPv6 unique local), which is marked Internal. A `/32` or `/128`
+   that is not the primary is a routing loopback and is left out, unless no
+   address is primary. Then it lists each port the server reported, joined by
+   name to `status.network.interfaces`: its speed as a rate (`25G` reads 25
+   Gb/s), and the network attached and its addresses with Copy, the external
+   ones marked Public. A port with no network attached shows only its name. Only
+   a port whose attach conditions (`Allocated`, `Prepared`, `Programmed`) are
+   not all True is marked, "Connecting" or "Not attached", with a fixed sentence
+   for the first one not done in its tooltip.
    Opening a row shows its MAC, MTU, gateways, routes and DNS servers. Storage
    lists `status.storage.drives` in bay order with the shared `DriveRow`: size
    and type, "Boot disk" on the drive an install writes, and each drive's erase
@@ -226,7 +232,7 @@ written. The logic of what to offer is in `src/installs.ts`.
 | Existing system | "Existing system" | None |
 | Waiting | The image, the Ready condition's sentence, the time so far and the five steps to come | None |
 | Installing, Reinstalling | The image, the time so far and the five steps, with the server's last report, the deadline and the stalled marker. Before the first step, the Ready condition's sentence. A reinstall of the same image says "1 Dec → 15 Dec build", of another "Replaces Debian 12" | None |
-| Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only | Reinstall |
+| Installed | The image, its build ("15 Dec build", the exact image in its tooltip), when, and, for an install with SSH keys, the `ssh` command. Without a known address, the user only. Without an image, build or time when Fleet can't name the install that put it there | Reinstall |
 | OS unknown | An amber chip: an attempt may have changed the disk | Reinstall |
 | Erasing | The time so far and the four erase steps from `status.release.erase.step`, then "Disks erased" only once the step is gone and every drive reads Erased | None |
 
@@ -249,7 +255,7 @@ beside the state say the ending instead (**Last install failed** and so on).
   disk", from the drive the Machine reports as its boot disk. A reinstall's line
   is amber: "Replaces Debian 12 (1 Dec build) and erases the 960 GB boot
   disk", or "Erases whatever is on the 960 GB boot disk" while the OS is
-  unknown, and its button is a danger button. "Other drives are left as they
+  unknown or installed without a named install, and its button is a danger button. "Other drives are left as they
   are" follows on a server with more drives, and "Powers on to install, then
   turns off again" while power is set to Off. Reinstall and Try again fill in
   the last image and keys. Each creates a new Installation.

@@ -155,7 +155,8 @@ export function installAction(machine: MachineDetail, installs: Install[] | unde
 /**
  * What an install would do to the disk, as the dialog says it: a first
  * install writes the boot disk; a reinstall replaces what the OS status says
- * is there; with the OS unknown, whatever is there.
+ * is there; with the OS unknown, whatever is there. An installed OS is replaced
+ * even when Fleet can't name the install that put it there.
  */
 export interface InstallPlan {
   mode: 'first' | 'replace' | 'unknown';
@@ -171,7 +172,7 @@ export interface InstallPlan {
 
 export function installPlan(machine: MachineDetail): InstallPlan {
   const os = machine.os;
-  const mode = os?.state === 'Unknown' ? 'unknown' : machine.currentInstallation ? 'replace' : 'first';
+  const mode = os?.state === 'Unknown' ? 'unknown' : machine.currentInstallation || os?.state === 'Installed' ? 'replace' : 'first';
   return {
     mode,
     replaces: mode === 'replace' ? os?.current?.image : undefined,

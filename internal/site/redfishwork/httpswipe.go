@@ -171,7 +171,10 @@ func (k HTTPSWipe) RecoverWithin() time.Duration {
 
 func (k HTTPSWipe) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(wipeFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
+	}
+	if _, refusal := k.plan(work.Assignment); refusal != nil {
+		return lostJournal(wipeFlow.noun, "the worker could not read the wipe's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	_, err := k.run(ctx, work, true)
 	return err
@@ -205,6 +208,13 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 			defer cancel()
 			err = k.undo(undo, work, core, plan, run, err)
 		}
+		switch {
+		case run.adopted || work.Journaled(wipeFlow.window):
+		case recovering:
+			err = appendCauseOf(wipeFlow.noun, ctx, err, core.armPowerLeft(work))
+		default:
+			err = core.returnArmPower(ctx, work, &run.unsent, err)
+		}
 		if changed := core.firmwareChanges(work, run.unsent); len(changed) > 0 {
 			err = appendCauseOf(wipeFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
@@ -220,11 +230,11 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 		return nil, &site.Cause{Message: "an earlier run of this disk wipe was interrupted, and a disk wipe is never resumed; which disks it wiped is unknown"}
 	}
 	switch status, found, err := k.lookup(ctx, core, plan, recovering); {
-	case err != nil && ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && !(recovering && superseded(work)):
 		return nil, err
 	case err != nil && recovering:
 		return nil, &site.Cause{Message: "an earlier site process began this disk wipe and its journal was lost, and this one could not reach the boot endpoint for " + k.windowLookup().String() +
-			" to learn what it left. This worker sent nothing: check that the server is off and its boot override is clear; which disks were wiped is unknown"}
+			" to learn what it left. This worker sent the server nothing; " + core.closeUnread(ctx, work) + ". Check that the server is off and its boot override is clear; which disks were wiped is unknown"}
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	case found && !ownWindow(work, status):
@@ -267,7 +277,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	if err := core.provenArm(ctx, work, plan.boot, window); err != nil {
 		return nil, err
 	}
-	if _, err := core.restore(ctx, work, plan.boot, run.record); err != nil {
+	if _, err := core.restore(ctx, work, plan.boot, run.record, k.power); err != nil {
 		return nil, unproven("the boot settings restore is unverified", err)
 	}
 	if err := work.Step(ctx, site.Step{Name: stepWipeWritten, Payload: written, Idempotent: true, Send: func(context.Context) error { return nil }}); err != nil {
@@ -327,7 +337,7 @@ func (k HTTPSWipe) window(ctx context.Context, work *site.Work, core HTTPSInstal
 	refused := func(err error) string {
 		switch {
 		case errors.Is(err, httpsboot.ErrLoaderImage), otherImage(err):
-			return "the boot endpoint serves another loader or installer than this site's build expects: the endpoint and the site run different builds, and nothing was sent to the server"
+			return "the boot endpoint serves another loader or installer than this site's build expects: the endpoint and the site run different builds" + core.sentNothing(work, ", and nothing was sent to the server")
 		case errors.Is(err, httpsboot.ErrWindowConflict):
 			return "the boot endpoint refused the wipe window: another window holds the key, the Device or one of its boot MACs, or it has no room"
 		case errors.Is(err, httpsboot.ErrWindowDenied):
@@ -563,9 +573,14 @@ func (k HTTPSWipe) undo(ctx context.Context, work *site.Work, core HTTPSInstall,
 	}
 	switch {
 	case !run.adopted && opened && !windowDone:
-		notes = append(notes, "nothing was sent to the server")
+		if note := core.sentNothing(work, "nothing was sent to the server"); note != "" {
+			notes = append(notes, note)
+		}
 	case superseded(work):
 		notes = append(notes, "a newer operation took the Device during the undo, so the server's power was left as it is")
+	case !run.adopted && core.onOnlyToArm(work, cause):
+		// The cause says what became of the server's power.
+		cause = core.returnArmPower(ctx, work, &run.unsent, cause)
 	case k.power.leave(ctx):
 		notes = append(notes, k.power.left())
 	case k.forceOff(ctx, work, core) == nil:

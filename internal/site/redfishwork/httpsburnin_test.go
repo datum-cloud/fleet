@@ -1071,7 +1071,7 @@ func TestHTTPSBurnInLateStartWithAnUnreachableEndpoint(t *testing.T) {
 		writes := r.writes()
 		result, _ := r.run(t)
 		if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || len(result.Evidence) != 0 ||
-			!strings.Contains(result.Message, "power and boot override were not verified") || !strings.Contains(result.Message, "may stay open until it expires") {
+			!strings.Contains(result.Message, "power and boot override were not read") || !strings.Contains(result.Message, "could not be shown closed") {
 			t.Fatalf("%+v", result)
 		}
 		if r.writes() != writes || r.bmc.power() != "On" {

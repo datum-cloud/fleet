@@ -287,6 +287,15 @@ func TestCommissioning(t *testing.T) {
 		e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceNotActive)
 	})
 
+	t.Run("a Device being deleted is refused", func(t *testing.T) {
+		e, device := next(t, "deleting")
+		plan := e.plan("deleting-v1", "deleting", planAuthor)
+		e.beginDeletion(device)
+		operation := e.commission(device, plan, plan.Spec.Content)
+		e.settle(device.Name)
+		e.requireDeleting(operation)
+	})
+
 	t.Run("a superseded plan is not current for the Devices the new plan selects", func(t *testing.T) {
 		e, device := next(t, "super")
 		other := root.sub(t)

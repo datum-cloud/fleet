@@ -147,7 +147,7 @@ and volume snippet to merge into that pod's template. In that case:
 | `concurrency` | `4` | BMCs contacted at once (1–64). |
 | `healthProbeAddress` | off | Serves `/healthz` and `/readyz`; the base sets `:8081`. |
 | `refreshForInstallations` | `false` | Reads a Device's BMC at once when an installation for it waits for current discovery. See [Scheduling](#scheduling). Needs the role in [Milo access](#milo-access). |
-| `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after any operation that ended without proving the server's power state, not only a power operation. See [After an operation](#after-an-operation). Needs the role in [Milo access](#milo-access). |
+| `refreshAfterPowerOperations` | `false` | Reads a Device's BMC once after any operation that ended without proving the server's power state, not only a power operation. It also turns on [the power read](#the-power-read), so it is a prerequisite for applying a Machine's `spec.powerState` within minutes. See [After an operation](#after-an-operation). Needs the role in [Milo access](#milo-access). |
 | `powerReadInterval` | `5m` | Period of [the power read](#the-power-read) of a server whose custody names an allocation. Between `minContactInterval` and `interval`, and at least `1m`. Only with `refreshAfterPowerOperations`, which watches custody. |
 
 ### BMC management networks

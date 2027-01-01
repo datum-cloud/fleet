@@ -430,6 +430,7 @@ func TestHTTPSInstallClearsAnArmTheBMCTookInPart(t *testing.T) {
 // server is forced off again.
 func TestHTTPSInstallPowersOffAServerItCouldNotArmOn(t *testing.T) {
 	r := newArmOnInstall(t)
+	withResetClock(r.bmc)
 	r.worker.ArmReady = 100 * time.Millisecond
 	r.bmc.noURI = true
 	result, _ := r.run(t)

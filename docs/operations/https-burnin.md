@@ -299,11 +299,12 @@ says so in the operation's message.
   that finds the burn-in's begun record and no journal asks the endpoint
   for the window for up to 2 minutes. If the endpoint never answers, the
   worker cannot know what the earlier process sent the server, so it powers
-  nothing off. The message says `the server's power and boot override were
-  not verified, and a burn-in window may stay open until it expires`. Check
-  the server's power state and boot override on its BMC, power it off if it
-  is on, and wait for the window to expire before commissioning again: at
-  most 60 minutes after it opened.
+  nothing off. It still asks the endpoint to close the window. The message
+  says whether the window was shown closed, and `The server's power and boot
+  override were not read`. Check the server's power state and boot override
+  on its BMC, and power it off if it is on. If the window could not be shown
+  closed, wait for it to expire before commissioning again: at most 60
+  minutes after it opened. The same holds when the BMC checks fail.
 - **A restart after the endpoint lost the window.** The endpoint and the
   site both restarted, or the window's report time passed. The worker reads
   the server and sends nothing. The run ends `StepFailed` with the outcome

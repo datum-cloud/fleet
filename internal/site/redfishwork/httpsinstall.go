@@ -324,11 +324,12 @@ func (k HTTPSInstall) recoverLookup() time.Duration {
 }
 
 // lostJournal is the message of a recovery that could not look: the worker
-// sent nothing, so anything an earlier process left is still in place.
-func lostJournal(noun, why string) error {
+// sent the server nothing, so anything an earlier process left there is still
+// in place. window says what became of the operation's window.
+func lostJournal(noun, why, window string) error {
 	return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost, and " + why +
-		". This worker sent nothing: the server's power and boot override were not verified, and a window may stay open at the boot endpoint until it expires. " +
-		"Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
+		". This worker sent the server nothing; " + window +
+		". Check that the server's boot override is clear before running it again; the " + noun + "'s outcome is unknown"}
 }
 
 // Recover ends an install the site recorded as begun and holds no journal
@@ -337,17 +338,19 @@ func lostJournal(noun, why string) error {
 // operation's window. One it finds is the earlier process's: it clears a
 // boot override that is still this install's, closes the window and reports
 // the outcome unknown. It never changes power and never continues the
-// install.
+// install. When it cannot look, it still closes the operation's window, so a
+// retry does not wait for that window to expire. A site that stops cancels
+// that close, and the next process makes it.
 //
 // It never reports that nothing ran. With no window left it reads the server
 // only to say what it shows, as began describes.
 func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *custody.Refusal) error {
 	if refused != nil {
-		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not check the server ("+refused.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	plan, refusal := k.plan(work)
 	if refusal != nil {
-		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")")
+		return lostJournal(installFlow.noun, "the worker could not read the install's plan ("+refusal.Message+")", k.CloseLeftWindow(ctx, work))
 	}
 	// A journal of this operation was written by this process: an earlier
 	// run here was stopped and this one starts after the deadline. What it
@@ -375,11 +378,11 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 		if status, found, err = k.Endpoint.Window(ctx, plan.key); err == nil {
 			break
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !superseded(work) {
 			return err
 		}
 		if !time.Now().Before(until) || sleep(ctx, k.poll()) != nil {
-			return lostJournal(installFlow.noun, "the worker could not reach the boot endpoint to learn what it left")
+			return lostJournal(installFlow.noun, "the worker could not reach the boot endpoint to learn what it left", k.closeUnread(ctx, work))
 		}
 	}
 	switch {
@@ -1708,12 +1711,12 @@ func (k HTTPSInstall) openWindow(ctx context.Context, work *site.Work, key strin
 		// enrolled and powered off for a boot that cannot arm.
 		fetchExpires, enough := fetchWindow(now, work.Deadline, k.prepareWait(conn(work).System.ResetTypes, record), k.minFetch())
 		if !enough {
-			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared; nothing was sent"}
+			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a fetch window after the server is prepared" + k.sentNothing(work, "; nothing was sent")}
 		}
 		window.Request = request(now, fetchExpires, token)
 		if burnIn := window.Request.BurnIn; burnIn != nil &&
 			window.Request.ReportExpires.Before(now.Add(burnIn.Duration()+httpsboot.BurnInWindowMargin+httpsboot.WindowClockSkew)) {
-			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a report window for the burn-in's duration; nothing was sent"}
+			return window, false, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too short a report window for the burn-in's duration" + k.sentNothing(work, "; nothing was sent")}
 		}
 		if err := window.Request.Validate(key); err != nil {
 			return window, false, &custody.Refusal{Reason: ReasonInputs, Message: "the " + flow.noun + " window request does not validate"}
@@ -1973,7 +1976,7 @@ func (k HTTPSInstall) install(ctx context.Context, work *site.Work, plan install
 	} else if err := k.armedWindow(work, window); err != nil {
 		return err
 	}
-	restored, err := k.restore(ctx, work, plan, record)
+	restored, err := k.restore(ctx, work, plan, record, nil)
 	if err != nil {
 		return unproven("the boot settings restore is unverified", err)
 	}
@@ -2852,7 +2855,10 @@ func installerCode(code string) string {
 // until they have read back as cleared for the settle window. BootOrder and
 // BootNext are the installer's to change, so they are not compared; the last
 // read is returned so the evidence can name them.
-func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan installPlan, record installRecord) (redfish.BootSettings, error) {
+//
+// power, when set, is the caller's record of the server's power. Each read
+// that fails counts as a gap in it, as any other request does.
+func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan installPlan, record installRecord, power *wipePower) (redfish.BootSettings, error) {
 	connection := conn(work)
 	err := work.Step(ctx, k.restoreStep(work, record.Style, k.armedSecretSHA256(ctx, work, plan)))
 	var status redfish.Status
@@ -2868,16 +2874,24 @@ func (k HTTPSInstall) restore(ctx context.Context, work *site.Work, plan install
 	case err != nil:
 		return redfish.BootSettings{}, &site.Cause{Message: "the restore was sent and its outcome is unknown", Err: err}
 	}
-	end := k.now().Add(k.settle())
-	for reads := 1; ; reads++ {
+	watch := (&readOutage{now: k.now, within: bmcReadOutage}).settling(k.settle())
+	if power != nil {
+		power.start()
+	}
+	for {
 		settings, err := connection.BMC.BootSettings(ctx, connection.System)
 		if err != nil {
+			power.missed(err)
+		} else {
+			power.answer()
+		}
+		if !watch.read(err) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings could not be read while the restore settled", Err: err}
 		}
-		if !clearedRead(settings) {
+		if err == nil && !clearedRead(settings) {
 			return redfish.BootSettings{}, &site.Cause{Message: "the boot settings did not stay restored; the override or URI came back"}
 		}
-		if reads >= 2 && !k.now().Before(end) {
+		if err == nil && watch.settled() {
 			return settings, nil
 		}
 		if err := sleep(ctx, k.poll()); err != nil {

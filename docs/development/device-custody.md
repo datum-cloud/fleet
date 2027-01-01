@@ -1175,7 +1175,9 @@ current BMC endpoint; a discovery reading must also name the recorded system.
 When any operation finished at or after the newest discovery reading, and its
 final reading does not win, power is `Unknown` until the server is read
 again, because that operation may have changed it. `bootOverride` comes from
-the newest discovery read that counts.
+the newest discovery read that counts. The Machine omits it when the BMC
+reports an `enabled` value other than `Disabled`, `Once` or `Continuous`; the
+Device keeps the value as read.
 
 In the manager, custody, allocation, power operation and Device events in
 the provider project wake the consumer's Machines. The projector also names
@@ -1195,7 +1197,7 @@ request removes it, after any operation that already carries the request ends.
 | --- | --- | --- |
 | `True` | `Fulfilled` | A current reading shows the setting, or the latest restart was carried out. |
 | `False` | `InProgress` | Fleet is carrying out the request. |
-| `False` | `Retrying` | The last attempt to apply the setting ended without it shown; Fleet tries again. The message says why. |
+| `False` | `Retrying` | The last attempt to apply the setting ended without it shown, or the server left the setting soon after; Fleet tries again. The message says why. |
 | `False` | `WaitingForOtherWork` | An installation, wipe or session holds the server first. |
 | `Unknown` | `WaitingForPowerReading` | Fleet has no current reading of the server's power: none, or a stale one. |
 | `Unknown` | `ServerNotResponding` | The same, because discovery reports `BMCSystemUnanswered` or `BMCRedfishStuck`. |
@@ -1418,7 +1420,8 @@ digits), and keeps the reference immutable with the rest of the spec.
 - **Not checked again.** The coordinator reads the Secret at admission, up to
   the staff expiry of five minutes after the create, and does not review the
   creator a second time. A creator who loses Secret read in between still gets
-  that installation.
+  that installation. This is accepted: see [the
+  decision](../enhancements/install-cloud-init/README.md#the-requester-must-be-able-to-read-secrets-in-the-project).
 - **Standalone.** The standalone creator policy makes the same check with the
   CEL authorizer.
 - **Where it does not run.** Synthetic staging and the multi-plane local Milo
@@ -1600,10 +1603,29 @@ operation. Admission refuses:
   With a definition older than the condition, the API server drops it, and the
   status reason and message still show the wait.
 
-  An operation whose custody record was lost while it ran is decided again. If
-  it has to wait, it keeps its phase, such as `Dispatched`, because a phase
-  never moves back. Its reason, message and `Waiting` condition say what it
-  waits for. It keeps the record of its admission, because it may have run.
+  An operation that reads `Admitted`, `Dispatched` or `Verifying` is not sent
+  again after its custody was lost, because a site may have taken it and what it
+  did is unknown. That includes one that reads `Admitted` and was not delivered
+  yet. Custody admits it before any other operation, at a higher
+  fence, only to hold the server until the operation's own deadline. It keeps
+  its phase, because a phase never moves back, and the record of its admission.
+  Its reason is `CustodyLost`. Its progress is dropped, so a session no longer
+  reads as ready. A late result does not count. A stop cannot end it earlier,
+  because no site ran the new admission. It ends `Failed` with
+  `DeadlineExceeded`, and what follows such an end goes on as usual: a release
+  makes its next wipe, unless that was the last one it may make. When no
+  allocation names the server, the new custody is created with holder `Service`,
+  so no allocation claims the server first.
+
+  The rule needs the operation's own status and the same Device. It does not
+  apply when the status was lost too, or when the Device was recorded again with
+  another UID.
+
+  An operation in any other phase was handed to no site, because the status says
+  `Admitted` before the first delivery. It is decided again and may be sent, also
+  when it already records an admission. If another operation runs, or custody
+  names a holder that does not admit an operation whose custody was lost, that
+  operation is decided as usual, and its end still says that it may have run.
 - **Phases for refusals (O5).** A refusal ends `Failed` with a reason, and
   nothing is sent. Expired, superseded and no-longer-matching operations end
   `Cancelled`. A `Pending` operation whose holder no longer matches is
@@ -2588,7 +2610,8 @@ inputs, and nothing else writes them.
   `True`, `Attached` when a Device is attached, and reads nothing then.
   Otherwise it is `False`, `AwaitingDelivery` with no candidate; `Arrived`
   with exactly one, whose model, and manufacturer when the claim names one,
-  match the claim case-insensitively; and `Mismatch` with another model or
+  match the claim case-insensitively; `IdentityIncomplete` when that one lacks
+  identity that attaching requires, naming what is missing; and `Mismatch` with another model or
   more than one candidate, naming them. A claim that does not exist, or a
   read that fails, gives `Unknown`, never `Arrived`. It is staff information:
   nothing allocates, counts supply or tells a consumer anything from it. The
@@ -2810,13 +2833,13 @@ lab](../operations/redfish-lab.md) describes.
 | Piece | Decision |
 | --- | --- |
 | Request | The Metal provider asks the allocator for the Machine's power and its restart request. `powerState` `On` is the action `On`, and `Off` is `ForceOff`. `powerState` has no default: unset means Fleet does not manage the Machine's power, and no operation is created whatever the server's state, so a freshly installed server that boots on is never forced off. A request created before `powerState` was cleared still runs. Machines stored with `Off` before the default was removed keep it, and stay managed. A request whose full discovery read lapsed waits in `Pending`, as [the admission checks](#device-power-operations) describe, and runs once discovery reads the server again. If discovery stays away past that bound, the request ends `Failed` and is retried at once on the next current reading. |
-| When it is due | `powerState` is a lasting setting. Every decision needs a current reading, one at most 10 minutes old by the allocator's clock; a reading ahead of the clock counts as current. A current reading that differs creates an operation unless one of this allocation's power operations is pending or running, another operation holds the server (custody's active operation is not one of them), or the retry wait has not passed. It is named from that reading, so a retry or a second pass finds the same operation. After a failed attempt, the next waits for a current reading taken after a wait that doubles from 1 minute to at most 60, counted from this generation's failed attempts for the action; no counter is stored. An attempt that ended before it ran (`Expired`, `Superseded`, `Withdrawn`, `Stale`, `Stopped`, `DiscoveryNotCurrent` and the other reasons that send nothing) is tried again on the next reading. `ResetTypeNotOffered` and `UnsupportedKind` are not tried again until the setting changes. A drift after a success, such as a shutdown from inside the OS, is applied again on the next current reading. One exception keeps an older request from undoing a newer one: a changed `powerState` replaces a pending operation for the other action even on a stale reading, named from that reading. It never replaces a restart of the current generation. |
+| When it is due | `powerState` is a lasting setting. Every decision needs a current reading, one at most 10 minutes old by the allocator's clock; a reading ahead of the clock counts as current. A current reading that differs creates an operation unless one of this allocation's power operations is pending or running, another operation holds the server (custody's active operation is not one of them), or the retry wait has not passed. It is named from that reading, so a retry or a second pass finds the same operation. After an attempt, failed or succeeded, the next waits for a current reading taken after a wait that doubles from 1 minute to at most 60, counted from this generation's attempts in a row for the action; no counter is stored. The count starts again when the next attempt comes 2 hours or more after the last one ended and a reading between them showed the setting met. A succeeded attempt ended with such a reading; after a failed one, `pendingSince` shows it, for the present difference only. A server that reaches its setting and soon leaves it again therefore keeps backing off, and so does one whose attempt failed and that could not be read for that time. An attempt that ended before it ran (`Expired`, `Superseded`, `Withdrawn`, `Stale`, `Stopped`, `DiscoveryNotCurrent` and the other reasons that send nothing) is tried again on the next reading. `ResetTypeNotOffered` and `UnsupportedKind` are not tried again until the setting changes. A drift after a success, such as a shutdown from inside the OS, is applied again on the next current reading taken after that wait. One exception keeps an older request from undoing a newer one: a changed `powerState` replaces a pending operation for the other action even on a stale reading, named from that reading. It never replaces a restart of the current generation. |
 | Restart | `spec.restartRequest` is a token. Each new value asks for one restart; clearing it, or setting a value an operation of the allocation already carries, asks for nothing. A value the Machine carried when it was bound asks for nothing either, so customer admission in the production Milo root refuses a Machine created with one; elsewhere the allocation's record has the same effect. The restart is named from the Machine generation like any provider power operation, and carries the token in `spec.restartRequest`, so the allocator finds it by listing the allocation's power operations and never creates a second one, after a crash or a manager restart included. The allocator also writes the token to the allocation's status as the last one served, with the version it read, before it creates the operation. A token equal to that record is never served, so deleting the old operations does not make the Machine's current token look new. A crash between the status write and the create loses that restart, and a create that fails gives the record back where it can; the owner asks again with a new token, and the server is never restarted twice for one. A restart comes first in its generation: the setting waits while it is pending or running, so the Machine's CRD refuses an update that sets a new `restartRequest` and changes `powerState` together, and the two are asked in separate updates. The refusal covers one update only: when the manager has not yet read a restart and the owner then changes `powerState`, it reads both at one generation, runs the restart, and applies the setting once the restart ends. The CRD also refuses an update that sets a new `restartRequest` while `powerState` is `Off`, with "Power is set to Off. Power on first.", because the setting would undo the restart. Otherwise the restart is created whatever the observed power; a server that is off refuses it at the site with `NotPoweredOn`, and the request is not repeated. |
 | Restart action | `GracefulRestart` when discovery observed that the BMC offers it, otherwise `ForceRestart`. A BMC whose reset types discovery could not read gets `ForceRestart`, which the site checks against the live BMC. The site watches a graceful restart for ten minutes, because the operating system shuts down first, and the other actions for three. A graceful restart not seen in that window ends `Failed` with reason `StepFailed`, which custody counts as unproven: the operating system may still restart the server, and the message says the outcome is unknown. The operation model has no separate unknown phase. Fleet does not follow it with a forced restart, because the request asked for one restart. The customer asks again with a new token. Only a provider restart carries `restartRequest`, and only a customer restart is graceful: the staff menu keeps its four actions. |
 | Adopted Machines | The allocation records the Machine's `powerState` at the bind, and `powerState` is served only once the customer has changed it from that value. Fleet records that change on the allocation's status, so setting the bind-time value again afterwards asks for it. A restart, or any update that leaves `powerState` alone, never turns the bind-time value into a request. An adopted allocation made before the bind-time value was recorded serves nothing until the customer changes `powerState` from the value Fleet first reads from its Machine. Restart needs no extra rule: the token the Machine carried at the bind is recorded as asking for nothing. |
 | Rollout order | An older site worker refuses `GracefulRestart` with `InputMismatch`, because it does not know the action, and the restart ends `Failed`. Upgrade the site cell with or before the manager. |
 | Observed power | The manager's power projector stays the only writer of `Machine.status.power`, with the time of the reading and `pendingSince`, as [Machine power](#machine-power) describes. `pendingSince` is the time of the first current reading that differed while nothing else held the server. It is kept through retries, waits and `Unknown`, and cleared by a matching current reading, a cleared setting or a new Machine generation. The `PowerRequestFulfilled` condition says [why a request waits](#why-a-power-request-waits). |
-| Events | The projector records best-effort Events on the Machine in the consumer's project, with a name and UID derived from the Machine, its generation, the Event's kind and the reading time. The projector reads each name through an uncached client before it creates the Event, because Milo's Events API does not refuse a second Event of one name, so a repeated pass or a restarted projector records none twice; an Event whose read fails is skipped. `PowerApplied` follows a current reading that shows a setting Fleet acted on; `PowerPending` is a warning once per `pendingSince` after 10 minutes; `PowerReapplied`, with `metal.datumapis.com/power`, follows the start of an operation that returns the server to a setting the condition last read as met, with no operation finished since, so it never follows Datum's own install. A refused Event is logged and holds back nothing. The manager's Milo role grants `core.miloapis.com/events.create` and `core.miloapis.com/events.get` for these Events and the [Machine activity](../enhancements/machine-activity/README.md) result Events. |
+| Events | The projector records best-effort Events on the Machine in the consumer's project, with a name and UID derived from the Machine, its generation, the Event's kind and the reading time. The projector reads each name through an uncached client before it creates the Event, because Milo's Events API does not refuse a second Event of one name, so a repeated pass or a restarted projector records none twice; an Event whose read fails is skipped. `PowerApplied` follows a current reading that shows a setting Fleet acted on; `PowerPending` is a warning once per `pendingSince` after 10 minutes, but not while a server that left its setting after a succeeded attempt waits for the next one, for up to 70 minutes after that success; `PowerReapplied`, with `metal.datumapis.com/power`, follows the start of an operation that returns the server to a setting the condition last read as met, or that the last attempt reached before the retry wait, with no other operation finished since, so it never follows Datum's own install. A refused Event is logged and holds back nothing. The manager's Milo role grants `core.miloapis.com/events.create` and `core.miloapis.com/events.get` for these Events and the [Machine activity](../enhancements/machine-activity/README.md) result Events. |
 | Simulator | The simulator site registers a power worker for its simulated servers, and its fixture discovery reports each server's power and offers every action. A restart is proven only by the server's reset time moving to the command. The reset step journals the power read before the command and the send time. A resumed run, whether the step finished or not, reports both, and never treats the command's effect as a server that needed none. A test-only fault makes a server ignore resets, so a power operation ends `Failed`. |
 | Not yet verified | The manager's power projector makes the power request under `--physical-customer-lifecycle`. No run on a physical site has verified it. The synthetic staging provider does not make it: it accepts only Machines whose power is unset or `Off`, and the harness runners do not change power. |
 
@@ -4057,7 +4080,7 @@ a real API server:
 | --- | --- |
 | Every admission precondition, names, kind checks, the sealed bootstrap payload check, staff expiry | `TestAdmissionPreconditions` |
 | A waiting operation shows why and since when, also behind an older one, its message follows the latest check, and a definition without the condition causes no extra reconcile | `TestAWaitingOperationSaysWhyAndSinceWhen` |
-| An operation whose custody was lost while it ran says what it waits for, keeps its phase and its admission, and causes no failed pass or repeated write | `TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission` |
+| An operation whose custody was lost after it was admitted holds its server until its own deadline and ends with its outcome unknown. The release then goes on. One whose status never said it was admitted is still sent | `TestAnOperationIsHeldToItsDeadlineAfterCustodyIsLost`, `TestAReleaseWipeIsHeldToItsDeadlineAfterCustodyIsLost`, `TestAnInstallationIsHeldToItsDeadlineAfterCustodyIsLost`, `TestASessionWhoseCustodyWasLostHoldsItsServer`, `TestTheCourierDeliversOnlyForTheAdmittedDevice`, `TestAnOperationThatNeverReadAdmittedIsStillSent` |
 | Every holder transition, pending order, supersede, cancellation on holder change, stale fences, results, deadlines | `TestLifecycle`, `TestANewDeviceGetsFreeCustody` |
 | Two allocators, allocator against staff, two coordinators, admission against a holder change, two Devices, a lost claim response | `TestConcurrency` |
 | Replacement only after the permission checks, staff never replacing, naming per row, a kind's reason before the shared identity check, evidence checked against its operation and required | `TestRowsAndReplacement` |

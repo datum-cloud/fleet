@@ -107,8 +107,8 @@ func checkServiceInstallation(ctx context.Context, admission *Admission) *Refusa
 	if !apiServerGeneratedName(installation.Name, installation.GenerateName) {
 		return refuse(ReasonNameMismatch, "a staff installation's name must be generated from its generateName %q", installation.GenerateName)
 	}
-	if lifecycle := inventory.LifecycleOf(admission.Device); lifecycle != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is %s", lifecycle)
+	if state := NotActive(admission.Device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	if refusal := checkNoOccupant(ctx, admission); refusal != nil {
 		return refusal
@@ -152,6 +152,11 @@ func (c *Coordinator) CheckHTTPSInstallDispatch(ctx context.Context, device *inv
 	if c == nil || installation.Labels[ops.LabelDeviceUID] != string(device.UID) {
 		return refuse(ReasonDeviceIdentityMismatch, "the installation's Device incarnation cannot be verified")
 	}
+	// A deletion changes the Device's generation, so discovery is not current
+	// for it either. The deletion is the reason to give.
+	if state := NotActive(device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
+	}
 	now := c.now()
 	if refusal := identityRefusal(device, now, c.config().DiscoveryMaxAge); refusal != nil {
 		return refusal
@@ -168,8 +173,8 @@ func checkAllocationHTTPSInstall(ctx context.Context, admission *Admission) *Ref
 		return refuse(ReasonNameMismatch, "the HTTPS install must name the allocation and the Installation incarnation it fulfills")
 	}
 	device := admission.Device
-	if inventory.LifecycleOf(device) != inventory.DeviceActive {
-		return refuse(ReasonDeviceNotActive, "the Device is not Active")
+	if state := NotActive(device); state != "" {
+		return refuse(ReasonDeviceNotActive, "the Device is %s", state)
 	}
 	allocation := &metal.MachineAllocation{}
 	if admission.Reader == nil {

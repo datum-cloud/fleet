@@ -128,7 +128,7 @@ proves.
 
 Planned slots without any Device (DeviceClaims nothing fulfils) and planned
 capacity get no summary, by design: the Servers page reads their state from the
-capacity's Delivered condition (Awaiting delivery, Arrived, Mismatch), as it
+capacity's Delivered condition (Awaiting delivery, Arrived, Identity incomplete, Mismatch), as it
 always has, and shows them in their own filter group. The Planned slots page
 lists the slots.
 
@@ -339,7 +339,21 @@ When the allocation is gone, a capacity that names no cleaning policy, or one
 that does not exist, asks for the policy first. Whether a capacity is bound
 allocation-only is the site's configuration, which the projector does not
 read, so for an allocation that is gone the step says the recovery does not
-cover such a server. An allocation that a recovery took is not reported
+cover such a server. When the allocation's pinned policy has no rule for a
+drive behind a RAID controller, the step is to create the recovery only once the
+[capacity's policy may replace it](device-custody.md#recovery-cleaning-policy).
+Until then, and while that policy cannot be read, the step is to keep the server
+out of use until the drive is moved or the capacity names such a policy.
+`NotACustomer` asks only for the project back, too, while the release has
+stopped or waits for a cause that a recovery cannot resolve: `NoWipeMethod`,
+`NoDriveToWipe`, `DriveMissing`, `DriveUncovered` or `DeviceRecreated`.
+
+Fleet decides a recovery from its own reads, so it can still refuse one that a
+step asks for. The projector does not read what the server's site erases: a
+recovery is refused with `NoReleaseWipe` when the site runs no release wipes,
+and with `DrivesNotErasable` when it cannot erase every drive.
+
+An allocation that a recovery took is not reported
 `NotACustomer`: the recovery releases it without the project.
 
 While a recovery holds the server, only its outcome says whether the release has

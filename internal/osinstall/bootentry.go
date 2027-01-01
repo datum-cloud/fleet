@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -20,22 +21,6 @@ const TalosBootLabel = "Fleet Talos"
 // fleetBootLabels are the labels of every entry a Fleet install creates,
 // of either family.
 var fleetBootLabels = []string{BootLabel, TalosBootLabel}
-
-// fleetBootEntries returns, sorted, the entries whose description starts
-// with a Fleet label, matched without regard to case.
-func fleetBootEntries(state efiState) []string {
-	var found []string
-	for number, description := range state.Entries {
-		for _, label := range fleetBootLabels {
-			if strings.HasPrefix(strings.ToLower(description), strings.ToLower(label)) {
-				found = append(found, number)
-				break
-			}
-		}
-	}
-	slices.Sort(found)
-	return found
-}
 
 func bootLabel(family osFamily) string {
 	if family == familyTalos {
@@ -194,12 +179,13 @@ func (in *Installer) createBootEntry(ctx context.Context, target disk, image sta
 	return verifyBootEntry(final, entry, esp.Unique, loader, bootLabel(image.Layout.Family))
 }
 
-// removeEarlierBootEntries deletes every entry labelled BootLabel or
-// TalosBootLabel, which only an earlier install creates, and a BootNext
-// naming one, then reads both back. Entries with any other label are left
-// alone. It returns the boot variables as it left them.
+// removeEarlierBootEntries deletes every entry labelled exactly BootLabel or
+// TalosBootLabel that starts from a disk, which only an earlier install
+// creates, and a BootNext naming one, then reads both back. Any other entry
+// is left alone. It returns the boot variables as it left them.
 func (in *Installer) removeEarlierBootEntries(ctx context.Context, before efiState) (efiState, error) {
-	earlier := fleetBootEntries(before)
+	ours := fleetDiskEntries(before)
+	earlier := slices.Sorted(maps.Keys(ours))
 	if len(earlier) == 0 {
 		return before, nil
 	}
@@ -217,15 +203,14 @@ func (in *Installer) removeEarlierBootEntries(ctx context.Context, before efiSta
 	if err != nil {
 		return efiState{}, refuse(CodeBootEntry, err)
 	}
-	if left := fleetBootEntries(after); len(left) != 0 {
+	if left := slices.Sorted(maps.Keys(fleetDiskEntries(after))); len(left) != 0 {
 		return efiState{}, refuse(CodeBootEntry, fmt.Errorf("earlier Fleet boot entries %v are still present", left))
 	}
 	if slices.Contains(earlier, after.Next) {
 		return efiState{}, refuse(CodeBootEntry, fmt.Errorf("BootNext still names the deleted boot entry Boot%s", after.Next))
 	}
 	for _, number := range earlier {
-		label, _, _ := strings.Cut(before.Entries[number], "\t")
-		in.logf("removed the earlier boot entry Boot%s %s", number, label)
+		in.logf("removed the earlier boot entry Boot%s %s", number, ours[number])
 	}
 	return after, nil
 }

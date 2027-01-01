@@ -93,3 +93,14 @@ fd00::1/128 internal/staging/login_test.go
 
 # A Supermicro BMC firmware version that has the shape of an address.
 1.7.5.4/32 docs/troubleshooting/bmc-faults
+
+# Private and shared space the cloud portal's address classifier is tested on.
+10.0.0.5/32 ui/consumer/src/components/machine-addresses.test.tsx
+172.16.0.1/32 ui/consumer/src/components/machine-addresses.test.tsx
+172.31.255.255/32 ui/consumer/src/components/machine-addresses.test.tsx
+172.32.0.1/32 ui/consumer/src/components/machine-addresses.test.tsx
+192.168.0.1/32 ui/consumer/src/components/machine-addresses.test.tsx
+100.64.0.1/32 ui/consumer/src/components/machine-addresses.test.tsx
+100.128.0.1/32 ui/consumer/src/components/machine-addresses.test.tsx
+fd00::5/128 ui/consumer/src/components/machine-addresses.test.tsx
+fc00::1/128 ui/consumer/src/components/machine-addresses.test.tsx

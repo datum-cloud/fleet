@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -804,8 +805,12 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 		// did and lost its finalizer is released once it is gone.
 		return manager.Outcome{}
 	}
+	// The addresses go before the release can finish or fail. A failed write
+	// does not hold the release back, only the finalizer, so the clear is
+	// tried again until it succeeds.
+	addressErr := h.clearAddresses(ctx, claim)
 	if err := h.clearLogins(ctx, claim.Namespace, claim.UID); err != nil {
-		return manager.Outcome{RetryError: err}
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	machine := h.machine(claim)
 	// Release also covers a Machine deleted before its allocation existed,
@@ -813,8 +818,11 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	released, err := h.Allocator.ReleaseMachine(ctx, machine)
 	if err != nil || !released {
 		if reportErr := h.reportRelease(ctx, claim, machine, err); reportErr != nil {
-			return manager.Outcome{RetryError: errors.Join(err, reportErr)}
+			return manager.Outcome{RetryError: errors.Join(err, reportErr, addressErr)}
 		}
+	}
+	if addressErr != nil {
+		return manager.Outcome{RetryError: errors.Join(err, addressErr)}
 	}
 	if allocation.ReleaseStopped(err) {
 		// The allocation says why.
@@ -832,6 +840,16 @@ func (h Handler) release(ctx context.Context, claim *fleetv1.Machine) manager.Ou
 	// The capacity projector offers the released capacity again from
 	// evidence; custody stays the authority.
 	return manager.Outcome{RetryError: h.removeFinalizer(ctx, client.ObjectKeyFromObject(claim), claim.UID)}
+}
+
+// clearAddresses removes the server's addresses from a Machine whose release
+// starts.
+func (h Handler) clearAddresses(ctx context.Context, claim *fleetv1.Machine) error {
+	if claim.Status.Addresses == nil {
+		return nil
+	}
+	claim.Status.Addresses = nil
+	return h.Public.Status().Update(ctx, claim)
 }
 
 // releaseResults records, before the finalizer goes, that the Machine's disks
@@ -926,11 +944,6 @@ func (h Handler) reportRelease(ctx context.Context, claim *fleetv1.Machine, mach
 		}
 	}
 	changed := !keep && apiMeta.SetStatusCondition(&claim.Status.Conditions, condition("Ready", metav1.ConditionFalse, claim.Generation, reason, message))
-	// A Machine whose release started no longer offers its server's
-	// addresses.
-	if claim.Status.Addresses != nil {
-		claim.Status.Addresses, changed = nil, true
-	}
 	if !changed && !erased {
 		return nil
 	}
@@ -989,7 +1002,8 @@ func condition(kind string, status metav1.ConditionStatus, generation int64, rea
 // This handler replaces Machine status wholesale and must never drop or
 // rewrite them. It also keeps the transition time of every condition whose
 // status is unchanged, so a write caused by any other change does not move
-// when the Machine was bound or became ready.
+// when the Machine was bound or became ready. An interface condition that
+// carries the network owner's transition time keeps that time instead.
 func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus {
 	next.RequestedHardware = current.RequestedHardware
 	next.Power = current.Power
@@ -1002,16 +1016,37 @@ func preserveRequest(current, next fleetv1.MachineStatus) fleetv1.MachineStatus 
 		next.Conditions = append(next.Conditions, *requested)
 	}
 	keepTransitions(current.Conditions, next.Conditions)
-	if current.Network != nil && next.Network != nil {
+	if next.Network != nil {
+		now := metav1.Now()
 		for i := range next.Network.Interfaces {
-			for _, prior := range current.Network.Interfaces {
-				if prior.Name == next.Network.Interfaces[i].Name {
-					keepTransitions(prior.Conditions, next.Network.Interfaces[i].Conditions)
+			var prior []metav1.Condition
+			if current.Network != nil {
+				for _, iface := range current.Network.Interfaces {
+					if iface.Name == next.Network.Interfaces[i].Name {
+						prior = iface.Conditions
+					}
 				}
 			}
+			fillTransitions(prior, next.Network.Interfaces[i].Conditions, now)
 		}
 	}
 	return next
+}
+
+// fillTransitions gives each condition in next that carries no
+// lastTransitionTime the time of the condition of its type in current when the
+// status is the same, else now. A time the network owner reported stays: the
+// status may have changed and changed back since the last write.
+func fillTransitions(current, next []metav1.Condition, now metav1.Time) {
+	for i := range next {
+		if !next[i].LastTransitionTime.IsZero() {
+			continue
+		}
+		next[i].LastTransitionTime = now
+		if prior := apiMeta.FindStatusCondition(current, next[i].Type); prior != nil && prior.Status == next[i].Status && !prior.LastTransitionTime.IsZero() {
+			next[i].LastTransitionTime = prior.LastTransitionTime
+		}
+	}
 }
 
 // keepTransitions gives each condition in next the lastTransitionTime of the
@@ -1026,8 +1061,11 @@ func keepTransitions(current, next []metav1.Condition) {
 	}
 }
 
-// Ignore transition timestamps when deciding whether another status write is
-// necessary; otherwise a dependency event would create a write loop.
+// Ignore the Machine conditions' transition timestamps when deciding whether
+// another status write is necessary; otherwise a dependency event would create
+// a write loop. Interface conditions are compared with their times, so a newer
+// time from the network owner is written. preserveRequest keeps the time of one
+// that carries none, so those cause no loop.
 func sameStatus(left, right fleetv1.MachineStatus) bool {
 	if left.Phase != right.Phase || len(left.Conditions) != len(right.Conditions) || (left.Placement == nil) != (right.Placement == nil) || (left.AcceptedProfileRef == nil) != (right.AcceptedProfileRef == nil) || (left.AllocatedHardware == nil) != (right.AllocatedHardware == nil) {
 		return false
@@ -1038,24 +1076,11 @@ func sameStatus(left, right fleetv1.MachineStatus) bool {
 		left.Conditions[i].LastTransitionTime = metav1.Time{}
 		right.Conditions[i].LastTransitionTime = metav1.Time{}
 	}
-	left.Network, right.Network = timeless(left.Network), timeless(right.Network)
+	if !apiequality.Semantic.DeepEqual(left.Network, right.Network) {
+		return false
+	}
+	left.Network, right.Network = nil, nil
 	return reflect.DeepEqual(left, right)
-}
-
-// timeless copies network status without condition transition times.
-func timeless(status *fleetv1.NetworkStatus) *fleetv1.NetworkStatus {
-	if status == nil {
-		return nil
-	}
-	out := &fleetv1.NetworkStatus{Revision: status.Revision}
-	for _, iface := range status.Interfaces {
-		iface.Conditions = append([]metav1.Condition(nil), iface.Conditions...)
-		for i := range iface.Conditions {
-			iface.Conditions[i].LastTransitionTime = metav1.Time{}
-		}
-		out.Interfaces = append(out.Interfaces, iface)
-	}
-	return out
 }
 
 // ConsumerHandlers installs the synthetic staging handler for every engaged

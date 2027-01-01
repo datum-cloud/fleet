@@ -2,15 +2,10 @@ package registration
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"slices"
-	"time"
 
-	"go.datum.net/fleet/internal/allocation"
 	metal "go.datum.net/fleet/internal/api/v1alpha1"
-	"go.datum.net/fleet/internal/controller"
 	"go.datum.net/fleet/internal/custody"
 	"go.datum.net/fleet/internal/milo"
 	"go.datum.net/fleet/internal/sshkeys"
@@ -19,7 +14,6 @@ import (
 	authorization "k8s.io/api/authorization/v1"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -28,47 +22,6 @@ import (
 const customerPreflightPath = "/validate-customer-preflight"
 
 func (handler *Handler) customerPreflight(ctx context.Context, request admission.Request) admission.Response {
-	return handler.reviewCustomer(ctx, request, nil)
-}
-
-type MachineCreateDecision struct {
-	Consumer                               controller.ProjectIdentity
-	Namespace, Name                        string
-	MachineUID, RequestUID, EntitlementUID types.UID
-	Creator                                metal.MachineCreator
-	SpecDigest                             string
-	CreatedAt                              time.Time
-}
-
-func MachineSpecDigest(spec metal.MachineSpec) (string, error) {
-	encoded, err := json.Marshal(spec)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func (handler *Handler) ReviewMachineCreate(ctx context.Context, request admission.Request) (MachineCreateDecision, error) {
-	var machine metal.Machine
-	if request.Resource.Resource != "machines" || request.UID == "" || request.DryRun != nil && *request.DryRun || json.Unmarshal(request.Object.Raw, &machine) != nil || machine.Name == "" || machine.Name != request.Name || machine.UID == "" || machine.CreationTimestamp.IsZero() || machine.DeletionTimestamp != nil || !slices.Contains(machine.Finalizers, allocation.MachineFinalizer) || machine.Spec.Creator == nil || *machine.Spec.Creator != (metal.MachineCreator{Username: request.UserInfo.Username, UID: request.UserInfo.UID}) || request.UserInfo.Username == "" {
-		return MachineCreateDecision{}, errors.New("authenticated, named, non-dry-run Machine CREATE with API-assigned lifetime is required")
-	}
-	digest, err := MachineSpecDigest(machine.Spec)
-	if err != nil {
-		return MachineCreateDecision{}, err
-	}
-	var decision MachineCreateDecision
-	response := handler.reviewCustomer(ctx, request, func(project Project, entitlement types.UID) {
-		decision = MachineCreateDecision{Consumer: project.Identity, Namespace: machine.Namespace, Name: machine.Name, MachineUID: machine.UID, RequestUID: request.UID, EntitlementUID: entitlement, Creator: *machine.Spec.Creator, SpecDigest: digest, CreatedAt: machine.CreationTimestamp.Time.UTC()}
-	})
-	if !response.Allowed {
-		return MachineCreateDecision{}, errors.New(response.Result.Message)
-	}
-	return decision, nil
-}
-
-func (handler *Handler) reviewCustomer(ctx context.Context, request admission.Request, approved func(Project, types.UID)) admission.Response {
 	name, err := projectName(request.UserInfo)
 	if err != nil || request.UserInfo.UID == "" || len(handler.Projects) == 0 || slices.Contains(handler.Projects, name) {
 		return admission.Denied("an authenticated consumer project and caller UID are required")
@@ -96,9 +49,6 @@ func (handler *Handler) reviewCustomer(ctx context.Context, request admission.Re
 	current, err := handler.Resolve(ctx, name)
 	if err != nil || current.Identity != project.Identity {
 		return admission.Denied("consumer project lifetime changed or is unavailable")
-	}
-	if approved != nil {
-		approved(project, entitlement.UID)
 	}
 	return admission.Allowed("consumer preflight passed; no capacity or execution authority is granted")
 }

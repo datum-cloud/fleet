@@ -120,3 +120,36 @@ func TestOnlyAStaffInstallationOverwritesMembersWithAbsentPartners(t *testing.T)
 		}
 	}
 }
+
+// TestCustodyStoresNoContradictoryHolder refuses each holder that custody's
+// StandingOf need not tell apart from a real one: an Allocation or Release that
+// names no allocation, any other holder that names one, and a recovery or open
+// gates on a holder that is not a Release.
+func TestCustodyStoresNoContradictoryHolder(t *testing.T) {
+	crd := loadCRDs(t)["DeviceCustody"]
+	allocation, recovery := map[string]any{"name": "allocation-example"}, map[string]any{"name": "recovery-example"}
+	gates := []any{"Cleaning"}
+	for _, test := range []struct {
+		name       string
+		holder     map[string]any
+		admissible bool
+	}{
+		{"nobody", map[string]any{"type": "None"}, true},
+		{"allocation", map[string]any{"type": "Allocation", "allocationRef": allocation}, true},
+		{"release", map[string]any{"type": "Release", "allocationRef": allocation, "openGates": gates}, true},
+		{"release under a recovery", map[string]any{"type": "Release", "allocationRef": allocation, "openGates": gates, "recovery": recovery}, true},
+		{"allocation that names none", map[string]any{"type": "Allocation"}, false},
+		{"release that names none", map[string]any{"type": "Release", "openGates": gates}, false},
+		{"nobody, with an allocation", map[string]any{"type": "None", "allocationRef": allocation}, false},
+		{"service, with an allocation", map[string]any{"type": "Service", "allocationRef": allocation}, false},
+		{"retired, with an allocation", map[string]any{"type": "Retired", "allocationRef": allocation}, false},
+		{"allocation under a recovery", map[string]any{"type": "Allocation", "allocationRef": allocation, "recovery": recovery}, false},
+		{"allocation with open gates", map[string]any{"type": "Allocation", "allocationRef": allocation, "openGates": gates}, false},
+	} {
+		object := map[string]any{"apiVersion": "fleet.datumapis.com/v1alpha1", "kind": "DeviceCustody", "metadata": map[string]any{"name": "node7", "namespace": "default"},
+			"spec": map[string]any{"deviceRef": map[string]any{"name": "node7"}, "holder": test.holder, "fence": int64(1)}}
+		if errs := validateSpec(t, crd, object); (len(errs) == 0) != test.admissible {
+			t.Errorf("%s: admitted = %v, errors: %v", test.name, len(errs) == 0, errs)
+		}
+	}
+}

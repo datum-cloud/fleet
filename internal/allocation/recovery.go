@@ -324,7 +324,7 @@ func (a *Allocator) decideRecovery(ctx context.Context, recovery *ops.DeviceRele
 			states = []ops.RecoveryState{ops.RecoveryWipeUnproven}
 		case stop == custody.ReasonNoWipeMethod:
 			return refuseRecovery(RecoveryRecoversItself, "the release waits for its site to offer network boot, and goes on by itself once it does")
-		case stop == custody.ReasonDriveMissing, stop == custody.ReasonDriveUncovered, stop == custody.ReasonNoDriveToWipe, stop == custody.ReasonDeviceRecreated:
+		case custody.RecoveryCannotResolve(stop):
 			return refuseRecovery(RecoveryNotRecoverable, "the release stopped with %s, which a recovery's wipe cannot resolve: %s", stop, stopMessage)
 		default:
 			if wait := departure(); wait != nil {

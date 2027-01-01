@@ -2195,7 +2195,6 @@ export const NETWORK_ATTACH_WORDS: Record<(typeof NETWORK_ATTACH_STEPS)[number],
 /** The Network card: one row per port. */
 export const NETWORK_WORDS = {
   title: 'Network',
-  notConnected: 'Not connected',
   public: 'Public',
   /** The one mark of a port that attaches, and of one that failed to. */
   waiting: 'Connecting',
@@ -2219,6 +2218,8 @@ export const NETWORK_WORDS = {
   addresses: 'Addresses',
   /** A muted mark on the address to connect to, never a pill. */
   primary: 'Primary',
+  /** A private address, such as one on the site's internal network. */
+  internal: 'Internal',
 } as const;
 
 /** The Storage card: one row per drive, numbered as the bays of the server's front. */

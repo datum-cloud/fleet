@@ -2374,7 +2374,7 @@ func TestHTTPSInstallLateRestartThatCannotTellIsUnknown(t *testing.T) {
 			patchesBefore, _ := r.bootRequests()
 			result, _ := r.run(t)
 			if result.Phase != ops.PhaseFailed || result.Reason != custody.ReasonStepFailed || !strings.Contains(result.Message, tc.message) ||
-				!strings.Contains(result.Message, "outcome is unknown") || !strings.Contains(result.Message, "sent nothing") {
+				!strings.Contains(result.Message, "outcome is unknown") || (!strings.Contains(result.Message, "sent nothing") && !strings.Contains(result.Message, "sent the server nothing")) {
 				t.Fatalf("%+v", result)
 			}
 			patches, resets := r.bootRequests()

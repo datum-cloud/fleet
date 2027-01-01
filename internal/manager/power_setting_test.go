@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -178,6 +179,241 @@ func TestAFailedSettingIsRetriedAfterAWait(t *testing.T) {
 	b.mark(ops.PhaseSucceeded, "", b.proved(ops.PowerStateOff))
 	b.require("Off", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
 	b.requireOperations(3)
+}
+
+// settle ends the running attempt, one minute after it started.
+func (b *bench) settle(succeeds bool) {
+	b.t.Helper()
+	b.now = b.now.Add(time.Minute)
+	if succeeds {
+		b.mark(ops.PhaseSucceeded, "", b.proved(ops.PowerStateOff))
+	} else {
+		b.mark(ops.PhaseFailed, custody.ReasonStepFailed, nil)
+	}
+	b.event()
+}
+
+// failUntilTheLongestWait fails every attempt until the wait is an hour.
+func (b *bench) failUntilTheLongestWait() {
+	b.t.Helper()
+	for attempts := 1; attempts <= 7; attempts++ {
+		for len(b.operations()) < attempts {
+			b.now = b.now.Add(5 * time.Minute)
+			b.read("On")
+			b.event()
+		}
+		b.settle(false)
+	}
+}
+
+// TestAServerThatKeepsLeavingItsSettingBacksOff reads a server every five
+// minutes for a day. It reaches Off on each command and is on again at the
+// next reading, which sent one command per reading, 288 in all.
+func TestAServerThatKeepsLeavingItsSettingBacksOff(t *testing.T) {
+	b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+	told := false
+	for start := b.now; b.now.Sub(start) < 24*time.Hour; {
+		b.read("On")
+		b.event()
+		if pendingOperation(b) {
+			b.settle(true)
+			b.now = b.now.Add(4 * time.Minute)
+			continue
+		}
+		if got := apimetaMessage(b.machine()); got != retryNotHeld.message {
+			t.Fatalf("message while it waits = %q", got)
+		}
+		told = true
+		b.now = b.now.Add(5 * time.Minute)
+	}
+	for _, event := range b.events() {
+		if event == EventPowerPending {
+			t.Fatal("a setting that took effect was reported as not in effect")
+		}
+	}
+	if got := len(b.operations()); got < 24 || got > 30 {
+		t.Fatalf("%d commands in a day, want about one an hour after the first few", got)
+	}
+	if !told {
+		t.Fatal("the Machine never said that Datum waits")
+	}
+}
+
+// slip applies Off and reads the server on again within the wait.
+func slip(t *testing.T) *bench {
+	t.Helper()
+	b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+	b.event()
+	b.settle(true)
+	b.now = b.now.Add(30 * time.Second)
+	b.read("On")
+	b.event()
+	b.requireOperations(1)
+	b.requireEvents(EventPowerApplied)
+	return b
+}
+
+// TestADelayedReapplyIsRecorded waits out the retry wait before the setting
+// is applied again. PowerReapplied is recorded once, through a failed status
+// write and a stale reading, and not after other work Datum finished.
+func TestADelayedReapplyIsRecorded(t *testing.T) {
+	reapplied := []string{EventPowerApplied, EventPowerReapplied + ":Off"}
+	t.Run("after the wait", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.statusErr = errors.New("the status write failed")
+		if outcome := b.pass(); outcome.RetryError == nil {
+			t.Fatal("a failed status write was not retried")
+		}
+		b.statusErr = nil
+		b.event()
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(reapplied...)
+		b.requireOneCopy()
+	})
+	t.Run("after the reading turned stale", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(time.Hour)
+		b.event()
+		b.read("On")
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(reapplied...)
+	})
+	t.Run("not after an install", func(t *testing.T) {
+		b := slip(t)
+		b.now = b.now.Add(time.Minute)
+		b.custody(func(state *ops.DeviceCustody) {
+			state.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-example"}, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(b.now)}
+		})
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.event()
+		b.requireOperations(2)
+		b.requireEvents(EventPowerApplied)
+	})
+}
+
+// TestAnOpenReapplyStillWarns leaves the operation after a success open. The
+// warning comes ten minutes after the reading that asked for it.
+func TestAnOpenReapplyStillWarns(t *testing.T) {
+	b := slip(t)
+	b.now = b.now.Add(5 * time.Minute)
+	b.read("On")
+	b.event()
+	b.now = b.now.Add(9 * time.Minute)
+	b.event()
+	b.requireEvents(EventPowerApplied, EventPowerReapplied+":Off")
+	b.now = b.now.Add(time.Minute)
+	b.event()
+	b.requireEvents(EventPowerApplied, EventPowerPending, EventPowerReapplied+":Off")
+}
+
+// TestAServerUnreadAfterItLeftItsSettingWarns stops reading a server that
+// left its setting after a success, so no operation opens. The warning comes
+// once the longest wait and ten minutes have passed since the success.
+func TestAServerUnreadAfterItLeftItsSettingWarns(t *testing.T) {
+	b := slip(t)
+	due := b.operations()[0].Status.FinishedAt.Add(allocation.LastSettingRetry + powerPendingAfter)
+	b.now = due.Add(-time.Second)
+	if wake := b.event().WakeAfter; wake != time.Second {
+		t.Fatalf("wake = %v, want the second to the warning", wake)
+	}
+	b.requireEvents(EventPowerApplied)
+	b.now = due
+	b.event()
+	b.now = due.Add(30 * time.Hour)
+	b.event()
+	b.requireOperations(1)
+	b.requireEvents(EventPowerApplied, EventPowerPending)
+}
+
+// TestARefusalKeepsPendingSince refuses the second attempt. The setting has
+// not been met since the first, so pendingSince stays, and goes once a
+// current reading shows the setting or the setting changes.
+func TestARefusalKeepsPendingSince(t *testing.T) {
+	refuse := func(t *testing.T) *bench {
+		b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+		b.event()
+		since := b.machine().Status.Power.PendingSince
+		b.settle(false)
+		b.now = b.now.Add(5 * time.Minute)
+		b.read("On")
+		b.deny = apierrors.NewForbidden(schema.GroupResource{Group: ops.GroupVersion.Group, Resource: "devicepoweroperations"}, "staff@example.com", nil)
+		b.event()
+		if got := b.machine().Status.Power.PendingSince; since == nil || got == nil || !got.Equal(since) {
+			t.Fatalf("pendingSince = %v, want %v kept", got, since)
+		}
+		return b
+	}
+	b := refuse(t)
+	b.now = b.now.Add(time.Minute)
+	b.read("Off")
+	b.event()
+	if got := b.machine().Status.Power.PendingSince; got != nil {
+		t.Fatalf("a met setting kept pendingSince %v", got)
+	}
+	b = refuse(t)
+	b.ask(func(spec *fleetv1.MachineSpec) { spec.RestartRequest = "restart-1" })
+	b.event()
+	if got := b.machine().Status.Power.PendingSince; got != nil {
+		t.Fatalf("a new generation kept pendingSince %v", got)
+	}
+}
+
+func pendingOperation(b *bench) bool {
+	return slices.ContainsFunc(b.operations(), func(o ops.DevicePowerOperation) bool { return !o.Status.Phase.Ended() })
+}
+
+// TestASettingMetLateResetsTheWait fails until the wait is an hour, then
+// reads the server at its setting with no command. Only a server that kept
+// the setting starts again at one minute. One that left it soon, or that
+// could not be read for as long, keeps the hour.
+func TestASettingMetLateResetsTheWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		met  bool
+		away time.Duration
+		wait time.Duration
+	}{
+		"it held":             {met: true, away: 3 * time.Hour, wait: time.Minute},
+		"it left soon":        {met: true, away: 10 * time.Minute, wait: time.Hour},
+		"it was never read":   {met: false, away: 3 * time.Hour, wait: time.Hour},
+		"it left at the hour": {met: true, away: time.Hour + time.Minute, wait: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := startBench(t, fleetv1.MachineSpec{PowerState: "Off"}, "On")
+			b.event()
+			b.failUntilTheLongestWait()
+			ended := b.now
+			if c.met {
+				b.now = ended.Add(5 * time.Minute)
+				b.read("Off")
+				b.event()
+			}
+			b.now = ended.Add(c.away)
+			b.read("On")
+			b.event()
+			if c.away < time.Hour {
+				b.requireOperations(7)
+				b.now = ended.Add(time.Hour)
+				b.read("On")
+				b.event()
+			}
+			b.requireOperations(8)
+			b.settle(false)
+			ended = b.now
+			b.now = ended.Add(c.wait - time.Second)
+			b.read("On")
+			b.event()
+			b.requireOperations(8)
+			b.now = ended.Add(c.wait)
+			b.read("On")
+			b.event()
+			b.requireOperations(9)
+		})
+	}
 }
 
 // TestOneReadingSendsOneCommand ends an attempt before it ran. It is tried
@@ -444,6 +680,35 @@ func TestTheMachineReportsTheBootOverride(t *testing.T) {
 	b.event()
 	if got := b.machine().Status.Power; got.State != "Unknown" || got.ObservedAt != nil || got.BootOverride != nil {
 		t.Fatalf("power after an operation = %+v", got)
+	}
+}
+
+// TestAnUnknownBootOverrideLeavesThePowerCurrent reads a boot override the
+// Machine API does not accept, from each kind of discovery read. The Machine
+// omits it and keeps reporting power, and the Device keeps the value.
+func TestAnUnknownBootOverrideLeavesThePowerCurrent(t *testing.T) {
+	for _, enabled := range []string{"Enabled", "once", "UefiHttp"} {
+		raw := inventory.ObservedBootOverride{Enabled: enabled, Target: "Pxe"}
+		b := startBench(t, fleetv1.MachineSpec{PowerState: "On"}, "On")
+		b.device(func(d *inventory.Device) { d.Status.Discovery.Inventory.Systems[0].BootOverride = &raw })
+		b.require("On", metav1.ConditionTrue, fleetv1.ReasonPowerFulfilled)
+		if got := b.machine().Status.Power.BootOverride; got != nil {
+			t.Fatalf("%s: boot override = %+v, want none", enabled, got)
+		}
+		b.now = b.now.Add(5 * time.Minute)
+		b.device(func(d *inventory.Device) {
+			d.Status.Discovery.Power = &inventory.ObservedPower{State: "On", ObservedAt: metav1.NewTime(b.now), SystemUUID: d.Spec.Identity.SystemUUID, BootOverride: &raw}
+		})
+		b.event()
+		if got := b.machine().Status.Power; got.State != "On" || got.ObservedAt == nil || !got.ObservedAt.Time.Equal(b.now) || got.BootOverride != nil {
+			t.Fatalf("%s: power = %+v", enabled, got)
+		}
+		b.requireOperations(0)
+		b.device(func(d *inventory.Device) {
+			if got := d.Status.Discovery.Power.BootOverride; got == nil || *got != raw {
+				t.Fatalf("%s: the Device reports %+v", enabled, got)
+			}
+		})
 	}
 }
 

@@ -30,6 +30,7 @@ import (
 // BMC hid the URI and the clear of that URI once the server is on.
 const (
 	armPowerOnSuffix   = "-power-on"
+	armPowerSeenSuffix = " seen"
 	armPowerUndoSuffix = " undo"
 	armReadBack        = " read-back"
 	uriHidden          = " uri-hidden"
@@ -107,7 +108,7 @@ func (r installRecord) unchangedButURI(settings redfish.BootSettings) bool {
 func (k HTTPSInstall) readyToArmOn(ctx context.Context, work *site.Work, plan installPlan, record installRecord, least time.Duration, unsent *unsentWrites) (installRecord, error) {
 	flow := k.as()
 	name := flow.arm + armPowerOnSuffix
-	entry, begun, err := journalEntry(work, name)
+	_, begun, err := journalEntry(work, name)
 	switch {
 	case err != nil:
 		return installRecord{}, err
@@ -116,11 +117,10 @@ func (k HTTPSInstall) readyToArmOn(ctx context.Context, work *site.Work, plan in
 	case !begun && work.Deadline.Before(k.now().Add(k.armOnWait(connResetTypes(work), record)+least)):
 		return installRecord{}, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the operation's deadline leaves too little time to power the server on, read its HTTP boot settings and then boot it; nothing was sent"}
 	}
-	sent := begun && entry.State == site.StepDone
 	fail := func(err error) (installRecord, error) {
-		return installRecord{}, k.armPowerUndo(ctx, work, record, err, sent)
+		return installRecord{}, k.returnArmPower(ctx, work, unsent, err)
 	}
-	if err := k.armPowerOn(ctx, work, record, &sent, &unsent.armPowerOn); err != nil {
+	if err := k.armPowerOn(ctx, work, record, &unsent.armPowerOn); err != nil {
 		return fail(err)
 	}
 	if err := k.awaitArmReady(ctx, work, plan, record, k.armReadyWait()); err != nil {
@@ -178,7 +178,7 @@ func (k HTTPSInstall) armOnOverhead() time.Duration {
 func (k HTTPSInstall) armOnceOff(ctx context.Context, work *site.Work, plan installPlan, record installRecord, window installWindow, unsent *unsentWrites) (installRecord, error) {
 	flow, connection := k.as(), conn(work)
 	name := flow.arm + armPowerOnSuffix
-	entry, begun, err := journalEntry(work, name)
+	_, begun, err := journalEntry(work, name)
 	if err != nil {
 		return record, err
 	}
@@ -204,11 +204,10 @@ func (k HTTPSInstall) armOnceOff(ctx context.Context, work *site.Work, plan inst
 	if !begun && wait < k.powerPoll() {
 		return record, &custody.Refusal{Reason: site.ReasonDeadline, Message: "the BMC hides HttpBootUri while the server is off, and the fetch window leaves too little time to power the server on and read its HTTP boot settings before firmware must boot the loader; nothing was armed"}
 	}
-	sent := begun && entry.State == site.StepDone
 	fail := func(err error) (installRecord, error) {
-		return record, k.armPowerUndo(ctx, work, record, err, sent)
+		return record, k.returnArmPower(ctx, work, unsent, err)
 	}
-	if err := k.armPowerOn(ctx, work, record, &sent, &unsent.armPowerOn); err != nil {
+	if err := k.armPowerOn(ctx, work, record, &unsent.armPowerOn); err != nil {
 		return fail(err)
 	}
 	if err := k.awaitArmReady(ctx, work, plan, record, max(wait, 0)); err != nil {
@@ -248,16 +247,16 @@ func (r installRecord) sameBootButURI(other installRecord) bool {
 // armPowerOn powers a server the record arms on on with no boot override,
 // after a read that shows it off with the recorded override and boot order,
 // so firmware runs a normal power-on self test and the BMC reads its boot
-// settings from it. sent is set once it sends the power on, and unsent when
-// it knows it sent none. A resumed worker observes the power on and never
-// sends it again.
-func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record installRecord, sent, unsent *bool) error {
+// settings from it. unsent is set when it knows it sent no power on. A
+// resumed worker observes the power on and never sends it again.
+func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record installRecord, unsent *bool) error {
 	connection, name := conn(work), k.as().arm+armPowerOnSuffix
 	ready := func(b redfish.BootSettings) bool { return record.unchangedButURI(b) && inactiveOverride(b) }
-	_, replay, err := journalEntry(work, name)
+	entry, replay, err := journalEntry(work, name)
 	if err != nil {
 		return err
 	}
+	sent := replay && entry.State == site.StepDone
 	err = work.Step(ctx, site.Step{Name: name, Payload: powerOnPayload{SentAt: k.now().UTC()},
 		Send: func(ctx context.Context) error {
 			settings, err := connection.BMC.BootSettings(ctx, connection.System)
@@ -269,7 +268,7 @@ func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record in
 				*unsent = true
 				return errOverrideArmed
 			}
-			*sent = true
+			sent = true
 			resend := func(ctx context.Context) (powerOnCheck, error) {
 				settings, err := connection.BMC.BootSettings(ctx, connection.System)
 				switch {
@@ -278,6 +277,9 @@ func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record in
 				case err != nil:
 					return powerOnWait, nil
 				case settings.PowerState == "On":
+					// After an answer that the BMC was busy, a server that
+					// reads on counts as this run's power on, although
+					// someone else may have powered it on.
 					return powerOnBegan, nil
 				case settings.PowerState != "Off":
 					return powerOnWait, nil
@@ -318,15 +320,17 @@ func (k HTTPSInstall) armPowerOn(ctx context.Context, work *site.Work, record in
 			return settings.PowerState == "On" && ready(settings), nil
 		}})
 	switch {
+	case err == nil && !replay:
+		return k.armPowerSeen(ctx, work, record)
 	case err == nil:
 		return nil
 	case errors.Is(err, errOverrideArmed):
 		return refuse(ReasonUnsupportedTarget, "the boot settings changed, a boot override was armed or the server powered on after they were read; the power on that reads the HTTP boot settings was not sent")
 	case errors.Is(err, redfish.ErrNotSent):
 		return &site.Cause{Message: "the boot settings could not be read before the power on that reads the HTTP boot settings; it was not sent", Err: err}
-	case replay && !*sent:
+	case replay && !sent:
 		return unproven("an earlier attempt journaled the power on that reads the HTTP boot settings, and the server does not read on with the recorded boot settings; whether it was sent is unknown, and nothing more was sent", err)
-	case !*sent:
+	case !sent:
 		return err
 	}
 	return unproven("the power on that reads the HTTP boot settings was sent and was not observed", err)
@@ -393,31 +397,135 @@ func notReadyToArm(wait time.Duration, watch armWatch, err error) error {
 	return refuse(ReasonUnsupportedTarget, after+", and the BMC still reports its boot certificates out of sync with the firmware (CertificateDataIncomplete), so firmware may not trust the boot root; nothing was armed")
 }
 
-// armPowerUndo ends a run that failed after it powered the server on to arm
-// it on, before the window opened: the server is forced off, unless a boot
-// override Fleet did not arm reads set. A worker that lost its fence sends
-// nothing.
-func (k HTTPSInstall) armPowerUndo(ctx context.Context, work *site.Work, record installRecord, cause error, powered bool) error {
-	noun := k.as().noun
-	if !powered || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
+// armPowered is journaled right after the worker saw the server on that it
+// powered on to arm it on: the BMC's LastResetTime then, and the digest of
+// the boot override it had. A later reset by someone else moves the time.
+type armPowered struct {
+	ResetAt  time.Time `json:"resetAt,omitzero"`
+	Override string    `json:"override"`
+}
+
+// armPowerSeen journals armPowered. A time that cannot be read is journaled
+// as none, and returnArmPower then leaves the server on.
+func (k HTTPSInstall) armPowerSeen(ctx context.Context, work *site.Work, record installRecord) error {
+	seen := armPowered{Override: overrideDigest(record.Enabled, record.Target)}
+	if power, err := conn(work).Observe(ctx); err == nil && power.State == "On" {
+		seen.ResetAt = power.LastResetTime
+	}
+	return work.Step(ctx, site.Step{Name: k.as().arm + armPowerOnSuffix + armPowerSeenSuffix, Payload: seen, Send: func(context.Context) error { return nil }})
+}
+
+// returnArmPower ends a run that failed after the worker powered the server
+// on to arm it on: it powers the server off again when the journal and the
+// BMC's LastResetTime show that nothing changed its power since. Otherwise
+// it leaves the server as it is and says so. A server whose power it cannot
+// show makes the outcome unknown, whatever cause was. It acts once in a run,
+// so a later call adds nothing.
+func (k HTTPSInstall) returnArmPower(ctx context.Context, work *site.Work, unsent *unsentWrites, cause error) error {
+	if unsent.armPowerOn || unsent.armPowerReturned || (ctx.Err() != nil && !site.DeadlinePassed(ctx)) {
 		return cause
 	}
+	entry, begun, err := journalEntry(work, k.as().arm+armPowerOnSuffix)
+	if err != nil || !begun {
+		return cause
+	}
+	unsent.armPowerReturned = true
+	noun := k.as().noun
+	note, unknown := k.armPowerOff(ctx, work, entry.State == site.StepDone)
+	ended := appendCauseOf(noun, ctx, cause, note)
+	var refusal *custody.Refusal
+	if unknown && errors.As(ended, &refusal) {
+		// A refusal says that the server's power is known. The cause is left
+		// out, since an error that wraps a refusal counts as one.
+		return &site.Cause{Message: refusal.Message + ", so the " + noun + "'s outcome is unknown"}
+	}
+	return ended
+}
+
+// armPowerOff is the power off of returnArmPower. It says what was done, and
+// whether the server's power is unknown after it. shown says that the power
+// on was observed. A worker that lost its fence sends nothing.
+func (k HTTPSInstall) armPowerOff(ctx context.Context, work *site.Work, shown bool) (note string, unknown bool) {
+	poweredOn := "the worker powered the server on to read its HTTP boot settings, and "
+	if !shown {
+		poweredOn = "the worker may have powered the server on to read its HTTP boot settings, and "
+	}
+	name := k.as().arm + armPowerOnSuffix
 	if superseded(work) {
-		return appendCauseOf(noun, ctx, cause, "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on")
+		return "a newer operation holds the Device, so this worker sent the server nothing more: it may still be on", false
 	}
-	if !contains(connResetTypes(work), "ForceOff") {
-		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and the BMC offers no ForceOff, so it was left on")
-	}
-	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerOffObserve+6*site.BMCRequestTimeout)
+	undo, cancel := context.WithTimeout(context.WithoutCancel(ctx), powerOffObserve+7*site.BMCRequestTimeout)
 	defer cancel()
-	err := work.Step(undo, k.forceOffStep(work, k.as().arm+armPowerOnSuffix+armPowerUndoSuffix, firmwarePlan{Override: overrideDigest(record.Enabled, record.Target)}))
-	switch {
-	case errors.Is(err, errForeignOverride):
-		return appendCauseOf(noun, ctx, cause, "the server reads on with a boot override Fleet did not arm, as when a person boots it into firmware setup, and was left on")
-	case err != nil:
-		return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and it could not be shown powered off again; it may still be on")
+	var seen armPowered
+	if entry, found, err := journalEntry(work, name+armPowerSeenSuffix); err != nil || !found || json.Unmarshal(entry.Payload, &seen) != nil {
+		seen = armPowered{}
 	}
-	return appendCauseOf(noun, ctx, cause, "the worker powered the server on to read its HTTP boot settings, and powered it off again")
+	undone, _, _ := journalEntry(work, name+armPowerUndoSuffix)
+	power, err := conn(work).Observe(undo)
+	switch {
+	case err != nil:
+		return poweredOn + "its power could not be read again, so nothing more was sent and it may still be on", true
+	case power.State == "Off" && undone.State == site.StepDone:
+		return poweredOn + "powered it off again", false
+	case power.State == "Off":
+		return poweredOn + "the server now reads off, with no power off by this worker shown", false
+	case seen.ResetAt.IsZero() || power.LastResetTime.IsZero():
+		return poweredOn + "nothing shows whether someone else reset it since, so it was left on", false
+	case !power.LastResetTime.Equal(seen.ResetAt):
+		return poweredOn + "something else reset the server since, so it was left as it is", false
+	case !contains(connResetTypes(work), "ForceOff"):
+		return poweredOn + "the BMC offers no ForceOff, so it was left on", false
+	}
+	err = work.Step(undo, k.forceOffStep(work, name+armPowerUndoSuffix, firmwarePlan{Override: seen.Override}))
+	switch {
+	case errors.Is(err, errForeignOverride) && k.mayStayArmed(work):
+		return "the server reads on with a boot override that may be this run's own, since the one it sent could not be shown cleared, and was left on", false
+	case errors.Is(err, errForeignOverride):
+		return "the server reads on with another boot override than before the worker powered it on, as when a person boots it into firmware setup, and was left on", false
+	case err != nil:
+		return poweredOn + "it could not be shown powered off again; it may still be on", true
+	}
+	return poweredOn + "powered it off again", false
+}
+
+// mayStayArmed reports whether this run may have armed the server and did not
+// show its boot settings restored.
+func (k HTTPSInstall) mayStayArmed(work *site.Work) bool {
+	_, armed, err := journalEntry(work, k.as().arm)
+	return (err != nil || armed) && !work.Journaled(k.as().restore)
+}
+
+// armPowerLeft is the note of a recovery that leaves on a server an earlier
+// run of the operation powered on to arm it on.
+func (k HTTPSInstall) armPowerLeft(work *site.Work) string {
+	name := k.as().arm + armPowerOnSuffix
+	if _, begun, err := journalEntry(work, name); err != nil || !begun || work.Journaled(name+armPowerUndoSuffix) {
+		return ""
+	}
+	return "an earlier run of this " + k.as().noun + " may have powered the server on to read its HTTP boot settings, and this one left its power as it is"
+}
+
+// onOnlyToArm reports whether the last power command this run sent the server
+// is the power on that arms it on, so the run's undo leaves the server's
+// power to returnArmPower. Once the restart into the armed boot was sent or
+// may have been, it does not hold.
+func (k HTTPSInstall) onOnlyToArm(work *site.Work, cause error) bool {
+	flow := k.as()
+	_, powered, err := journalEntry(work, flow.arm+armPowerOnSuffix)
+	if err != nil || !powered {
+		return false
+	}
+	_, restarted, err := journalEntry(work, flow.powerOn)
+	return err == nil && (!restarted || errors.Is(cause, errNotRestarted))
+}
+
+// sentNothing is clause for a run that sent the server nothing, and empty for
+// one that powered it on to arm it on.
+func (k HTTPSInstall) sentNothing(work *site.Work, clause string) string {
+	if _, powered, err := journalEntry(work, k.as().arm+armPowerOnSuffix); err != nil || powered {
+		return ""
+	}
+	return clause
 }
 
 // bootArmed boots the server into the armed one-time HTTP boot: a power on
@@ -497,11 +605,11 @@ func (k HTTPSInstall) restart(ctx context.Context, work *site.Work, plan install
 	case err == nil:
 		return nil
 	case unsent && errors.Is(err, errNotRestarted):
-		return &site.Cause{Message: "the server did not read on with this " + flow.noun + "'s boot override armed just before the restart; the restart was not sent"}
+		return &site.Cause{Message: "the server did not read on with this " + flow.noun + "'s boot override armed just before the restart; the restart was not sent", Err: errNotRestarted}
 	case unsent:
-		return &site.Cause{Message: "the restart into the armed HTTP boot was not sent", Err: err}
+		return &site.Cause{Message: "the restart into the armed HTTP boot was not sent", Err: errors.Join(errNotRestarted, err)}
 	case answer != nil && (errors.Is(answer, redfish.ErrUnsupported) || (errors.As(answer, &status) && status.Code >= 400 && status.Code < 500)):
-		return &site.Cause{Message: "the BMC refused the " + payload.ResetType + " into the armed HTTP boot; the server was not restarted", Err: err}
+		return &site.Cause{Message: "the BMC refused the " + payload.ResetType + " into the armed HTTP boot; the server was not restarted", Err: errors.Join(errNotRestarted, err)}
 	}
 	return unproven("the "+payload.ResetType+" into the armed HTTP boot was sent and was not shown taken", err)
 }

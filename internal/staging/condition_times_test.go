@@ -94,7 +94,7 @@ func TestPreserveRequestMovesOnlyChangedTransitions(t *testing.T) {
 			{Type: "NetworkReady", Status: metav1.ConditionFalse, Reason: "NetworkNotReady", LastTransitionTime: now},
 		},
 		Network: &fleetv1.NetworkStatus{Interfaces: []fleetv1.NetworkInterfaceStatus{{Name: "eth0", Conditions: []metav1.Condition{
-			{Type: "Programmed", Status: metav1.ConditionUnknown, Reason: "NotReported", LastTransitionTime: now},
+			{Type: "Programmed", Status: metav1.ConditionUnknown, Reason: "NotReported"},
 		}}}},
 	}
 	got := preserveRequest(current, next)
@@ -105,5 +105,46 @@ func TestPreserveRequestMovesOnlyChangedTransitions(t *testing.T) {
 	}
 	if found := got.Network.Interfaces[0].Conditions[0]; !found.LastTransitionTime.Equal(&then) {
 		t.Fatalf("interface condition = %#v, want lastTransitionTime %s", found, then)
+	}
+}
+
+// An interface condition that carries the network owner's time shows that
+// time, and a newer one is written even when nothing else changed: the status
+// changed and changed back between two writes. One without a time keeps the
+// time it had while its status is the same, and causes no write.
+func TestInterfaceConditionsShowTheNetworkOwnersTime(t *testing.T) {
+	then := metav1.NewTime(time.Date(2026, 12, 24, 9, 30, 0, 0, time.UTC))
+	later := metav1.NewTime(time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC))
+	status := func(conditions ...metav1.Condition) fleetv1.MachineStatus {
+		return fleetv1.MachineStatus{Network: &fleetv1.NetworkStatus{Interfaces: []fleetv1.NetworkInterfaceStatus{{Name: "eth0", Conditions: conditions}}}}
+	}
+	timeOf := func(status fleetv1.MachineStatus, kind string) metav1.Time {
+		return apiMeta.FindStatusCondition(status.Network.Interfaces[0].Conditions, kind).LastTransitionTime
+	}
+	allocated := metav1.Condition{Type: "Allocated", Status: metav1.ConditionTrue, Reason: "Allocated", LastTransitionTime: then}
+	silent := metav1.Condition{Type: "Programmed", Status: metav1.ConditionUnknown, Reason: "NotReported"}
+
+	first := preserveRequest(fleetv1.MachineStatus{}, status(allocated, silent))
+	stamped := timeOf(first, "Programmed")
+	if got := timeOf(first, "Allocated"); !got.Equal(&then) || stamped.IsZero() {
+		t.Fatalf("first times = %s and %s, want %s and the current time", got, stamped, then)
+	}
+	same := preserveRequest(first, status(allocated, silent))
+	if got := timeOf(same, "Programmed"); !got.Equal(&stamped) || !sameStatus(first, same) {
+		t.Fatalf("unchanged conditions moved from %s to %s, or are written again", stamped, got)
+	}
+
+	allocated.LastTransitionTime = later
+	flipped := preserveRequest(first, status(allocated, silent))
+	if got := timeOf(flipped, "Allocated"); !got.Equal(&later) {
+		t.Fatalf("lastTransitionTime = %s, want the network owner's %s", got, later)
+	}
+	if sameStatus(first, flipped) {
+		t.Fatal("the network owner's newer time is not written")
+	}
+
+	silent.Status = metav1.ConditionFalse
+	if got := timeOf(preserveRequest(status(metav1.Condition{Type: "Programmed", Status: metav1.ConditionUnknown, LastTransitionTime: then}), status(silent)), "Programmed"); got.IsZero() || got.Equal(&then) {
+		t.Fatalf("a changed condition without a time shows %s, want the current time", got)
 	}
 }

@@ -90,7 +90,7 @@ export function PortRow({ port, now, children }: {
           </span>
         )}
         {port.speed && <span className="text-muted-foreground text-sm">{port.speed}</span>}
-        {port.network ? <span className="text-sm wrap-anywhere">{port.network}</span> : <span className="text-muted-foreground text-sm">{W.notConnected}</span>}
+        {port.network && <span className="text-sm wrap-anywhere">{port.network}</span>}
         <Mark port={port} now={now} />
       </div>
       {port.addresses.length > 0 && (

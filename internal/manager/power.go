@@ -81,6 +81,9 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 			want = powerCondition(updated, served.held, served.PowerRequest, read.device, fresh)
 		}
 		updated.Status.Power.PendingSince = pendingSince(current, updated, served, fresh, read)
+		if served == nil && want != nil {
+			updated.Status.Power.PendingSince = keptPendingSince(current, updated, fresh)
+		}
 	} else if updated.Status.Power != nil && current.Status.Power != nil {
 		updated.Status.Power.PendingSince = nil
 	}
@@ -96,7 +99,7 @@ func (p PowerProjector) ReconcileEvent(ctx context.Context, request ProjectReque
 		}
 	}
 	powerEvents(ctx, p.Live, p.Client, current, updated, served, read, now)
-	return Outcome{WakeAfter: powerWake(updated, read, now)}
+	return Outcome{WakeAfter: powerWake(updated, served, read, now)}
 }
 
 // sameCondition reports whether the stored condition already says what want
@@ -186,10 +189,8 @@ func pendingSince(previous, updated *fleetv1.Machine, served *servedPower, fresh
 	if fresh && power.State == updated.Spec.PowerState {
 		return nil
 	}
-	if kept := previous.Status.Power; kept != nil && kept.PendingSince != nil {
-		if stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled); stated != nil && stated.ObservedGeneration == updated.Generation {
-			return kept.PendingSince
-		}
+	if kept := keptPendingSince(previous, updated, fresh); kept != nil {
+		return kept
 	}
 	if !fresh || served.Busy {
 		return nil
@@ -198,10 +199,25 @@ func pendingSince(previous, updated *fleetv1.Machine, served *servedPower, fresh
 	return &at
 }
 
+// keptPendingSince is the stored pendingSince where it still holds: for this
+// generation, with no current reading that shows the setting. A refused
+// request keeps it too, because a refusal does not show the setting met.
+func keptPendingSince(previous, updated *fleetv1.Machine, fresh bool) *metav1.Time {
+	kept := previous.Status.Power
+	if kept == nil || updated.Spec.PowerState == "" || fresh && updated.Status.Power.State == updated.Spec.PowerState {
+		return nil
+	}
+	stated := apimeta.FindStatusCondition(previous.Status.Conditions, fleetv1.ConditionPowerRequestFulfilled)
+	if stated == nil || stated.ObservedGeneration != updated.Generation {
+		return nil
+	}
+	return kept.PendingSince
+}
+
 // powerWake is when the Machine must be handled again with no event to
-// announce it: when its reading turns stale, and when its setting has been
-// pending for the PowerPending warning.
-func powerWake(machine *fleetv1.Machine, read machinePower, now time.Time) time.Duration {
+// announce it: when its reading turns stale, and when its setting earns the
+// PowerPending warning.
+func powerWake(machine *fleetv1.Machine, served *servedPower, read machinePower, now time.Time) time.Duration {
 	var wake time.Duration
 	earliest := func(at time.Time) {
 		if wait := at.Sub(now); wait > 0 && (wake == 0 || wait < wake) {
@@ -212,7 +228,7 @@ func powerWake(machine *fleetv1.Machine, read machinePower, now time.Time) time.
 		earliest(read.reading.At.Add(fleetv1.PowerReadingStaleAfter + time.Second))
 	}
 	if power := machine.Status.Power; power != nil && power.PendingSince != nil {
-		earliest(power.PendingSince.Add(powerPendingAfter))
+		earliest(powerWarningAt(served, power.PendingSince.Time))
 	}
 	return wake
 }
@@ -276,10 +292,23 @@ func (m machinePower) status(previous *fleetv1.PowerStatus) *fleetv1.PowerStatus
 	}
 	at := metav1.NewTime(m.reading.At.UTC().Truncate(time.Second))
 	out.State, out.ObservedAt = string(m.reading.State), &at
-	if override := m.reading.BootOverride; override != nil && override.Enabled != "" {
-		out.BootOverride = &fleetv1.BootOverrideStatus{Enabled: override.Enabled, Target: override.Target}
-	}
+	out.BootOverride = bootOverride(m.reading.BootOverride)
 	return out
+}
+
+// bootOverride is the boot override a Machine reports, or nil when the BMC
+// reported none or a value the Machine API does not accept. The API server
+// would refuse the whole status for such a value. The Device keeps it as
+// read.
+func bootOverride(read *inventory.ObservedBootOverride) *fleetv1.BootOverrideStatus {
+	if read == nil {
+		return nil
+	}
+	switch read.Enabled {
+	case "Disabled", "Once", "Continuous":
+		return &fleetv1.BootOverrideStatus{Enabled: read.Enabled, Target: read.Target}
+	}
+	return nil
 }
 
 // current reports a reading no older than the stale limit. A reading time

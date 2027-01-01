@@ -61,6 +61,8 @@ var (
 		ops.PowerOn:       {metav1.ConditionFalse, fleetv1.ReasonPowerRetrying, "The server did not turn on in time. Datum tries again."},
 		ops.PowerForceOff: {metav1.ConditionFalse, fleetv1.ReasonPowerRetrying, "The server did not turn off in time. Datum tries again."},
 	}
+	retryNotHeld = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRetrying,
+		"The server reached the requested power state and then left it. Datum waits, then tries again."}
 	retryExpired = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRetrying,
 		"The last attempt ended before Datum could start it. Datum tries again."}
 	retryUnreachable = powerAnswer{metav1.ConditionFalse, fleetv1.ReasonPowerRetrying,
@@ -142,6 +144,8 @@ func powerCondition(machine *fleetv1.Machine, held *fleetv1.MachineAllocation, r
 		return powerNotSupported.condition()
 	case request.Last != nil && request.Last.Status.Phase != ops.PhaseSucceeded:
 		return settingRetry(request.Last).condition()
+	case !request.Retry.IsZero():
+		return retryNotHeld.condition()
 	}
 	return powerInProgress.condition()
 }

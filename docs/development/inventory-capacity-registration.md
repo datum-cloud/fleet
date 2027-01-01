@@ -255,8 +255,12 @@ duplicates and Devices already backing capacity. It also requires:
 - the Device is the only candidate at the claim: no other Device recorded at
   the claim is identified, not `Retired` and not being deleted.
 
-These are the rules the capacity projector uses for the `Delivered`
-condition, so a capacity that reports `Arrived` can be attached. Two attaches
+The capacity projector uses these rules, and the identity rule of registration,
+for the `Delivered` condition. A slot whose one Device is the right model but
+lacks a serial, a system UUID or part of its provider host reference reports
+`IdentityIncomplete`, not `Arrived`, and the message names what is missing. The
+condition does not check the Device's lifecycle or search for duplicate
+identities; attaching does. Two attaches
 of one capacity race on its resourceVersion: one persists, the other gets a
 conflict, and a retry is refused because the Device is already attached.
 
@@ -850,8 +854,10 @@ Environment-owned inputs, none of which this repository supplies:
 3. Keep `--provider-projects` equal to the complete provider scope. Set
    `--client-identities` to the subjects of the API-server webhook client
    certificates, and `--capacity-projectors` to the capacity projector's
-   username. The projector writes status through the provider project, so
-   its requests carry the project context the webhook requires.
+   username. The service does not start without a projector username, or with
+   the base manifest's placeholder. The projector writes status through the
+   provider project, so its requests carry the project context the webhook
+   requires.
    Before a power projector runs against the root, set `--machine-power-writer`
    to the username Milo reports for the manager in a routed project request.
    A mismatch refuses every power change and every removal of the
@@ -1139,7 +1145,7 @@ A request refused before a webhook decides it has no admission fields to log:
 | Flag | Meaning |
 | --- | --- |
 | `--client-identities` | Required. Subjects of the API-server webhook client certificates. The base manifest carries a placeholder that admits no caller. |
-| `--capacity-projectors` | Usernames of the capacity projector. Empty denies every status write to registered capacity. |
+| `--capacity-projectors` | Required. Usernames of the capacity projector, the only writer of registered capacity status. The service refuses to start when it is empty or still holds the base manifest's placeholder. |
 
 ## UI
 

@@ -303,6 +303,33 @@ func (e *env) device(name, uuid, key string) *inventory.Device {
 	return device
 }
 
+// beginDeletion deletes a Device that a finalizer holds. The deletion changes
+// its generation, so discovery is no longer current for it.
+func (e *env) beginDeletion(device *inventory.Device) {
+	e.t.Helper()
+	current := &inventory.Device{}
+	if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), current); err != nil {
+		e.t.Fatal(err)
+	}
+	current.Finalizers = append(current.Finalizers, "example.com/hold")
+	if err := e.admin.Update(e.ctx, current); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.admin.Delete(e.ctx, current); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// requireDeleting requires that the operation was refused because its Device
+// is being deleted, and sent nothing.
+func (e *env) requireDeleting(operation ops.Operation) {
+	e.t.Helper()
+	status := e.requirePhase(operation, ops.PhaseFailed, ReasonDeviceNotActive)
+	if !strings.Contains(status.Message, "being deleted") || status.Admission != nil {
+		e.t.Fatalf("status = %+v, want a refusal that says the Device is being deleted", status)
+	}
+}
+
 var macs sync.Map
 
 func macFor(name string) string {

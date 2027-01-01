@@ -185,6 +185,10 @@ describe('the checks the command line makes', () => {
     const replace = installPlan(machine('a', { storage: { drives: drives.slice(0, 1) }, operatingSystem: { state: 'Installed', current: { ...ref('a'), image: debian } } }));
     expect(replace).toMatchObject({ mode: 'replace', replaces: { label: 'Debian 12', build: '1 Dec build' }, otherDrives: false });
     expect(installPlan(machine('a', { operatingSystem: { state: 'Unknown' } })).mode).toBe('unknown');
+    const unnamed = installPlan(machine(undefined, { operatingSystem: { state: 'Installed' } }));
+    expect(unnamed.mode).toBe('replace');
+    expect(unnamed.replaces).toBeUndefined();
+    expect(installAction(withOs({ state: 'Installed' }), [])).toBe('reinstall');
     const off = toMachineDetail({ ...FIXTURE_MACHINES[0], spec: { ...FIXTURE_MACHINES[0].spec, powerState: 'Off' } });
     expect(installPlan(off).powersOn).toBe(true);
   });

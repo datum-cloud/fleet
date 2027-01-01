@@ -313,7 +313,18 @@ states, and the allocator creates a `DevicePowerOperation` only when one is
 due, as [customer power](../development/device-custody.md#device-power-operations)
 describes. An unset `powerState` leaves power unmanaged. The Machine's
 `PowerRequestFulfilled` condition says whether its request is met, and if not,
-[why](../development/device-custody.md#why-a-power-request-waits). A Machine that sets
+[why](../development/device-custody.md#why-a-power-request-waits).
+
+**Prerequisite:** set `refreshAfterPowerOperations: true` in BMC discovery's
+[configuration](bmc-discovery.md#configuration) and bind its
+[role](bmc-discovery.md#milo-access) before you serve `spec.powerState`. It is
+off by default. Fleet applies a power setting only on a reading at most ten
+minutes old, and with it off the scheduled reading comes from the hourly full
+read. A changed setting can then wait up to an hour. With it on, discovery reads
+the power of each allocated server every five minutes, or at the
+`powerReadInterval` you set.
+
+A Machine that sets
 `spec.initialInstallationRef` is refused with `InitialInstallationUnsupported`:
 create the Machine without it, then an Installation that names the Machine.
 The simulator overlay does not serve power and still refuses `powerState: On`.
@@ -1437,6 +1448,40 @@ endpoint. They do not qualify a server or a cluster.
   assignment naming another cell and one below the Device's stored fence.
   The site starts neither, leaves its store unchanged and writes no result.
 
+## Checking power settings before an upgrade
+
+From v0.1.21 a Machine's `spec.powerState` is a lasting setting. Earlier
+releases applied each change to it once. A value stored on such a release
+becomes lasting when the manager is upgraded, so an old `Off` on a server that
+an install has since turned on forces that server off at its first current
+reading. An old `On` powers a stopped server on in the same way.
+
+Before you upgrade a manager from v0.1.20 or earlier, list the Machines whose
+setting differs from their server's power. Run this against every project that
+has Machines:
+
+```sh
+kubectl get machines.metal.datumapis.com -A -o json | jq -r '
+  .items[] | select((.spec.powerState // "") != "" and .spec.powerState != .status.power.state) |
+  [.metadata.namespace, .metadata.name, .spec.powerState, .status.power.state // "Unknown"] | @tsv'
+```
+
+No output means that no setting differs from the last reading. A reading can be
+old, and `Unknown` means that there is none, so confirm those servers' power
+another way.
+
+For each Machine listed, ask its owner which state they want, and have them do
+one of these before the upgrade:
+
+- To keep the server as it is, clear `spec.powerState`. Fleet then leaves its
+  power alone.
+- To have Fleet hold a state, set `spec.powerState` to it. The older release
+  may act on that change at once.
+
+An [adopted Machine](../development/device-custody.md#device-power-operations)
+whose owner has not changed the value since the bind can appear in the list.
+Fleet does not act on that value.
+
 ## Checking the coordinator after an upgrade
 
 After you upgrade the manager, check that its custody coordinator works. It
@@ -1602,7 +1647,7 @@ recovery looks for them:
 | What the recovery finds | What it does | Outcome |
 | --- | --- | --- |
 | The boot endpoint still holds the operation's window | Clears a boot override that is still the operation's and closes the window, also for a customer install. Powers a burn-in's server off | Unknown |
-| The boot endpoint or the BMC cannot be reached | Sends nothing. The message names what it could not check | Unknown |
+| The boot endpoint or the BMC cannot be reached | Sends the server nothing, and asks the endpoint to close the operation's window. The message names what it could not check and whether the window was shown closed | Unknown |
 | No window, and a boot override or HTTP boot URI is pending | Sends nothing and leaves the override in place | Unknown |
 | No window, no override pending, and the server is powered on | Sends nothing: the server may be running what the earlier process booted | Unknown |
 | No window, no override pending, and the power state cannot be read | Sends nothing | Unknown |
