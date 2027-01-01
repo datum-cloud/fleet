@@ -620,10 +620,11 @@ func lostOutcome(kind *Kind, operation ops.Operation, phase ops.Phase, reason st
 		outcome.Retry = &ops.OutcomeRetry{Safety: outcome.Retry.Safety, Reason: wait + "; " + outcome.Retry.Reason}
 	}
 	then := outcome.NextMessage
-	if then != "" {
-		then = ", then " + strings.ToLower(then[:1]) + then[1:]
+	outcome.NextMessage = "Wait until " + until
+	// Without next words the message repeats the cause, which is no step.
+	if then != "" && then != outcome.Cause.Message {
+		outcome.NextMessage += ", then " + strings.ToLower(then[:1]) + then[1:]
 	}
-	outcome.NextMessage = "Wait until " + until + then
 	return outcome
 }
 

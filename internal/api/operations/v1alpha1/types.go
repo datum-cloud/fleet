@@ -493,8 +493,8 @@ type OperationStatus struct {
 	FinalPower *PowerObservation `json:"finalPower,omitempty"`
 	// Conditions holds ConditionWaiting while the operation is Pending, or
 	// waits to be decided again after its custody was lost, and nothing once
-	// it is admitted or ended. An operation the coordinator ended because its
-	// custody was lost after it was admitted keeps ConditionCustodyLost.
+	// it is admitted or ended, except that an operation the coordinator
+	// refused after its custody was lost keeps ConditionCustodyLost.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// Progress is the site's latest report of what the running operation is
 	// doing. It is status, never evidence: custody never records it, and
@@ -792,9 +792,11 @@ func StepNames(steps []DeclaredStep) []string {
 // the wait was first recorded, however often the reason changes.
 const ConditionWaiting = "Waiting"
 
-// ConditionCustodyLost is True on an ended operation whose custody was lost
-// after it was admitted. Its site may have run it, and may go on until the
-// operation's deadline. Its reason is the one the operation ended with.
+// ConditionCustodyLost is True on an operation the coordinator refused after
+// its custody was lost. It was admitted before that, so its site may have run
+// it, and may go on until the operation's deadline. Its reason is the one the
+// operation ended with. An operation custody holds the server for instead ends
+// DeadlineExceeded at that deadline, without this condition.
 const ConditionCustodyLost = "CustodyLost"
 
 // OperationAdmission records the fence custody admitted an operation at.

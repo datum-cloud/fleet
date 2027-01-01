@@ -283,9 +283,10 @@ func Unproven(status ops.OperationStatus) bool {
 	return false
 }
 
-// CustodyWasLost reports an ended operation that the coordinator ended itself
-// because its custody was lost after it was admitted. Its site may have run it,
-// and may go on until the operation's deadline.
+// CustodyWasLost reports an operation that the coordinator refused after its
+// custody was lost. It was admitted before that, so its site may have run it, and
+// may go on until the operation's deadline. One that custody holds the server
+// for instead ends DeadlineExceeded at that deadline, and is not reported.
 //
 // Only the coordinator's own condition shows this. The coordinator gives the
 // same reasons to an operation it never admitted, and a site to one it refused
