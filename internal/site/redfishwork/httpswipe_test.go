@@ -82,7 +82,8 @@ func (r *wipeTest) reassign(spec ops.DeviceDiskWipeSpec, extra func(map[string]s
 	r.spec = spec
 	r.work = assignment(r.bmc.lab, "DeviceDiskWipe", "wipe", 1, spec)
 	r.work.Snapshot.Extra = map[string]string{custody.SnapshotSerialNumber: r.bmc.serial, custody.SnapshotWipeRequester: "alice@example.com", custody.SnapshotWipeRequesterUID: "alice",
-		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted, custody.SnapshotWipeBootEntry: custody.WipeBootEntryAccepted, custody.SnapshotWipeDropped: custody.WipeDroppedAccepted}
+		custody.SnapshotWipeBootRoot: custody.WipeBootRootAccepted, custody.SnapshotWipeBootEntry: custody.WipeBootEntryAccepted, custody.SnapshotWipeDropped: custody.WipeDroppedAccepted,
+		custody.SnapshotWipeWindow: custody.WipeWindowAccepted}
 	if extra != nil {
 		extra(r.work.Snapshot.Extra)
 	}

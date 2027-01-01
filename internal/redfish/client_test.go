@@ -62,6 +62,8 @@ type bmcStub struct {
 	ifMatch  []string
 	bodies   []string
 	agents   []string
+	// override, when set, answers a request itself when it returns true.
+	override func(http.ResponseWriter, *http.Request) bool
 }
 
 func newStub() *bmcStub {
@@ -85,6 +87,12 @@ func newStub() *bmcStub {
 }
 
 func (b *bmcStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	override := b.override
+	b.mu.Unlock()
+	if override != nil && override(w, r) {
+		return
+	}
 	key := r.URL.Path
 	if r.URL.RawQuery != "" {
 		key += "?" + r.URL.RawQuery
@@ -552,6 +560,70 @@ func TestBootOverrideCarriesTheSystemsBootMode(t *testing.T) {
 			}
 			if !maps.Equal(sent.Boot, want) {
 				t.Fatalf("sent %v, want %v", sent.Boot, want)
+			}
+		})
+	}
+}
+
+// A BMC did not answer for its System when a read of the System gets a 5xx,
+// or any request gets none. A 5xx to another request is an answer.
+func TestUnansweredIsOnlyASilentBMCOrSystem(t *testing.T) {
+	sys := System{ID: "A", UUID: uuidA, Path: "/redfish/v1/Systems/A"}
+	for code, want := range map[int]bool{http.StatusInternalServerError: true, http.StatusServiceUnavailable: true, http.StatusNotImplemented: false, http.StatusUnauthorized: false, http.StatusNotFound: false} {
+		b := newStub()
+		b.status["GET "+sys.Path] = code
+		client := stubClient(t, b, time.Second)
+		_, observed := client.Observe(context.Background(), sys)
+		_, settings := client.BootSettings(context.Background(), sys)
+		_, hardware := client.Hardware(context.Background(), sys)
+		for name, err := range map[string]error{"Observe": observed, "BootSettings": settings, "Hardware": hardware} {
+			var status Status
+			if err == nil || Unanswered(err) != want || !errors.As(err, &status) || status.Code != code {
+				t.Errorf("%s, HTTP %d: %v", name, code, err)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{"another request's 5xx": {Status{http.StatusInternalServerError}, false}, "no reply": {errTimedOut{}, true}, "another key": {ErrPinMismatch, false}, "nothing": {nil, false}} {
+		if Unanswered(tc.err) != tc.want {
+			t.Errorf("%s: %v", name, tc.err)
+		}
+	}
+}
+
+// A reply that Fleet cannot use is still a reply. A dropped connection is not.
+func TestAnUnusableReplyIsAnAnswer(t *testing.T) {
+	sys := System{ID: "A", UUID: uuidA, Path: "/redfish/v1/Systems/A"}
+	for name, tc := range map[string]struct {
+		reply http.HandlerFunc
+		want  bool
+	}{
+		"not JSON": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }, false},
+		"too large": {func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"Id":"` + strings.Repeat("x", maxBody) + `"}`))
+		}, false},
+		"a dropped connection": {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newStub()
+			client := stubClient(t, b, time.Second)
+			if _, err := client.Observe(context.Background(), sys); err != nil {
+				t.Fatal(err)
+			}
+			b.mu.Lock()
+			b.override = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != sys.Path {
+					return false
+				}
+				tc.reply(w, r)
+				return true
+			}
+			b.mu.Unlock()
+			_, err := client.Observe(context.Background(), sys)
+			if !errors.Is(err, errTransport) || Unanswered(err) != tc.want {
+				t.Fatalf("Unanswered(%v) = %v, want %v", err, Unanswered(err), tc.want)
 			}
 		})
 	}

@@ -62,7 +62,10 @@ type wipeWritten struct {
 type wipeRun struct {
 	record                 installRecord
 	adopted, windowRefused bool
-	unsent                 unsentWrites
+	// foreign is true once the endpoint showed another window under this
+	// operation's key.
+	foreign bool
+	unsent  unsentWrites
 }
 
 func (k HTTPSWipe) offObserve() time.Duration {
@@ -219,6 +222,9 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 			err = appendCauseOf(wipeFlow.noun, ctx, err, "the worker "+strings.Join(changed, " and ")+" before failing, and that is not undone")
 		}
 		err = appendCauseOf(wipeFlow.noun, ctx, err, core.leftoverNote(work))
+		if !recovering {
+			err = k.withProof(ctx, work, core, plan, run, err)
+		}
 	}()
 	entry, begun, err := journalEntry(work, wipeFlow.record)
 	if err != nil {
@@ -238,6 +244,7 @@ func (k HTTPSWipe) run(ctx context.Context, work *site.Work, recovering bool) (e
 	case err != nil:
 		return nil, unsupported("the boot endpoint is unreachable or failed TLS verification")
 	case found && !ownWindow(work, status):
+		run.foreign = true
 		return nil, &site.Cause{Message: "the boot endpoint holds another operation's window under this operation's key; nothing was sent"}
 	case found:
 		run.adopted = true
@@ -452,6 +459,20 @@ func wipeOutcome(code string, wiped []httpsboot.WipedDisk) string {
 		serials = append(serials, disk.Serial)
 	}
 	return "; disks may have been wiped: it reports " + strings.Join(serials, ", ") + " wiped before it stopped, and a later disk may be partly wiped"
+}
+
+// withProof adds to a failed wipe the proof that it changed no disk, when
+// there is one and the manager that admitted the wipe reads it.
+func (k HTTPSWipe) withProof(ctx context.Context, work *site.Work, core HTTPSInstall, plan wipePlan, run wipeRun, err error) error {
+	var failed *site.FailedWith
+	if errors.As(err, &failed) || run.foreign || work.Snapshot.Extra[custody.SnapshotWipeWindow] != custody.WipeWindowAccepted {
+		return err
+	}
+	window := core.unchangedProof(ctx, work, plan.boot.key, run.adopted)
+	if window == nil {
+		return err
+	}
+	return &site.FailedWith{Err: err, Evidence: ops.DiskWipeEvidence{Requester: plan.spec.Creator, Window: window}}
 }
 
 func (k HTTPSWipe) failed(work *site.Work, plan wipePlan, status httpsboot.WindowStatus) error {

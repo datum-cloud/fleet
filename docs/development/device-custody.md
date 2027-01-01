@@ -3120,7 +3120,7 @@ has no worker for it.
 | Admission checks | `DiskWipeInputs` for the disks and install target. `DeviceNotActive`, `SystemUUIDNotRecorded` and `SystemUUIDMismatch` as power and install use them, and `HolderMismatch` while an allocation still names the Device. The hardware record is the drives BMC discovery records for the Device's System. `DiskWipeTargetMismatch` when that record does not list `installTarget` as exactly one drive outside a RAID volume. It is also raised when `installTarget` is not the target of the install the wipe unblocks: the Device's newest installation of this incarnation, in any phase, when it failed `target-disk-member`; otherwise its newest succeeded installation, while the record still lists the disk that install wrote, since staff may have replaced that disk. Only installations that ran count: admitted, and ended `Succeeded` or `Failed`. The newest is the latest to finish, then the latest created, then the last by name. When that install, or the newest succeeded one the check falls back to, names its disk another way than one drive serial, such as a path, a drive ID or several disks, the disk holding the installed OS is unknown, and `DiskWipeTargetMismatch` refuses the wipe. `DiskWipeDiskUnknown` when the record lists no drives, or does not list a named disk as exactly one drive outside a RAID volume. Each refusal fails the wipe at once. |
 | No install on record | When the Device has no install on record, the requester alone chooses the disks and the install target: nothing checks which drive the server booted from, because a new server's old OS is what the wipe exists to clear. The evidence's `bootEntry` shows when the disk the firmware booted from was wiped. |
 | Prerequisite | The BMC must report the server's drives, so BMC discovery records them, before a wipe is admitted. With one person ordering it, that record is the only check on the disks named, so a server whose BMC reports no storage cannot be wiped. An install does not need the record: it checks its target against the record only when the BMC reports drives. Discovery reads a Chassis's own Drives collection only when the System's Storage lists none, so a BMC whose Storage lists some drives while others appear only under a Chassis leaves those others out of the record, and the install and the wipe both refuse them. A drive that a Storage links under a Chassis it names as its enclosure, as on Supermicro BMCs, is a Storage drive and is recorded with the rest. Fleet keeps that rule: reading both would change the drive manifest existing allocations pinned and the disk count commissioning checks, and a drive a BMC lists in both places would become two drives with one serial, which both checks refuse. |
-| Snapshot | `serialNumber`, `systemID`, the requester's username and UID, and the evidence fields this coordinator reads: `wipeEvidenceBootRoot`, `wipeEvidenceBootEntry` and `wipeEvidenceDropped`. The worker takes who ordered the wipe from here, never from the site. |
+| Snapshot | `serialNumber`, `systemID`, the requester's username and UID, and the evidence fields this coordinator reads: `wipeEvidenceBootRoot`, `wipeEvidenceBootEntry`, `wipeEvidenceDropped` and `wipeEvidenceWindow`. The worker takes who ordered the wipe from here, never from the site. |
 | Evidence | The steps, requester, when the wipe started and completed, the installer's source address, each disk's serial, size, device number and the signature kinds found and removed, how many kinds each of those lists left out, the `bootEntry` of at most one disk, and the power at the end. `bootEntry` is four uppercase hex digits, the `Boot####` the firmware's first disk boot entry used when it started from that disk. Custody accepts evidence without it. Typed in the CRD, decoded strictly and required for a success. A success must list every disk and leave the server off. |
 | Roles | The **device disk wipe operator** creates `DeviceDiskWipe` and inherits the viewer. `DeviceDiskWipeApproval` and the approver role, which v0.0.13 shipped as alpha, are removed. |
 
@@ -3485,7 +3485,9 @@ sets `wipeEvidenceBootEntries` to `accepted`, because an earlier manager
 refuses evidence with a field it does not know. Without that key the site
 names the deleted entries in the operation's message. Custody checks the form of
 `bootEntries` and nothing else: neither the wipe's proof nor the clean handoff
-depends on it. Unit tests cover this against a fake firmware, and tests against a
+depends on it. Likewise the site adds a failed release wipe's boot window only
+when the snapshot sets `wipeEvidenceWindow` to `accepted`, because an earlier
+manager tries a refused wipe again when it carries any evidence. Unit tests cover this against a fake firmware, and tests against a
 real API server cover the window's field. It has not run on hardware.
 
 **What the worker watches.** It reads the endpoint every 30 seconds and the
@@ -3927,9 +3929,17 @@ custody's evidence check and the endpoint's status check.
 
 The site sends `bootEntry` only when the admitted snapshot sets
 `wipeEvidenceBootEntry` to `accepted`, and the two counts only when it sets
-`wipeEvidenceDropped` to `accepted`. So a coordinator never gets evidence it
-refuses, whichever rolls first. Evidence under a snapshot without the key
-does not say whether there was a boot entry, or whether a list was trimmed.
+`wipeEvidenceDropped` to `accepted`. It sends a failed wipe's boot window only
+when the snapshot sets `wipeEvidenceWindow` to `accepted`. So a coordinator
+never gets evidence it refuses, whichever rolls first. Evidence under a
+snapshot without the key does not say whether there was a boot entry, or
+whether a list was trimmed.
+
+The CRDs can also roll after the manager. An API server whose
+`DeviceDiskWipe` schema does not declare the window drops it from the
+operation's `status.evidence`. The outcome still says that the disks are
+unchanged and why: the coordinator decides it from the site's result, and
+custody's `lastResult` keeps any evidence.
 
 The snapshot does not cover the status the installer posts to the endpoint.
 An endpoint replica from before a field refuses it, and a refused written

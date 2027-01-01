@@ -320,10 +320,48 @@ func classify(err error) error {
 	if errors.Is(readError(err), ErrNoReply) {
 		return errTimedOut{}
 	}
+	var request *url.Error
+	var network net.Error
+	if errors.As(err, &request) || errors.As(err, &network) {
+		return errNoAnswer{}
+	}
 	return errTransport
 }
 
+// systemUnanswered is the 5xx a BMC answers a read of the System with, as one
+// that stopped answering for its host does.
+type systemUnanswered struct{ err error }
+
+func (s systemUnanswered) Error() string { return s.err.Error() }
+func (s systemUnanswered) Unwrap() error { return s.err }
+
+// systemRead marks the classified error of a read of the System itself.
+func systemRead(err error) error {
+	var status Status
+	if errors.As(err, &status) && status.Code >= 500 && status.Code != http.StatusNotImplemented {
+		return systemUnanswered{err}
+	}
+	return err
+}
+
+// Unanswered reports an error of a BMC that did not answer, or did not answer
+// for its System. A 5xx to any other request does not count, and neither does
+// a reply that is too large or that cannot be decoded: the BMC answered.
+func Unanswered(err error) bool {
+	var system systemUnanswered
+	var silent errNoAnswer
+	var late errTimedOut
+	return errors.As(err, &system) || errors.As(err, &silent) || errors.As(err, &late) || errors.Is(err, ErrNoReply)
+}
+
 var errTransport = errors.New("redfish: transport failure or unreadable response")
+
+// errNoAnswer is the errTransport of a request that got no response, such as
+// one whose connection was refused or reset.
+type errNoAnswer struct{}
+
+func (errNoAnswer) Error() string { return errTransport.Error() }
+func (errNoAnswer) Unwrap() error { return errTransport }
 
 // errTimedOut is the errTransport of a request the BMC did not answer in time.
 type errTimedOut struct{}
@@ -531,7 +569,7 @@ func uefiOverride(mode string, allowed []string) bool {
 func observe(api *gofish.APIClient, sys System) (Power, error) {
 	s, err := schemas.GetObject[schemas.ComputerSystem](api, sys.Path)
 	if err != nil {
-		return Power{}, classify(err)
+		return Power{}, systemRead(classify(err))
 	}
 	if s.ID != sys.ID || !strings.EqualFold(s.UUID, sys.UUID) {
 		return Power{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)

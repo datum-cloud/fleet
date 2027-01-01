@@ -701,7 +701,19 @@ Customers never see wipe, burn-in or BMC reset causes.
   `StepFailed` message no longer carries it. Each kind declares the causes its
   site may name, as it declares its steps.
 - A failed install's evidence carries the installer's last state and code and
-  the window's fate. The coordinator reads proofs 2 and 3 from them.
+  the window's fate. The coordinator reads proofs 2 and 3 from them. A failed
+  wipe's evidence carries the window only when it gives proof 1 or 2: the site
+  never asked for a window, or the endpoint shows it closed with its
+  configuration never handed out.
+- A run that ended because the BMC did not answer, or answered a read of the
+  System with a 5xx, names `ServerUnreachable` unless the kind named another
+  cause. A 5xx to any other request, or a reply that is too large or cannot be
+  decoded, is an answer, so it names nothing. While an erase the run sent to
+  the BMC is not known to have ended, a worker names `Unknown`, because staff
+  must not reset the BMC then. A boot override, a power on or a restart that
+  got no reply still names `ServerUnreachable`: that is what ended the run, and
+  its next step is the useful one. The message says that the outcome of what
+  was sent is unknown, and the disk effect never rests on the cause.
 - The fixed message prefix that the manager and the coordinator parse today is
   removed. Nothing reads a cause out of a message.
 

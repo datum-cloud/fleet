@@ -3,10 +3,14 @@ package site
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/custody"
+	"go.datum.net/fleet/internal/redfish"
 )
 
 // outcomeKind runs one journaled step, reads or commands power as it is
@@ -80,6 +84,38 @@ func TestTheSiteNamesWhatItObservedOnTheResult(t *testing.T) {
 		got := run(t, &outcomeKind{err: &Cause{Message: "something the kind cannot place"}}, "op-unnamed")
 		if got.Cause != "" {
 			t.Fatalf("result = %+v", got)
+		}
+	})
+	t.Run("a BMC that does not answer for its System is named", func(t *testing.T) {
+		for name, err := range map[string]error{"wrapped": &Cause{Message: "the power state could not be read"}, "raw": nil} {
+			f := newFixture(t, testUUID)
+			var unread error
+			kind := &outcomeKind{after: func(ctx context.Context, work *Work) error {
+				handler := f.bmc.server.Config.Handler
+				f.bmc.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.Contains(r.URL.Path, "/Systems/") {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					handler.ServeHTTP(w, r)
+				})
+				unread = observePower(ctx, work)
+				if cause, ok := err.(*Cause); ok {
+					cause.Err = unread
+					return cause
+				}
+				return unread
+			}}
+			f.runner.Kinds["DeviceInstallation"] = kind
+			result, runErr := f.runner.Run(context.Background(), f.assignment(1, "op-unread-"+name))
+			if runErr != nil || unread == nil || result.Cause != ops.CauseServerUnreachable {
+				t.Fatalf("%s: %+v, read %v, %v", name, result, unread, runErr)
+			}
+		}
+	})
+	t.Run("a cause the kind named wins over an unanswered read", func(t *testing.T) {
+		if got := observedCause(&Cause{Message: "unknown", Outcome: ops.CauseUnknown, Err: redfish.ErrNoReply}); got != ops.CauseUnknown {
+			t.Fatalf("cause %s", got)
 		}
 	})
 	t.Run("a worker that stops on an unplaced error is interrupted", func(t *testing.T) {
@@ -162,5 +198,40 @@ func TestAResumedRunHasReachedNothingOfItsOwn(t *testing.T) {
 	work.Undoing(ops.StepResuming)
 	if got := work.reached(); got != ops.StepWritingImage {
 		t.Fatalf("reached = %q, want %q", got, ops.StepWritingImage)
+	}
+}
+
+// A run that is started again in the same process may have sent something
+// before it stopped, so a BMC that then does not answer leaves the cause
+// unknown. With nothing sent, the unreachable server is named.
+func TestARunStartedAgainOnASilentBMCHasAnUnknownCause(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sent bool
+		want ops.CauseReason
+	}{"something was sent": {true, ops.CauseUnknown}, "nothing was sent": {false, ops.CauseServerUnreachable}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, testUUID)
+			assignment := f.assignment(1, "op-again")
+			if tc.sent {
+				ctx, stop := context.WithCancel(context.Background())
+				f.runner.Kinds["DeviceInstallation"] = &outcomeKind{after: func(ctx context.Context, _ *Work) error {
+					stop()
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+				if _, err := f.runner.Run(ctx, assignment); err == nil {
+					t.Fatal("the stopped run stored a result")
+				}
+			}
+			f.bmc.server.Config.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+			result, err := f.runner.Run(context.Background(), assignment)
+			cause := result.Cause
+			if cause == "" {
+				cause = custody.CauseForReason(custody.OutcomeInstall, result.Reason)
+			}
+			if err != nil || result.Phase != ops.PhaseFailed || result.Reason != ReasonBMCUnavailable || cause != tc.want {
+				t.Fatalf("result %+v, cause %q, %v; want %s", result, cause, err, tc.want)
+			}
+		})
 	}
 }

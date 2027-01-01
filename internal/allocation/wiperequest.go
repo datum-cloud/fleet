@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -351,7 +352,7 @@ func (a *Allocator) wipeForRequest(ctx context.Context, request *ops.DeviceWipeR
 		// The site runs no worker that takes this wipe, and sent nothing.
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, custody.ReasonUnsupportedKind,
 			fmt.Sprintf("the site refused wipe %s before it sent anything: %s", wipe.Name, wipe.Status.Message))
-	case reason == custody.ReasonTargetUnsupported && (wipe.Status.Evidence == nil || len(wipe.Status.Evidence.Raw) == 0):
+	case reason == custody.ReasonTargetUnsupported && !workerRan(wipe.Status.Evidence):
 		// Another wipe would be refused too: a site from before a request's
 		// wipes refuses each, because none names an allocation.
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, reason,
@@ -364,6 +365,20 @@ func (a *Allocator) wipeForRequest(ctx context.Context, request *ops.DeviceWipeR
 		return a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, final, fmt.Sprintf("wipe %s, the last of %d, ended %s: %s", wipe.Name, len(request.Status.Wipes), orDefault(reason, string(wipe.Status.Phase)), wipe.Status.Message))
 	}
 	return a.startRequestWipe(ctx, request, current.Step+1)
+}
+
+// workerRan reports whether a failed wipe's evidence shows more than that no
+// installer ran. Evidence of another form counts as if it did.
+func workerRan(raw *runtime.RawExtension) bool {
+	if raw == nil || len(raw.Raw) == 0 {
+		return false
+	}
+	var evidence ops.WipeEvidence
+	if json.Unmarshal(raw.Raw, &evidence) != nil || evidence.Window == nil {
+		return true
+	}
+	evidence.PolicyDigest, evidence.Window = "", nil
+	return !equality.Semantic.DeepEqual(evidence, ops.WipeEvidence{})
 }
 
 // ownWipe reports whether the wipe is the request's own: it names the

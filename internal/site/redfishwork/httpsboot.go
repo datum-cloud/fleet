@@ -144,6 +144,16 @@ func unproven(stage string, err error) error {
 	return &site.Cause{Message: message, Err: err}
 }
 
+// certificatesUnread refuses a server whose boot certificates could not be
+// read: one that does not offer them, or one whose BMC did not answer.
+func certificatesUnread(err error, consequence string) error {
+	reason := ReasonUnsupportedTarget
+	if redfish.Unanswered(err) {
+		reason = custody.ReasonBMCUnavailable
+	}
+	return refuse(reason, "the firmware boot certificates could not be read"+consequence)
+}
+
 func refuse(reason, message string) error {
 	return &custody.Refusal{Reason: reason, Message: message}
 }

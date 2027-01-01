@@ -31,6 +31,9 @@ type DiskWipeEvidence struct {
 	PowerAfter     string              `json:"powerAfter,omitempty"`
 	BootRoot       BootRootOutcome     `json:"bootRoot,omitempty"`
 	BootRootReason string              `json:"bootRootReason,omitempty"`
+	// Window is the fate of a failed wipe's boot window, set only when it
+	// proves that no installer ran.
+	Window *BootWindowEvidence `json:"window,omitempty"`
 }
 
 type BootRootOutcome string

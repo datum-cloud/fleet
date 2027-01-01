@@ -244,7 +244,7 @@ func TestACanaryCheckProvesABlockEraseOnlyAsPlanned(t *testing.T) {
 func TestAWipeSnapshotSaysTheManagerReadsDriveEvidence(t *testing.T) {
 	device := &inventory.Device{Spec: inventory.DeviceSpec{Identity: inventory.DeviceIdentity{Serial: "SERIAL-1"}}}
 	extra := DeviceWipeKind().SnapshotExtra(&Admission{Device: device})
-	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotWipeCanary] != WipeCanaryAccepted || extra[SnapshotWipeBootEntries] != WipeBootEntriesAccepted ||
+	if extra[SnapshotWipeDrives] != WipeDrivesAccepted || extra[SnapshotWipeBlockErase] != WipeBlockEraseAccepted || extra[SnapshotWipeCanary] != WipeCanaryAccepted || extra[SnapshotWipeBootEntries] != WipeBootEntriesAccepted || extra[SnapshotWipeWindow] != WipeWindowAccepted ||
 		extra[SnapshotSerialNumber] != "SERIAL-1" || validExtra(extra) != nil {
 		t.Fatalf("snapshot fields = %v", extra)
 	}
