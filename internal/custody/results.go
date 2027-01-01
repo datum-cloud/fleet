@@ -381,6 +381,11 @@ func (c *Coordinator) claim(ctx context.Context, deviceName string, deviceUID ty
 		if err := c.claimsExternalWorkload(ctx, device, allocation); err != nil {
 			return err
 		}
+		if runs, err := c.readEarlierRuns(ctx); err != nil {
+			return err
+		} else if earlier := runs.For(device, c.now()); earlier != nil {
+			return fmt.Errorf("%w: %s", ErrUnavailable, earlier)
+		}
 		// Custody with no holder does not show the server is free while an
 		// allocation that held it has not been Released.
 		if occupant, err := Occupant(ctx, c.Client, device); err != nil {

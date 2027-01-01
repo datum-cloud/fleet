@@ -147,6 +147,7 @@ var available = map[string]finding{
 	custody.ReasonExternalWorkload:   {state: stateAdopted, message: "It runs a workload Fleet did not install, so Fleet changes nothing on it.", next: "Record that the workload ended once the server has left it"},
 	"WipeProofEnded":                 {state: stateNotReady, message: "One of its drives was in another customer's server after the last wipe, so the server may hold that customer's data.", next: "Wipe the server"},
 	"StillAllocated":                 {state: stateNotReady, message: "An allocation that has not ended still names the server, so nobody else is given it.", next: "Check the allocation that names it"},
+	"OperationInProgress":            {state: stateBusy, message: "Earlier work on this server may still run, so nobody is given it"},
 	"WipeRequired":                   {state: stateNotReady, message: "The server was allocated before, and no verified wipe shows it clean, so no customer can install on it.", next: "Wipe the server"},
 	"AllocationDisabled":             {state: stateDisabled, message: "The server is not for sale.", next: "Put up for sale"},
 	custody.ReasonNoReleaseWipe:      {state: stateNotReady, message: "Its site does not wipe released servers, so nobody is given it: its release could never free it.", next: "Turn on release wipes at its site"},
@@ -154,6 +155,7 @@ var available = map[string]finding{
 	"IdentityConflict":               {state: stateNotReady, message: "Another Device shares its serial number, system UUID or host reference.", next: "Resolve the duplicate Device"},
 	"CleaningPolicyUnresolved":       {state: stateNotReady, message: "Its cleaning policy does not exist.", next: "Set a cleaning policy that exists"},
 	"CleaningPolicyUnknown":          {state: stateUnknown, message: "Its cleaning policy could not be checked."},
+	custody.ReasonEarlierWorkUnknown: {state: stateUnknown, message: "Fleet could not check whether earlier work on the server may still run."},
 	custody.ReasonReleaseWipeUnknown: {state: stateUnknown, message: "Its site could not be asked what it erases when a server is released."},
 	custody.ReasonDrivesNotErasable:  {state: stateNotReady, message: "Its site wipes released servers but would refuse this one's drives, so nobody is given it", next: "Replace the drive, or let its site erase it"},
 }
@@ -1100,6 +1102,13 @@ func capacityVerdict(capacity *metal.MachineCapacity, device *inventory.Device, 
 			// The condition names the drive and why the site would refuse it.
 			if why := strings.TrimSuffix(strings.TrimPrefix(a.Message, custody.DrivesNotErasablePrefix), "."); why != "" {
 				f.message += ": " + why
+			}
+			f.message += "."
+		}
+		if reason == custody.ReasonOperationInProgress {
+			// The condition names the operation and gives the time.
+			if a.Message != "" {
+				f.message += ": " + a.Message
 			}
 			f.message += "."
 		}

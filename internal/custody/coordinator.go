@@ -159,6 +159,7 @@ type Coordinator struct {
 	unheld sync.Map
 	// undecided is, by Device name, what the last undecided check logged.
 	undecided sync.Map
+	earlier   earlierCache
 }
 
 func (c *Coordinator) now() time.Time {
@@ -1372,6 +1373,20 @@ func (c *Coordinator) check(ctx context.Context, kind *Kind, admission *Admissio
 			return decision{phase: ops.PhasePending, reason: refusal.Reason, message: refusal.Message, retry: true}
 		}
 		return fail(refusal.Reason, "%s", refusal.Message)
+	}
+	// Custody of the Device names no operation, but one admitted for an earlier
+	// record of its server may still run. A BMC reset runs nothing on the host,
+	// and its own check decides when Fleet may order one.
+	if !kind.BMCOnly {
+		earlier, err := c.earlierRun(ctx, device)
+		switch {
+		case err != nil:
+			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting: whether an operation still runs for an earlier record of this server could not be read", retry: true}
+		case earlier != nil && row.Queue:
+			return decision{phase: ops.PhasePending, reason: ReasonOperationInProgress, message: "waiting: " + earlier.String(), retry: true}
+		case earlier != nil:
+			return fail(ReasonOperationInProgress, "%s, and this operation never waits; submit a new one then", earlier)
+		}
 	}
 	// Kind fields for the snapshot come from the same Device and clock the
 	// checks saw.
