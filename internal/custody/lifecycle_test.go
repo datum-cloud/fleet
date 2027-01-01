@@ -106,93 +106,10 @@ func TestCustodyLostUnderARunningOperationKeepsItsAdmission(t *testing.T) {
 	}
 }
 
-// Such an operation may have to wait before it is decided. A phase never moves
-// back, so it waits in the phase it had, says what it waits for, and keeps its
-// record. Its end still shows that it may have run.
-func TestCustodyLostUnderAnOperationThatMustWaitKeepsItsAdmission(t *testing.T) {
-	e := startEnv(t)
-	for index, phase := range []ops.Phase{ops.PhaseAdmitted} {
-		// lost returns an operation whose custody was lost in the phase, and
-		// that waits because no site serves its Device.
-		lost := func(e *env, number int) (*inventory.Device, *DeviceTestStaffOperation, ops.OperationStatus) {
-			e.t.Helper()
-			device := e.verified(fmt.Sprintf("server-example-%d", number), uid(number), fmt.Sprintf("%064x", number))
-			operation := e.staffOp(device, "ok")
-			e.settle(device.Name)
-			if phase != ops.PhaseAdmitted {
-				if err := e.result(device.Name, phase, ""); err != nil {
-					e.t.Fatal(err)
-				}
-				e.settle(device.Name)
-			}
-			before := e.requirePhase(operation, phase, "")
-			e.sites.serve(device.Name, true)
-			e.lose(device.Name)
-			e.settle(device.Name)
-			after := e.requirePhase(operation, phase, ReasonDeviceUnplaced)
-			waiting := meta.FindStatusCondition(after.Conditions, ops.ConditionWaiting)
-			if waiting == nil || waiting.Reason != ReasonDeviceUnplaced || after.Message == "" || waiting.Message != after.Message {
-				e.t.Fatalf("status = %+v, want it to say what the operation waits for", after)
-			}
-			if !MayHaveRun(after) || after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
-				e.t.Fatalf("the wait records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
-			}
-			version := operation.ResourceVersion
-			e.settle(device.Name)
-			if e.status(operation); operation.ResourceVersion != version {
-				e.t.Fatal("a wait that did not change was written again")
-			}
-			return device, operation, before
-		}
-
-		t.Run(string(phase)+" until it expires", func(t *testing.T) {
-			e := e.sub(t)
-			device, operation, before := lost(e, 5600+index)
-			now := e.clock.Now()
-			e.clock.Advance(operation.CreationTimestamp.Add(DefaultStaffExpiry).Sub(now) + time.Second)
-			e.settle(device.Name)
-			e.clock.Advance(now.Sub(e.clock.Now()))
-			after := e.requirePhase(operation, ops.PhaseCancelled, ReasonExpired)
-			if !MayHaveRun(after) || after.Admission == nil || after.Admission.Fence != before.Admission.Fence || !after.AdmittedAt.Equal(before.AdmittedAt) {
-				t.Fatalf("the end records admission %+v at %v, not %+v at %v", after.Admission, after.AdmittedAt, before.Admission, before.AdmittedAt)
-			}
-		})
-
-		if phase != ops.PhaseAdmitted {
-			continue
-		}
-		t.Run(string(phase)+" until it is admitted again", func(t *testing.T) {
-			e := e.sub(t)
-			device, operation, _ := lost(e, 5610)
-			e.sites.serve(device.Name, false, testSite)
-			e.settle(device.Name)
-			if after := e.requirePhase(operation, ops.PhaseAdmitted, ""); len(after.Conditions) != 0 {
-				t.Fatalf("conditions after admission = %+v, want none", after.Conditions)
-			}
-			if err := e.result(device.Name, ops.PhaseSucceeded, `{"before":"Off","after":"On"}`); err != nil {
-				t.Fatal(err)
-			}
-			e.settle(device.Name)
-			e.requirePhase(operation, ops.PhaseSucceeded, "")
-		})
-	}
-}
-
-// dispatched admits the operation and reports that its site runs it.
-func (e *env) dispatched(device *inventory.Device, operation ops.Operation) ops.OperationStatus {
-	e.t.Helper()
-	e.settle(device.Name)
-	if err := e.result(device.Name, ops.PhaseDispatched, ""); err != nil {
-		e.t.Fatal(err)
-	}
-	e.settle(device.Name)
-	return e.requirePhase(operation, ops.PhaseDispatched, "")
-}
-
-// An operation that ran when its custody was lost is not sent again.
-// Custody holds the server for it until its own deadline, also while no site
-// serves its Device, and it then ends with its outcome unknown.
-func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
+// Custody is lost after an operation was admitted. Custody holds the server for it until its own deadline, whatever phase it had
+// and also while no site serves its Device, and it then ends with its outcome
+// unknown.
+func TestAnOperationIsHeldToItsDeadlineAfterCustodyIsLost(t *testing.T) {
 	e := startEnv(t)
 	n := 5600
 	fresh := func(e *env) *inventory.Device {
@@ -230,24 +147,26 @@ func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
 		}
 	}
 
-	for _, phase := range []ops.Phase{ops.PhaseDispatched, ops.PhaseVerifying} {
+	for _, phase := range []ops.Phase{ops.PhaseAdmitted, ops.PhaseDispatched, ops.PhaseVerifying} {
 		for name, served := range map[string]bool{"a site serves the Device": true, "no site serves the Device": false} {
 			t.Run(string(phase)+", "+name, func(t *testing.T) {
 				e := e.sub(t)
 				device := fresh(e)
 				operation := e.staffOp(device, "ok")
 				e.settle(device.Name)
-				if err := e.result(device.Name, phase, ""); err != nil {
-					t.Fatal(err)
+				if phase != ops.PhaseAdmitted {
+					if err := e.result(device.Name, phase, ""); err != nil {
+						t.Fatal(err)
+					}
+					e.settle(device.Name)
 				}
-				e.settle(device.Name)
 				before := e.requirePhase(operation, phase, "")
 				if !served {
 					e.sites.serve(device.Name, true)
 				}
 				e.lose(device.Name)
 				// A staff operation expires while it waits to be admitted. This
-				// one ran, so it does not.
+				// one was admitted, so it does not.
 				e.clock.Advance(DefaultStaffExpiry + time.Second)
 				e.settle(device.Name)
 				requireHeld(e, device, operation, before)
@@ -267,6 +186,69 @@ func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
 		}
 	}
 
+	// Custody is created held for service in the write that creates it, so no
+	// allocation claims the server before the operation is admitted to hold it.
+	t.Run("an allocation claims at once", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		operation := e.staffOp(device, "ok")
+		e.settle(device.Name)
+		before := e.requirePhase(operation, ops.PhaseAdmitted, "")
+		e.lose(device.Name)
+		if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if spec := e.custody(device.Name).Spec; spec.Holder.Type != ops.HolderService || spec.ActiveOperation != nil {
+			t.Fatalf("new custody = %+v, want it held for service with nothing active", spec)
+		}
+		if err := e.coord.Claim(e.ctx, device.Name, device.UID, "alloc-early"); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("an allocation claimed the server: %v", err)
+		}
+		e.settle(device.Name)
+		requireHeld(e, device, operation, before)
+	})
+
+	t.Run("the operation is deleted before it is held", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		operation := e.staffOp(device, "ok")
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+		e.lose(device.Name)
+		if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.admin.Delete(e.ctx, operation); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		if holder := e.custody(device.Name).Spec.Holder.Type; holder != ops.HolderNone {
+			t.Fatalf("the holder is %s, want none once nothing is left to hold for", holder)
+		}
+	})
+
+	t.Run("the Device is deleted before it is held", func(t *testing.T) {
+		e := e.sub(t)
+		device := fresh(e)
+		operation := e.staffOp(device, "ok")
+		e.settle(device.Name)
+		e.requirePhase(operation, ops.PhaseAdmitted, "")
+		e.lose(device.Name)
+		if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+		if spec := e.custody(device.Name).Spec; spec.Holder.Type != ops.HolderService || spec.ActiveOperation != nil {
+			t.Fatalf("new custody = %+v, want it held for service with nothing active", spec)
+		}
+		if err := e.admin.Delete(e.ctx, device); err != nil {
+			t.Fatal(err)
+		}
+		e.settle(device.Name)
+		if err := e.admin.Get(e.ctx, client.ObjectKeyFromObject(device), &ops.DeviceCustody{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("custody of a deleted Device = %v, want it gone", err)
+		}
+	})
+
 	t.Run("its allocation is being released", func(t *testing.T) {
 		e := e.sub(t)
 		device := fresh(e)
@@ -275,7 +257,8 @@ func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
 			t.Fatal(err)
 		}
 		operation := e.providerOp(device, allocation.Name, "ok")
-		before := e.dispatched(device, operation)
+		e.settle(device.Name)
+		before := e.requirePhase(operation, ops.PhaseAdmitted, "")
 		allocation.Status.Phase = metal.AllocationReleasing
 		if err := e.admin.Status().Update(e.ctx, allocation); err != nil {
 			t.Fatal(err)
@@ -297,7 +280,8 @@ func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
 			t.Fatal(err)
 		}
 		operation := e.providerOp(device, allocation.Name, "ok")
-		before := e.dispatched(device, operation)
+		e.settle(device.Name)
+		before := e.requirePhase(operation, ops.PhaseAdmitted, "")
 		next := e.providerOp(device, allocation.Name, "next")
 		e.settle(device.Name)
 		e.lose(device.Name)
@@ -332,6 +316,38 @@ func TestAnOperationThatRanIsNotSentAgainAfterItsCustodyWasLost(t *testing.T) {
 			t.Fatalf("status = %+v, want it to say what it waits for and keep its admission", after)
 		}
 	})
+}
+
+// The coordinator records an admission in the operation before custody names it,
+// and delivers nothing before the status says Admitted. An operation that does
+// not say so yet was handed to no site, so it is still sent.
+func TestAnOperationThatNeverReadAdmittedIsStillSent(t *testing.T) {
+	e := startEnv(t)
+	device := e.verified("server-example-057", uid(57), testKeyA)
+	operation := e.staffOp(device, "ok")
+	for range 10 {
+		if e.custody(device.Name).Spec.ActiveOperation != nil {
+			break
+		}
+		if _, err := e.coord.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status := e.status(operation); status.Admission == nil || status.AdmittedAt != nil || status.Phase.Running() {
+		t.Fatalf("status = %+v, want only the record of the admission", status)
+	}
+	e.lose(device.Name)
+	e.settle(device.Name)
+	status := e.requirePhase(operation, ops.PhaseAdmitted, "")
+	active := e.custody(device.Name).Spec.ActiveOperation
+	if active == nil || status.Fence != active.Fence || LostRun(&status, *active) {
+		t.Fatalf("status = %+v and active = %+v, want an admission that is delivered", status, active)
+	}
+	if err := e.result(device.Name, ops.PhaseSucceeded, `{"before":"Off","after":"On"}`); err != nil {
+		t.Fatal(err)
+	}
+	e.settle(device.Name)
+	e.requirePhase(operation, ops.PhaseSucceeded, "")
 }
 
 // The admission record is written before the custody update that admits. When

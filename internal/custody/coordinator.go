@@ -209,9 +209,11 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 		return Outcome{}, err
 	}
 	// Custody whose Device is gone, or whose holder is Retired, has nothing
-	// left to protect once no operation runs.
+	// left to protect once no operation runs. A service hold with nothing active
+	// was created for an operation that the coordinator no longer decides once
+	// the Device is gone.
 	holder := custody.Spec.Holder.Type
-	done := custody.Spec.ActiveOperation == nil && (holder == ops.HolderRetired || (device == nil && holder == ops.HolderNone))
+	done := custody.Spec.ActiveOperation == nil && (holder == ops.HolderRetired || (device == nil && (holder == ops.HolderNone || holder == ops.HolderService)))
 	// Deleting custody only removes the finalizer once it is done. Until
 	// then custody keeps working, so deadlines still pass.
 	//
@@ -293,7 +295,10 @@ func (c *Coordinator) Reconcile(ctx context.Context, name string) (Outcome, erro
 }
 
 // create makes missing custody for a Device. A Device no allocation names
-// is held by nobody and usable at once. Custody lost under an allocation
+// is held by nobody and usable at once, unless an operation that was admitted
+// for it with no allocation has not ended. It is then created held for service,
+// so no allocation claims the server before the next pass admits that operation
+// again to hold it. Custody lost under an allocation
 // that is not Released is created held for that allocation, so the server
 // is never offered again before its release wiped it: a releasing
 // allocation gets the Release holder with every gate open. Admission raises
@@ -311,6 +316,18 @@ func (c *Coordinator) create(ctx context.Context, device *inventory.Device) (Out
 	custody := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: device.Namespace, Finalizers: []string{ops.CustodyFinalizer}},
 		Spec: ops.DeviceCustodySpec{DeviceRef: ops.DeviceReference{Name: device.Name}, Holder: holder, Held: held}}
 	setDeviceUID(custody, device)
+	if holder.Type == ops.HolderNone {
+		candidates, err := c.candidates(ctx, custody)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if slices.ContainsFunc(candidates, func(candidate candidate) bool {
+			operation := candidate.operation
+			return ranBefore(operation.OperationStatus()) && operation.Envelope().Authority.AllocationRef == nil && operation.GetLabels()[ops.LabelDeviceUID] == string(device.UID)
+		}) {
+			custody.Spec.Holder = ops.Holder{Type: ops.HolderService}
+		}
+	}
 	if err := c.Client.Create(ctx, custody); err != nil && !apierrors.IsAlreadyExists(err) {
 		return Outcome{}, err
 	}
@@ -415,6 +432,17 @@ func (c *Coordinator) settleHolder(ctx context.Context, custody *ops.DeviceCusto
 	spec := &custody.Spec
 	if spec.ActiveOperation != nil {
 		return Outcome{}, nil
+	}
+	// Custody created again for an operation that was admitted before is held
+	// for service with nothing active. It is not freed before that operation.
+	if spec.Holder.Type == ops.HolderService {
+		candidates, err := c.candidates(ctx, custody)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if outcome, err := c.holdLostRun(ctx, custody, device, candidates); err != nil || outcome.Changed {
+			return outcome, err
+		}
 	}
 	switch {
 	case spec.Holder.Type == ops.HolderService,
@@ -572,22 +600,27 @@ func (c *Coordinator) copyStatus(ctx context.Context, custody *ops.DeviceCustody
 	return c.writeStatus(ctx, operation, want)
 }
 
-const heldForLostRun = "Fleet lost its custody record while a site ran the operation, so what it did is unknown and it is not sent again; the server stays in use until the operation's deadline, and a stop cannot end it earlier"
+const heldForLostRun = "Fleet lost its custody record after the operation was admitted, so what it did is unknown and it is not sent again; the server stays in use until the operation's deadline, and a stop cannot end it earlier"
 
 // LostRun reports whether the operation ran under an earlier admission, whose
-// custody was lost, than the one custody records now. Its status is in a later
-// phase than custody's copy of it: custody is written before the status, so
-// nothing else leaves them apart. It is never delivered for the new admission,
+// custody was lost, than the one custody records now. Its status says that it
+// was admitted, at another fence or in a later phase than custody does: custody
+// is written before the status, so nothing else leaves them apart. Nothing is
+// delivered before the status says so, and a site may have taken the operation
+// since. It is never delivered for the new admission,
 // nor is a stop of it, because no site ran that admission. The admission only
 // holds the server until the deadline.
 func LostRun(status *ops.OperationStatus, active ops.ActiveOperation) bool {
-	return status.Phase.Running() && progressRank(status.Phase) > progressRank(active.Phase)
+	return status.Phase.Running() && (status.Fence != active.Fence || progressRank(status.Phase) > progressRank(active.Phase))
 }
 
 // ranBefore reports whether the status of an operation that custody does not
-// name shows that a site ran it, so its custody was lost.
+// name shows that its admission was delivered or could have been, so its custody
+// was lost. The status takes a running phase before the first delivery, and the
+// API never moves it back, so any other phase shows that no site was handed the
+// operation, also when it holds the record of an admission.
 func ranBefore(status *ops.OperationStatus) bool {
-	return status.Phase.Running() && status.Phase != ops.PhaseAdmitted
+	return status.Phase.Running()
 }
 
 // lostRunStatus is the status of an operation whose run lost its custody. It
@@ -1012,17 +1045,11 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 	if fresh.ResourceVersion != custody.ResourceVersion {
 		return Outcome{Changed: true}, nil
 	}
-	// An operation that ran when its custody was lost comes before every other
+	// An operation that was admitted when its custody was lost comes before every other
 	// one: a site may still run it, so nothing else takes the server until its
 	// deadline.
-	for _, candidate := range candidates {
-		if operation := candidate.operation; ranBefore(operation.OperationStatus()) && c.holdsLostRun(candidate.kind, operation, custody, device) {
-			d := decision{site: c.onlySite(device)}
-			d.row, _ = c.rowFor(candidate.kind, operation, custody)
-			outcome, err := c.admitOne(ctx, custody, device, candidate.kind, operation, d)
-			outcome.Changed = true
-			return outcome, err
-		}
+	if outcome, err := c.holdLostRun(ctx, custody, device, candidates); err != nil || outcome.Changed {
+		return outcome, err
 	}
 	superseded := c.superseded(candidates, custody)
 	var ahead *queuedAhead
@@ -1062,18 +1089,34 @@ func (c *Coordinator) admit(ctx context.Context, custody *ops.DeviceCustody, dev
 	return result, nil
 }
 
+// holdLostRun admits the oldest candidate whose custody was lost and that
+// custody can hold the server for. It reports no change when there is none.
+func (c *Coordinator) holdLostRun(ctx context.Context, custody *ops.DeviceCustody, device *inventory.Device, candidates []candidate) (Outcome, error) {
+	for _, candidate := range candidates {
+		if operation := candidate.operation; ranBefore(operation.OperationStatus()) && c.holdsLostRun(candidate.kind, operation, custody, device) {
+			d := decision{site: c.onlySite(device)}
+			d.row, _ = c.rowFor(candidate.kind, operation, custody)
+			outcome, err := c.admitOne(ctx, custody, device, candidate.kind, operation, d)
+			outcome.Changed = true
+			return outcome, err
+		}
+	}
+	return Outcome{}, nil
+}
+
 // holdsLostRun reports whether custody can hold the server for an operation
-// that ran when its custody was lost: nothing else runs, the Device is the one
-// it was made for, and the holder admits it, or is its own allocation, whose
-// release waits for it. No other admission check applies, because nothing is
-// sent. Any other such operation is decided as usual.
+// that was admitted when its custody was lost: nothing else runs, the Device is
+// the one it was made for, and the holder admits it, is its own allocation,
+// whose release waits for it, or is the service hold custody was created with.
+// No other admission check applies, because nothing is sent. Any other such
+// operation is decided as usual.
 func (c *Coordinator) holdsLostRun(kind *Kind, operation ops.Operation, custody *ops.DeviceCustody, device *inventory.Device) bool {
 	if custody.Spec.ActiveOperation != nil || operation.GetLabels()[ops.LabelDeviceUID] != string(device.UID) {
 		return false
 	}
 	_, admits := c.rowFor(kind, operation, custody)
 	own, holder := operation.Envelope().Authority.AllocationRef, custody.Spec.Holder.AllocationRef
-	return admits || (own != nil && holder != nil && own.Name == holder.Name)
+	return admits || (own != nil && holder != nil && own.Name == holder.Name) || (own == nil && custody.Spec.Holder.Type == ops.HolderService)
 }
 
 // superseded returns pending operations replaced by a newer one of the same
@@ -1486,7 +1529,7 @@ func (c *Coordinator) admitOne(ctx context.Context, custody *ops.DeviceCustody, 
 	}
 	deadlineAt := metav1.NewTime(now.Add(deadline))
 	recorded := snapshot(kind, operation, device, d.extra)
-	// An operation that ran when its custody was lost is not delivered again.
+	// An operation that was admitted when its custody was lost is not sent again.
 	// Its new admission takes a fence the run never had, so no late result
 	// counts, keeps what the run was given, and holds the server until the
 	// run's own deadline.
