@@ -398,7 +398,8 @@ update). A retry finds the same allocation by its name.
 - **Lost custody.** An `Active` allocation that no longer holds its Device is
   not repaired. The allocator returns `ErrCustodyLost`, the Machine reports
   `Pending` with reason `CustodyLost`. Once its release is asked for, or its
-  project departed, staff [recover it](#staff-recovery-of-a-stranded-server).
+  project departed, staff [recover it](#staff-recovery-of-a-stranded-server). If
+  its Device is gone too, its release [ends by itself](#a-release-without-custody).
 - **Installation.** The `DeviceInstallation` is named from the allocation and the
   Installation UID, which its `fleet.datumapis.com/installation-uid` label
   records. Its predecessor must be the Machine's current installation, and no
@@ -435,9 +436,35 @@ update). A retry finds the same allocation by its name.
   | `NoWipeMethod` | The site offers no network boot, so no wipe can be made, whatever the drives | The site offers it |
   | `DriveMissing`, `DriveUncovered` | Discovery does not report a drive, or no method covers it. The release waits ten minutes, then makes wipes anyway, which fail | The drive can be cleaned again, or the reason becomes `WipeFailed` |
   | `NoDriveToWipe` | The plan covers no drive, so a wipe would prove nothing | Discovery reports a drive again |
-  | `CustodyLost` | Custody no longer names an `Active` allocation | Custody names the allocation again, or a reclaim is cancelled |
+  | `CustodyLost` | Custody no longer names an `Active` allocation, and its Device exists | Custody names the allocation again, or a reclaim is cancelled |
+  | `CustodyLost`, on a `Releasing` or `Released` allocation | Custody and the Device were both gone once a release was asked for. The release [ends by itself](#a-release-without-custody) | Nothing. It stays, because nothing shows that the server was cleaned |
   | `DeviceRecreated` | The Device was deleted and recorded again, so it is not shown to be the server the allocation held | Nothing |
   | `ReleaseUnproven` | An operation was admitted on a server bound allocation-only, which no wipe cleans | Staff resolve the server |
+
+  <a id="a-release-without-custody"></a>
+  **A release that lost its custody.** A `Releasing` allocation that custody does
+  not name has normally had its Device returned, after each gate closed. Custody
+  that is missing, or that is for the Device as it was recorded again, does not
+  show that:
+
+  - While the Device exists, the release waits and gives up nothing. The
+    coordinator creates custody again on its next pass, held for the release with
+    each gate open, and the release goes on. Each try that still waits is logged.
+  - Once the Device is gone or recorded again, no custody for the allocation comes
+    back, and no wipe can be made. Unless the release's wipe had succeeded, it
+    records `CustodyLost`. It returns the interfaces and the quota, keeps each boot
+    claim whose operation may still run until that operation's own deadline plus
+    the clock skew, and then becomes `Released`. The condition stays. The
+    `Released` allocation still records that the server was used.
+
+  An `Active` allocation whose release is asked for ends the same way once its
+  Device is gone or recorded again: its Machine is deleted or gone, or its server
+  is reclaimed. With no release asked for, it stays as it is, and its Machine
+  reports `CustodyLost`. While the Device exists, the release stops with
+  `CustodyLost` until custody names the allocation again.
+
+  `TestAReleaseWhoseCustodyIsLost` and
+  `TestAnActiveAllocationEndsOnceItsDeviceIsGone` cover it.
 
   A release never uses a cleaning method that its pinned policy does not name.
   When a drive is behind a RAID controller and the pinned policy has a method
@@ -2155,7 +2182,10 @@ person.
   after it was admitted, without proof that nothing ran, keeps its boot
   address and boot NIC claims until a later operation on the Device
   succeeds, which proves every earlier DHCP reservation withdrawn.
-  `TestAnUnconfirmedWithdrawalKeepsItsBootClaims` covers it.
+  `TestAnUnconfirmedWithdrawalKeepsItsBootClaims` covers it. Missing custody
+  shows no such success, so the claims then stay until the failed operation's own
+  deadline, plus the clock skew.
+  `TestBootClaimsOutliveCustodyOfAnUnconfirmedWithdrawal` covers it.
 - **Staff recovery of a stranded server.** <a id="staff-recovery-of-a-stranded-server"></a>
   A `DeviceReleaseRecovery` is a staff request, like an `AssetNote` is a
   record: custody never admits it as an operation, and the release controller

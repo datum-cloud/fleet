@@ -11,6 +11,7 @@ import (
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
@@ -75,6 +76,7 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		}
 	}
 	if !ours {
+		lost := false
 		switch {
 		case allocation.Status.Phase != fleetv1.AllocationActive && allocation.Status.Phase != fleetv1.AllocationReleasing:
 			// The allocation never held the Device: nothing ran under it.
@@ -99,11 +101,50 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 				return a.released(ctx, allocation)
 			}
 		case allocation.Status.Phase == fleetv1.AllocationReleasing:
-			// Custody returned the Device after every gate closed.
+			// Custody returned the Device after every gate closed, unless it
+			// was lost. The release then waits for the coordinator to create it
+			// again, or ends because there is no Device to hold.
+			standing, err := a.standingWithoutCustody(ctx, state, allocation)
+			if err != nil {
+				return false, err
+			}
+			if standing == custodyAwaited {
+				log.FromContext(ctx).Info("the release waits for the coordinator to create custody again", "allocation", allocation.Name, "device", allocation.Spec.DeviceRef.Name)
+				return false, nil
+			}
+			if standing == deviceGone {
+				cleaned, err := a.wiped(ctx, allocation)
+				if err != nil {
+					return false, err
+				}
+				lost = !cleaned
+			}
 		default:
 			// Custody no longer names an Active allocation, so nothing
-			// shows its server was cleaned. The release reports it.
+			// shows its server was cleaned. The release reports it, and ends
+			// only when there is no Device that custody could name again.
+			standing, err := a.standingWithoutCustody(ctx, state, allocation)
+			if err != nil {
+				return false, err
+			}
+			if standing == deviceGone {
+				lost = true
+				break
+			}
 			return false, a.stopped(ctx, allocation, custody.ReasonCustodyLost, "custody no longer names the allocation, so nothing shows that its server was cleaned", ErrCustodyLost)
+		}
+		if lost {
+			// Nothing will close the gates now, so the release does what they
+			// stand for and records that nothing shows the server cleaned.
+			if err := a.stopped(ctx, allocation, custody.ReasonCustodyLost, releaseLostCustody, ErrCustodyLost); !ReleaseStopped(err) {
+				return false, err
+			}
+			if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleasing); err != nil {
+				return false, err
+			}
+			if gone, err := a.releaseNetwork(ctx, allocation); err != nil || !gone {
+				return false, err
+			}
 		}
 		if err := a.releaseQuota(ctx, allocation, machine); err != nil {
 			return false, err
@@ -114,7 +155,9 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 		if holds, err := a.beforeEnd(ctx, allocation); err != nil || holds {
 			return false, err
 		}
-		apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
+		if !lost {
+			apiMeta.RemoveStatusCondition(&allocation.Status.Conditions, ConditionCleaning)
+		}
 		if err := a.setPhase(ctx, allocation, fleetv1.AllocationReleased); err != nil {
 			return false, err
 		}
@@ -180,6 +223,67 @@ func (a *Allocator) Release(ctx context.Context, allocation *fleetv1.MachineAllo
 	return false, nil
 }
 
+const releaseLostCustody = "Fleet lost its custody record and the Device is gone, so nothing shows that the server was cleaned"
+
+// custodyStanding is what it means that custody does not name an allocation.
+type custodyStanding int
+
+const (
+	// custodyReturned: custody of the allocation's own Device exists.
+	custodyReturned custodyStanding = iota
+	// custodyAwaited: custody is missing and the Device exists, so the
+	// coordinator creates custody again, held for the allocation.
+	custodyAwaited
+	// deviceGone: the Device is gone, or recorded again, and no custody for the
+	// allocation can come back.
+	deviceGone
+)
+
+// standingWithoutCustody reads the Device to tell why custody, as state was
+// read, does not name the allocation. Reads go to the API server, so a Device
+// that is not found is gone.
+func (a *Allocator) standingWithoutCustody(ctx context.Context, state *ops.DeviceCustody, allocation *fleetv1.MachineAllocation) (custodyStanding, error) {
+	incarnation := allocation.Labels[fleetv1.LabelDeviceUID]
+	if state.UID != "" && (incarnation == "" || state.Labels[ops.LabelDeviceUID] == incarnation) {
+		return custodyReturned, nil
+	}
+	device := &inventory.Device{}
+	err := a.Provider.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Spec.DeviceRef.Name}, device)
+	switch {
+	case apierrors.IsNotFound(err):
+		return deviceGone, nil
+	case err != nil:
+		return custodyReturned, err
+	case incarnation != "" && string(device.UID) != incarnation:
+		return deviceGone, nil
+	case state.UID == "":
+		return custodyAwaited, nil
+	}
+	return custodyReturned, nil
+}
+
+// wiped reports whether the allocation's release wipe succeeded and shows its
+// server clean.
+func (a *Allocator) wiped(ctx context.Context, allocation *fleetv1.MachineAllocation) (bool, error) {
+	if allocation.Status.Wipe == nil {
+		return false, nil
+	}
+	wipe := &ops.DeviceWipe{}
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: allocation.Status.Wipe.Name}, wipe); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return wipe.Status.Phase == ops.PhaseSucceeded && a.wipeUnproven(allocation, wipe) == nil, nil
+}
+
+// wipeUnproven is why the evidence of a succeeded release wipe does not show
+// that the allocation's server is clean, or nil.
+func (a *Allocator) wipeUnproven(allocation *fleetv1.MachineAllocation, wipe *ops.DeviceWipe) error {
+	if allocation.Spec.HTTPSInstall == nil && !(a.PhysicalHTTPS && allocation.Spec.Adopted()) {
+		return nil
+	}
+	return custody.PhysicalWipeProven(wipe, wipe.Status.Evidence)
+}
+
 // beforeEnd reads custody just before a release ends and reports whether the
 // allocation holds the Device after all, because a claim made from an earlier
 // read of the allocation landed since the release began. The release then goes
@@ -217,7 +321,8 @@ func (a *Allocator) released(ctx context.Context, allocation *fleetv1.MachineAll
 // removed only once its release is verified. An operation that has not
 // ended keeps its claim, and so does one not yet created. With all, it
 // deletes every claim: the Device left the allocation, so no operation of
-// it can still be created.
+// it can still be created. When custody was lost, nothing shows that the
+// operations are over, so a claim then stays until its operation's deadline.
 func (a *Allocator) releaseBootAddresses(ctx context.Context, allocation *fleetv1.MachineAllocation, all bool) (bool, error) {
 	return a.releaseClaims(ctx, allocationRecord{a, allocation}, all, slices.Concat(a.installRequesters(), a.wipeRequesters()))
 }
@@ -272,7 +377,14 @@ func (a *Allocator) releaseClaims(ctx context.Context, record claimRecord, all b
 		}
 		for _, name := range operations {
 			recordOnly := false
-			if !all {
+			if all {
+				if serves, err := a.mayStillServe(ctx, pair, record.device(), name); err != nil {
+					return false, err
+				} else if serves {
+					none = false
+					continue
+				}
+			} else {
 				operation := pair.new()
 				err := pair.api.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, operation)
 				switch {
@@ -357,18 +469,50 @@ func (a *Allocator) releaseClaims(ctx context.Context, record claimRecord, all b
 // operation on the Device has succeeded since. A success proves every
 // earlier reservation for the Device withdrawn. Until then the operation
 // keeps its boot address and boot NIC claims, so no DHCP instance serves an
-// address that was handed to someone else.
+// address that was handed to someone else. Missing custody shows no success, so
+// the claims then stay until the operation's own deadline.
 func (a *Allocator) unwithdrawn(ctx context.Context, device string, operation ops.Operation) (bool, error) {
 	status := operation.OperationStatus()
 	if !custody.Unproven(*status) {
 		return false, nil
 	}
 	state := &ops.DeviceCustody{}
-	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); err != nil {
-		return false, client.IgnoreNotFound(err)
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); apierrors.IsNotFound(err) {
+		return a.beforeDeadline(*status), nil
+	} else if err != nil {
+		return false, err
 	}
 	last := state.Spec.LastResult
 	return last == nil || last.Phase != ops.PhaseSucceeded || last.Fence <= status.Fence, nil
+}
+
+// beforeDeadline reports whether a site may still work on the operation, going
+// by the deadline its admission recorded and the clock skew.
+func (a *Allocator) beforeDeadline(status ops.OperationStatus) bool {
+	return status.Deadline != nil && a.now().Before(status.Deadline.Add(a.Custody.SkewMargin()))
+}
+
+// mayStillServe reports an operation whose boot reservation may still be served
+// although its allocation no longer holds the Device. Custody of the operation's
+// own Device returned the Device only after the operation was over. When that
+// custody is missing, or is for the Device as it was recorded again, an operation
+// that has not ended, or that ended without proof, counts until its deadline.
+func (a *Allocator) mayStillServe(ctx context.Context, pair claimRequester, device, name string) (bool, error) {
+	operation := pair.new()
+	if err := pair.api.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: name}, operation); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	status := operation.OperationStatus()
+	if !status.Phase.Running() && !custody.Unproven(*status) || !a.beforeDeadline(*status) {
+		return false, nil
+	}
+	state := &ops.DeviceCustody{}
+	if err := a.Releaser.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: device}, state); apierrors.IsNotFound(err) {
+		return true, nil
+	} else if err != nil {
+		return false, err
+	}
+	return state.Labels[ops.LabelDeviceUID] != operation.GetLabels()[ops.LabelDeviceUID], nil
 }
 
 func (a *Allocator) releaseQuota(ctx context.Context, _ *fleetv1.MachineAllocation, machine Machine) error {
@@ -516,10 +660,8 @@ func (a *Allocator) clean(ctx context.Context, state *ops.DeviceCustody, allocat
 	}
 	switch wipe.Status.Phase {
 	case ops.PhaseSucceeded:
-		if allocation.Spec.HTTPSInstall != nil || (a.PhysicalHTTPS && allocation.Spec.Adopted()) {
-			if err := custody.PhysicalWipeProven(wipe, wipe.Status.Evidence); err != nil {
-				return false, a.stopped(ctx, allocation, custody.ReasonWipeUnproven, fmt.Sprintf("wipe %s: %v", wipe.Name, err), fmt.Errorf("%w: %v", ErrWipeFailed, err))
-			}
+		if err := a.wipeUnproven(allocation, wipe); err != nil {
+			return false, a.stopped(ctx, allocation, custody.ReasonWipeUnproven, fmt.Sprintf("wipe %s: %v", wipe.Name, err), fmt.Errorf("%w: %v", ErrWipeFailed, err))
 		}
 		return true, nil
 	case ops.PhaseFailed, ops.PhaseCancelled:
