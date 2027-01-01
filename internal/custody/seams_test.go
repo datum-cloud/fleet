@@ -268,7 +268,9 @@ func TestCapacityProjection(t *testing.T) {
 		"wipe proof ended": {func(in *CapacityInputs) {
 			in.Custody = &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, WipeProof: &ops.WipeProof{Wipe: "wipe", Fence: 1, Ended: "a drive moved"}}
 		}, 2, "WipeProofEnded", metav1.ConditionFalse},
-		"still allocated": {func(in *CapacityInputs) { in.Occupant = "alloc-active" }, 2, "StillAllocated", metav1.ConditionFalse},
+		"still allocated":                       {func(in *CapacityInputs) { in.Occupant = "alloc-active" }, 2, "StillAllocated", metav1.ConditionFalse},
+		"an earlier record's operation may run": {func(in *CapacityInputs) { in.EarlierRun = "until then" }, 2, ReasonOperationInProgress, metav1.ConditionFalse},
+		"earlier records' operations unread":    {func(in *CapacityInputs) { in.EarlierRunsUnknown = true }, 2, ReasonEarlierWorkUnknown, metav1.ConditionUnknown},
 		"used, never wiped": {func(in *CapacityInputs) {
 			in.InstallsNeedWipe, in.Custody = true, &ops.DeviceCustodySpec{Holder: ops.Holder{Type: ops.HolderNone}, Held: &ops.HeldServer{Allocation: "alloc-earlier"}}
 		}, 2, "WipeRequired", metav1.ConditionFalse},

@@ -124,7 +124,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		allocationOnly = func(name string) bool { _, ok := enrollment[namespace+"/"+name]; return !ok }
 	}
 	projector := &capacity.Projector{Reader: projectorClient, Writer: projectorClient, Namespace: namespace, Cleaning: capacity.Policies(projectorClient, namespace),
-		PhysicalHTTPS: physicalHTTPS, AllocationOnly: allocationOnly}
+		PhysicalHTTPS: physicalHTTPS, AllocationOnly: allocationOnly, EarlierRuns: coordinator.CachedEarlierRuns}
 	// Only where the manager binds servers does a release free them, so
 	// only there is a server its site cannot wipe withheld.
 	if flags.syntheticStaging || flags.physicalLifecycle {
@@ -151,7 +151,7 @@ func providerCustody(ctx context.Context, scheme *runtime.Scheme, providerConfig
 		Releaser: releaseClient, ReleaseCreator: releaseCreator,
 		Custody: coordinator, Namespace: namespace,
 		PhysicalHTTPS: physicalHTTPS,
-		Capacity:      &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace)},
+		Capacity:      &capacity.Projector{Reader: provider, Namespace: namespace, Cleaning: capacity.Policies(provider, namespace), EarlierRuns: coordinator.CachedEarlierRuns},
 		Sites:         sites,
 	}
 	if !flags.syntheticStaging {

@@ -531,6 +531,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   NoReleaseWipe: 'Site does not wipe',
   DrivesNotErasable: 'Site cannot erase drives',
   StillAllocated: 'Still allocated',
+  OperationInProgress: 'Earlier work running',
   // Why a server a customer let go, or lost, stays held.
   WaitingForDrive: 'Waiting for a drive',
   WipeFailed: 'Wipe failed',
@@ -551,6 +552,7 @@ export const HEALTH_REASON_WORDS: Record<string, string> = {
   CleaningPolicyUnresolved: 'Cleaning policy missing',
   CleaningPolicyUnknown: 'Cleaning policy unchecked',
   ReleaseWipeUnknown: 'Site wipe unchecked',
+  EarlierWorkUnknown: 'Earlier work unchecked',
   // The list's own, when no current summary was read.
   IdentityNotChecked: 'Identity not checked',
   DiscoveryStale: 'Discovery stale',

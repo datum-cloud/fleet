@@ -123,6 +123,12 @@ type Projector struct {
 	Sites          custody.Sites
 	AllocationOnly func(device string) bool
 	Now            func() time.Time
+	// EarlierRuns reads the operations that may still run on a server under
+	// another record of it. The coordinator provides it, because the projector's
+	// own identity may not read operations. Nil withholds nothing for them, and
+	// custody then still refuses the claim. A failed read leaves the capacity it
+	// decides Unknown, never Available.
+	EarlierRuns func(context.Context) (*custody.EarlierRuns, error)
 }
 
 func (p *Projector) now() time.Time {
@@ -203,6 +209,14 @@ func (p *Projector) inputs(ctx context.Context, capacity *metal.MachineCapacity)
 	if !in.AllocationsUnreadable {
 		if in.Occupant, err = custody.Occupant(ctx, p.Reader, device); err != nil {
 			return in, err
+		}
+	}
+	if p.EarlierRuns != nil && in.Custody != nil && in.Custody.Holder.Type == ops.HolderNone && in.Custody.ActiveOperation == nil {
+		runs, err := p.EarlierRuns(ctx)
+		if err != nil {
+			in.EarlierRunsUnknown = true
+		} else if earlier := runs.For(device, p.now()); earlier != nil {
+			in.EarlierRun = earlier.String()
 		}
 	}
 	in.InstallsNeedWipe = p.PhysicalHTTPS && capacity.Spec.HTTPSInstall != nil
@@ -427,7 +441,16 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 		return err
 	}
 	pass := p.Snapshot()
-	var failed error
+	var failed, unread error
+	if read := pass.EarlierRuns; read != nil {
+		pass.EarlierRuns = func(ctx context.Context) (*custody.EarlierRuns, error) {
+			runs, err := read(ctx)
+			if err != nil {
+				unread = fmt.Errorf("the operations that may still run could not be read: %w", err)
+			}
+			return runs, err
+		}
+	}
 	var slotless []string
 	for index := range capacities.Items {
 		if !capacities.Items[index].Spec.HasSlot() {
@@ -447,7 +470,7 @@ func (p *Projector) ProjectAll(ctx context.Context) error {
 			failed = errors.Join(failed, fmt.Errorf("%s: %w", capacities.Items[index].Name, err))
 		}
 	}
-	return failed
+	return errors.Join(failed, unread)
 }
 
 // hardware converts inspected hardware to the MachineCapacity shape.
@@ -484,6 +507,9 @@ func (p *Projector) Offer(ctx context.Context, capacity *metal.MachineCapacity) 
 	if available := apiMeta.FindStatusCondition(projection.Conditions, custody.ConditionAvailable); available != nil && available.Reason == "CleaningPolicyUnresolved" {
 		return false, metal.Hardware{}, fmt.Errorf("%w: %s", ErrUnresolved, capacity.Spec.CleaningPolicyRef.Name)
 	}
+	if available := apiMeta.FindStatusCondition(projection.Conditions, custody.ConditionAvailable); available != nil && available.Reason == custody.ReasonEarlierWorkUnknown {
+		return false, metal.Hardware{}, errors.New(available.Message)
+	}
 	return projection.Available(), hardware(projection.Hardware), nil
 }
 
@@ -503,6 +529,15 @@ func (p *Projector) Pass() func(context.Context, *metal.MachineCapacity) (bool, 
 func (p *Projector) Snapshot() *Projector {
 	q := *p
 	q.Reader = &snapshot{Reader: p.Reader, lists: map[string]client.ObjectList{}}
+	if p.EarlierRuns != nil {
+		var once sync.Once
+		var runs *custody.EarlierRuns
+		var err error
+		q.EarlierRuns = func(ctx context.Context) (*custody.EarlierRuns, error) {
+			once.Do(func() { runs, err = p.EarlierRuns(ctx) })
+			return runs, err
+		}
+	}
 	return &q
 }
 

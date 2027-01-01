@@ -39,6 +39,10 @@ const ReasonPlanChanged = "PlanChanged"
 // BMC key is not what its latest commissioning recorded.
 const ReasonIdentityChanged = "IdentityChanged"
 
+// ReasonEarlierWorkUnknown is the Available reason when the operations admitted
+// for other records of the server could not be read. Available is then Unknown.
+const ReasonEarlierWorkUnknown = "EarlierWorkUnknown"
+
 // CleaningState is what the cleaning policy owner said about a capacity's
 // cleaning policy reference.
 type CleaningState string
@@ -128,6 +132,12 @@ type CapacityInputs struct {
 	// incarnation, or "". The allocator and custody give the server to nobody
 	// else while there is one.
 	Occupant string
+	// EarlierRun, when not empty, is the operation admitted for another record
+	// of the server that may still run, and until when. Custody refuses a claim
+	// until then.
+	EarlierRun string
+	// EarlierRunsUnknown is true when those operations could not be read.
+	EarlierRunsUnknown bool
 	// InstallsNeedWipe is true when the capacity is given only to customers who
 	// install on it. The allocator refuses each of them a used server that no
 	// verified wipe shows clean.
@@ -231,6 +241,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "Held", "the holder is "+string(custody.Holder.Type))
 	case in.Occupant != "":
 		available = no(ConditionAvailable, "StillAllocated", "custody has no holder, but allocation "+in.Occupant+" still names the server")
+	case in.EarlierRun != "":
+		available = no(ConditionAvailable, ReasonOperationInProgress, in.EarlierRun)
 	case in.ExternalWorkload:
 		available = no(ConditionAvailable, ReasonExternalWorkload, "the Device records a running workload that Fleet did not install")
 	case unproven(custody) != "":
@@ -247,6 +259,8 @@ func ProjectCapacity(in CapacityInputs) CapacityProjection {
 		available = no(ConditionAvailable, "CleaningPolicyUnresolved", "the cleaning policy reference does not resolve")
 	case in.InstallsNeedWipe && custody.Held != nil && !wiped(custody):
 		available = no(ConditionAvailable, "WipeRequired", "an allocation held the server before, and no verified wipe since is its latest operation")
+	case in.EarlierRunsUnknown:
+		available = condition(ConditionAvailable, metav1.ConditionUnknown, ReasonEarlierWorkUnknown, "whether an operation admitted for an earlier record of the server may still run could not be read")
 	case in.ReleaseWipeUnknown:
 		available = condition(ConditionAvailable, metav1.ConditionUnknown, ReasonReleaseWipeUnknown, "a site serving the server could not be asked what its release wipe erases")
 	case in.NoReleaseWipe:
