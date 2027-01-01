@@ -230,8 +230,10 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 	} else if record != "" {
 		return refuseWipeRequest(WipeRequestNotFree, "%s shows the server may be in a customer's use", record)
 	}
-	if last := custody.CurrentResult(&state.Spec); last != nil && custody.CurrentProof(&state.Spec, last.Name, last.Fence) == nil {
-		return refuseWipeRequest(WipeRequestAlreadyWiped, "wipe %s already proves the server clean", last.Name)
+	if wipe, err := a.alreadyWiped(ctx, device, state); err != nil {
+		return waitWipeRequest("whether a wipe already proves the server clean could not be read: %v", err)
+	} else if wipe != "" {
+		return refuseWipeRequest(WipeRequestAlreadyWiped, alreadyProven, wipe)
 	}
 	if a.BootAddresses != nil {
 		return refuseWipeRequest(WipeRequestBootAddressClaims, "this manager gives out boot addresses from claims, which only a release's wipes make")
@@ -280,6 +282,33 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 		return waitWipeRequest("the request's spec could not be digested: %v", err)
 	}
 	return wipeRequestDecision{acceptance: &ops.WipeRequestAcceptance{At: metav1.NewTime(read), InputDigest: digest, Fence: state.Spec.Fence, Pin: pin}}
+}
+
+const alreadyProven = "wipe %s already proves the server clean"
+
+// alreadyWiped returns the wipe that proves the free server clean, or "".
+// Every operation but a BMC reset replaces custody's last result when it ends,
+// so a current proof shows that none ran for this Device since. Two uses leave no trace there and end the proof here:
+// an allocation-only allocation, which is released without a wipe, and an
+// operation admitted for another record of the server.
+func (a *Allocator) alreadyWiped(ctx context.Context, device *inventory.Device, state *ops.DeviceCustody) (string, error) {
+	last := custody.CurrentResult(&state.Spec)
+	if last == nil || custody.CurrentProof(&state.Spec, last.Name, last.Fence) != nil {
+		return "", nil
+	}
+	if ended, err := a.Custody.EarlierRunEnd(ctx, device); err != nil || !ended.Before(last.FinishedAt.Time) {
+		return "", err
+	}
+	var allocations fleetv1.MachineAllocationList
+	if err := a.Provider.List(ctx, &allocations, client.InNamespace(a.Namespace)); err != nil {
+		return "", err
+	}
+	for index := range allocations.Items {
+		if held := &allocations.Items[index]; held.Spec.AllocationOnly && held.Spec.DeviceRef.Name == device.Name && !held.CreationTimestamp.Time.Before(last.FinishedAt.Time) {
+			return "", nil
+		}
+	}
+	return last.Name, nil
 }
 
 // pendWipeRequest records why a request waits, when that changed.
@@ -568,6 +597,14 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 	} else if earlier != nil {
 		return a.waitForEarlierRun(ctx, request, device, state, earlier)
 	}
+	// A reset that ran during the acceptance hid what custody shows now.
+	if len(request.Status.Wipes) == 0 && !runsBMCReset(state) {
+		if wipe, err := a.alreadyWiped(ctx, device, state); err != nil {
+			return WipeRequestResult{}, fmt.Errorf("read whether a wipe already proves the server clean: %w", err)
+		} else if wipe != "" {
+			return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestAlreadyWiped, fmt.Sprintf(alreadyProven, wipe))
+		}
+	}
 	if waiting := waitsForBMC(request, device, resets, &state.Spec); waiting != "" {
 		return a.waitForBMC(ctx, request, device, state, waiting)
 	}
@@ -713,8 +750,9 @@ func (a *Allocator) waitForBMC(ctx context.Context, request *ops.DeviceWipeReque
 	if own := custody.OwnResult(request.Status.Wipes, &state.Spec); own != nil {
 		since = own.FinishedAt.Time
 	}
-	// The BMC could not be used while an earlier record's operation held it.
-	if held, err := a.Custody.EarlierRunHeld(ctx, device); err != nil {
+	// The request made no wipe while an earlier record's operation held the
+	// server, so its time for the BMC counts from the end of that.
+	if held, err := a.Custody.EarlierRunEnd(ctx, device); err != nil {
 		return WipeRequestResult{}, fmt.Errorf("read until when an earlier record's operation held the server: %w", err)
 	} else if held.After(since) {
 		since = held

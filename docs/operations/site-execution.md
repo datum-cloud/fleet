@@ -1345,7 +1345,8 @@ time it gives.
 `WaitingForEarlierRun` means that an operation admitted for an earlier record of
 the server may still run there. The message names it and gives the time it is
 waited for, its deadline and a margin. That can be longer than four hours, and
-the request goes on by itself then.
+the request goes on by itself then. If the BMC is not ready at that time, the four
+hours for it start then.
 
 It refuses, and sends nothing, when:
 
@@ -1354,7 +1355,7 @@ It refuses, and sends nothing, when:
 | `NotFree` | A holder, or a record of a customer, has the server. A release wipes a customer's server; a [recovery](#recovering-a-stranded-server) wipes a stranded one |
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) once the server has left it |
-| `AlreadyWiped` | The server's current result already proves it clean |
+| `AlreadyWiped` | The server's current result already proves it clean. A request made while a BMC reset runs can end this way after the reset |
 | `OperationInProgress` | An operation other than a BMC reset runs on the server |
 | `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring or being deleted, also when that began after the request was accepted and before its wipe was admitted; or the request names another server, or its Device was deleted, even if a finalizer still holds it, or recorded again before the wipe was admitted, or deleted after Fleet lost its custody record of a running wipe. The disks of that server are then not shown to be clean, and its site may still be working on it until the wipe's `status.deadline`: wait for that before you use the server again. Create a new request for the Device as it is recorded now |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |

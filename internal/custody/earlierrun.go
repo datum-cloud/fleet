@@ -51,6 +51,13 @@ type EarlierRuns struct {
 // EarlierRuns reads the operations that may still run. A BMC reset is not one:
 // it runs nothing on the host.
 func (c *Coordinator) EarlierRuns(ctx context.Context) (*EarlierRuns, error) {
+	return c.listRuns(ctx, false)
+}
+
+// listRuns reads the operations that may still run. With ended set it also reads
+// those that ended, each until it ended, or until custody stopped holding the
+// server for it when its end was recorded later.
+func (c *Coordinator) listRuns(ctx context.Context, ended bool) (*EarlierRuns, error) {
 	namespace, margin := client.InNamespace(c.config().Namespace), c.config().SkewMargin
 	out := &EarlierRuns{recorded: map[types.UID]bool{}}
 	// Custody names an operation before its status says so, and still does after
@@ -84,10 +91,19 @@ func (c *Coordinator) EarlierRuns(ctx context.Context) (*EarlierRuns, error) {
 		for _, operation := range kind.Items(list) {
 			status := operation.OperationStatus()
 			lost := CustodyWasLost(*status)
-			if status.Deadline == nil || status.Snapshot == nil || !lost && !status.Phase.Running() {
+			if status.Deadline == nil || status.Snapshot == nil {
 				continue
 			}
-			out.runs = append(out.runs, admittedRun{EarlierRun: EarlierRun{Kind: kind.GVK.Kind, Name: operation.GetName(), Until: status.Deadline.Add(margin)},
+			until := status.Deadline.Add(margin)
+			if !lost && !status.Phase.Running() {
+				if !ended {
+					continue
+				}
+				if finished := status.FinishedAt; finished != nil && finished.Time.Before(until) {
+					until = finished.Time
+				}
+			}
+			out.runs = append(out.runs, admittedRun{EarlierRun: EarlierRun{Kind: kind.GVK.Kind, Name: operation.GetName(), Until: until},
 				device: operation.GetLabels()[ops.LabelDeviceUID], snapshot: *status.Snapshot, lost: lost})
 		}
 	}
@@ -122,15 +138,6 @@ func (c *Coordinator) EarlierRuns(ctx context.Context) (*EarlierRuns, error) {
 // count.
 func (r *EarlierRuns) For(device *inventory.Device, now time.Time) *EarlierRun {
 	return r.longest(device, func(until time.Time) bool { return now.Before(until) })
-}
-
-// HeldUntil is when the last operation that For no longer returns stopped
-// holding the server, as far as a record still shows, or the zero time.
-func (r *EarlierRuns) HeldUntil(device *inventory.Device, now time.Time) time.Time {
-	if past := r.longest(device, func(until time.Time) bool { return !now.Before(until) }); past != nil {
-		return past.Until
-	}
-	return time.Time{}
 }
 
 func (r *EarlierRuns) longest(device *inventory.Device, counts func(until time.Time) bool) *EarlierRun {
@@ -221,11 +228,16 @@ func (c *Coordinator) EarlierRun(ctx context.Context, device *inventory.Device) 
 	return c.earlierRun(ctx, device)
 }
 
-// EarlierRunHeld is HeldUntil now, from a read that may be a minute old.
-func (c *Coordinator) EarlierRunHeld(ctx context.Context, device *inventory.Device) (time.Time, error) {
-	runs, err := c.CachedEarlierRuns(ctx)
+// EarlierRunEnd is when the last operation that For counts, or counted, ended or
+// stops holding the server, or the zero time when no record shows one. It rests
+// on the operations' own records, so it is the same after a restart.
+func (c *Coordinator) EarlierRunEnd(ctx context.Context, device *inventory.Device) (time.Time, error) {
+	runs, err := c.listRuns(ctx, true)
 	if err != nil {
 		return time.Time{}, err
 	}
-	return runs.HeldUntil(device, c.now()), nil
+	if last := runs.longest(device, func(time.Time) bool { return true }); last != nil {
+		return last.Until, nil
+	}
+	return time.Time{}, nil
 }

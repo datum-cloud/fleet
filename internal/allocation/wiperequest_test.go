@@ -1099,6 +1099,54 @@ func (e *env) rediscover(name string) {
 	}
 }
 
+// TestAWipeRequestDuringABMCResetKeepsTheProof asks for a wipe of a server that
+// its release's wipe proved clean, while a real reset runs. The proof is
+// custody's current one again once the reset ended, so nothing wipes the server
+// and it stays available.
+func TestAWipeRequestDuringABMCResetKeepsTheProof(t *testing.T) {
+	e, device := usedServer(t)
+	proof := e.custody(device.Name).Spec.LastResult
+	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{GenerateName: device.Name + "-bmcreset-", Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(device.UID)}},
+		Spec: ops.DeviceBMCResetSpec{OperationEnvelope: staffEnvelope(device), ExpectedSystemUUID: device.Spec.Identity.SystemUUID}}
+	e.create(reset)
+	for range 20 {
+		if active := e.custody(device.Name).Spec.ActiveOperation; active != nil {
+			break
+		}
+		if _, err := e.loop.Coordinator.Reconcile(e.ctx, device.Name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state := e.custody(device.Name); !runsBMCReset(state) || custody.CurrentResult(&state.Spec) != nil {
+		t.Fatalf("custody = %+v, want a running reset that hides the proof", state.Spec)
+	}
+	request := newWipeRequest("wipe-during-reset", device)
+	e.create(request)
+	if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.readWipeRequest(request.Name); got.Status.Acceptance == nil {
+		t.Fatalf("request = %+v, want it accepted", got.Status)
+	}
+	e.until("the reset and the request end", func() bool {
+		if _, err := e.allocator.WipeFreeServer(e.ctx, client.ObjectKeyFromObject(request)); err != nil && !apierrors.IsConflict(err) {
+			t.Logf("wipe request: %v", err)
+		}
+		return e.readWipeRequest(request.Name).Status.Phase.Ended()
+	})
+	got, state := e.readWipeRequest(request.Name), e.custody(device.Name)
+	if got.Status.Reason != WipeRequestAlreadyWiped || len(got.Status.Wipes) != 0 {
+		t.Fatalf("request = %+v, want it ended by the proof", got.Status)
+	}
+	if state.Spec.LastBMCResult == nil || state.Spec.LastResult.Name != proof.Name || custody.CurrentProof(&state.Spec, proof.Name, proof.Fence) != nil {
+		t.Fatalf("custody = %+v, want the proof kept after the reset", state.Spec)
+	}
+	e.until("the server is available", func() bool {
+		condition := e.available(device.Name)
+		return condition != nil && condition.Status == metav1.ConditionTrue
+	})
+}
+
 // TestAWipeRequestRetriesAFailedWipe fails the first wipe at the site, which
 // may have changed the server: it never counts as clean. The request waits
 // while the BMC is reset and until discovery reads the server again, and then

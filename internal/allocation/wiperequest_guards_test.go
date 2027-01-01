@@ -946,12 +946,13 @@ func TestAWipeRequestMadeDuringABMCResetWaits(t *testing.T) {
 
 // runsEarlier stores an installation that was admitted for an earlier record of
 // the server, whose Device is gone, and that ends at the deadline.
-func (s *storedWipe) runsEarlier(name string, deadline time.Time) {
+func (s *storedWipe) runsEarlier(name string, deadline time.Time) *ops.DeviceInstallation {
 	until := metav1.NewTime(deadline)
 	earlier := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: uid(900)}},
 		Status: ops.OperationStatus{Phase: ops.PhaseDispatched, Fence: 1, Admission: &ops.OperationAdmission{Fence: 1}, Deadline: &until, Snapshot: &ops.DeviceSnapshot{SystemUUID: s.device.Spec.Identity.SystemUUID}}}
 	earlier.Spec.DeviceRef.Name = "server-example-old"
 	s.others = append(s.others, earlier)
+	return earlier
 }
 
 // TestAWipeRequestWaitsForAnEarlierRecordsOperation has an operation that may
@@ -1013,23 +1014,48 @@ func TestAWaitForAnEarlierRecordsOperationEnds(t *testing.T) {
 			t.Fatalf("request = %+v, %v, want it ended", got.Status, err)
 		}
 	})
-	t.Run("then the BMC", func(t *testing.T) {
-		s, now := failedWipe(t)
-		deadline := now.Add(10 * time.Hour)
-		s.runsEarlier("install-old", deadline)
-		s.discovered(metav1.ConditionFalse, custody.ReasonBMCSystemUnanswered)
-		s.rebuild()
-		until := deadline.Add(s.allocator.Custody.SkewMargin())
-		for _, step := range []struct {
-			at     time.Time
-			reason string
-		}{{deadline, WipeRequestWaitingForEarlierRun}, {until, WipeRequestWaitingForBMC}, {until.Add(wipeBMCWait - time.Second), WipeRequestWaitingForBMC}, {until.Add(wipeBMCWait), WipeRequestBMCNotReady}} {
-			*now = step.at
-			if got, err := s.pass(); err != nil || got.Status.Reason != step.reason || s.wipes() != 1 {
-				t.Fatalf("request = %+v, %v, want %s", got.Status, err, step.reason)
+	// The operation's record says how it ended, or still that it runs, and the
+	// four hours count from then. Each step is a manager that just started.
+	const deadline = 10 * time.Hour
+	for name, test := range map[string]struct {
+		phase ops.Phase
+		// ended is when its record says it ended, after the start.
+		ended func(held time.Duration) time.Duration
+		// from is when the four hours begin.
+		from func(held time.Duration) time.Duration
+	}{
+		"then the BMC, still recorded as running": {phase: ops.PhaseDispatched, from: func(held time.Duration) time.Duration { return held }},
+		"then the BMC, ended at its deadline":     {ops.PhaseFailed, func(held time.Duration) time.Duration { return held }, func(held time.Duration) time.Duration { return held }},
+		"then the BMC, ended by a late manager":   {ops.PhaseFailed, func(held time.Duration) time.Duration { return held + time.Hour }, func(held time.Duration) time.Duration { return held }},
+		"then the BMC, ended early by its site":   {ops.PhaseSucceeded, func(time.Duration) time.Duration { return 6 * time.Hour }, func(time.Duration) time.Duration { return 6 * time.Hour }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, now := failedWipe(t)
+			start := *now
+			earlier := s.runsEarlier("install-old", start.Add(deadline))
+			s.discovered(metav1.ConditionFalse, custody.ReasonBMCSystemUnanswered)
+			held := deadline + s.allocator.Custody.SkewMargin()
+			from := test.from(held)
+			step := func(at time.Duration, want string) {
+				t.Helper()
+				*now = start.Add(at)
+				s.rebuild()
+				got, err := s.pass()
+				if err != nil || got.Status.Reason != want || s.wipes() != 1 {
+					t.Fatalf("%s after the start: request = %+v, %v, want %s", at, got.Status, err, want)
+				}
+				s.request = got
 			}
-		}
-	})
+			step(from-time.Second, WipeRequestWaitingForEarlierRun)
+			if test.ended != nil {
+				finished := metav1.NewTime(start.Add(test.ended(held)))
+				earlier.Status.Phase, earlier.Status.Reason, earlier.Status.FinishedAt = test.phase, custody.ReasonDeadlineExceeded, &finished
+			}
+			step(from, WipeRequestWaitingForBMC)
+			step(from+wipeBMCWait-time.Second, WipeRequestWaitingForBMC)
+			step(from+wipeBMCWait, WipeRequestBMCNotReady)
+		})
+	}
 }
 
 // TestAResetThatEndsDuringTheAcceptanceIsReadAfter ends a BMC reset between the
@@ -1052,6 +1078,98 @@ func TestAResetThatEndsDuringTheAcceptanceIsReadAfter(t *testing.T) {
 	if got, err := s.pass(); err != nil || got.Status.Reason != WipeRequestWaitingForBMC || s.wipes() != 0 {
 		t.Fatalf("request = %+v, %v, want it to wait for a read after the reset", got.Status, err)
 	}
+}
+
+// TestAWipeRequestMadeDuringABMCResetKeepsAProof accepts a request while a reset
+// runs on a server that a wipe already proved clean. The reset hides the proof.
+// Once it ended, the request ends with no wipe, unless something may have used
+// the server since that proof.
+func TestAWipeRequestMadeDuringABMCResetKeepsAProof(t *testing.T) {
+	// The proof is an hour old, so it is older than what the cases add.
+	const age = time.Hour
+	for name, test := range map[string]struct {
+		change func(s *storedWipe, proven time.Time)
+		// raised has the reset end at its deadline, which raises the fence.
+		raised bool
+		wiped  bool
+	}{
+		"the reset succeeded":        {},
+		"the reset passed its limit": {raised: true},
+		"an installation ran since": {change: func(s *storedWipe, _ time.Time) {
+			s.custody.Spec.Fence++
+			s.custody.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceInstallation", Name: "install-a"}, Fence: s.custody.Spec.Fence, Phase: ops.PhaseFailed, FinishedAt: metav1.Now()}
+		}, wiped: true},
+		"one of its drives was used elsewhere": {change: func(s *storedWipe, _ time.Time) {
+			s.custody.Spec.WipeProof = &ops.WipeProof{Wipe: "wipe-old", Fence: s.custody.Spec.Fence, Ended: "a drive was in another server"}
+		}, wiped: true},
+		"an allocation-only customer had it since": {change: func(s *storedWipe, proven time.Time) {
+			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "machine-a", Namespace: namespace, CreationTimestamp: metav1.NewTime(proven.Add(time.Minute))}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationReleased}}
+			held.Spec.DeviceRef.Name, held.Spec.AllocationOnly = s.device.Name, true
+			s.others = append(s.others, held)
+		}, wiped: true},
+		"an allocation-only customer had it before": {change: func(s *storedWipe, proven time.Time) {
+			held := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "machine-a", Namespace: namespace, CreationTimestamp: metav1.NewTime(proven.Add(-time.Hour))}, Status: fleetv1.MachineAllocationStatus{Phase: fleetv1.AllocationReleased}}
+			held.Spec.DeviceRef.Name, held.Spec.AllocationOnly = s.device.Name, true
+			s.others = append(s.others, held)
+		}},
+		"an earlier record's operation ended since": {change: func(s *storedWipe, proven time.Time) {
+			earlier, finished := s.runsEarlier("install-old", proven.Add(age)), metav1.NewTime(proven.Add(time.Minute))
+			earlier.Status.Phase, earlier.Status.FinishedAt = ops.PhaseSucceeded, &finished
+		}, wiped: true},
+		"an earlier record's operation ended before": {change: func(s *storedWipe, proven time.Time) {
+			earlier, finished := s.runsEarlier("install-old", proven.Add(age)), metav1.NewTime(proven.Add(-time.Minute))
+			earlier.Status.Phase, earlier.Status.FinishedAt = ops.PhaseSucceeded, &finished
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStoredWipe(t)
+			s.provenBy("wipe-old")
+			c := &s.custody.Spec
+			proven := time.Now().Add(-age).Truncate(time.Second)
+			c.LastResult.FinishedAt = metav1.NewTime(proven)
+			if test.change != nil {
+				test.change(s, proven)
+			}
+			reset := ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}
+			c.Fence++
+			c.Holder = ops.Holder{Type: ops.HolderService}
+			c.ActiveOperation = &ops.ActiveOperation{OperationReference: reset, Fence: c.Fence, Phase: ops.PhaseDispatched}
+			s.accepted()
+			got, err := s.pass()
+			if err != nil || got.Status.Reason != WipeRequestWaitingForBMC {
+				t.Fatalf("request = %+v, %v, want it to wait for the reset", got.Status, err)
+			}
+			s.request = got
+			c.ActiveOperation, c.Holder = nil, ops.Holder{Type: ops.HolderNone}
+			c.LastBMCResult = &ops.OperationResult{OperationReference: reset, Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(time.Now().Add(time.Second))}
+			if test.raised {
+				c.LastBMCResult.Phase, c.LastBMCResult.Reason = ops.PhaseFailed, custody.ReasonDeadlineExceeded
+				c.Fence++
+			}
+			s.readAt(time.Now().Add(time.Minute))
+			s.rebuild()
+			got, err = s.pass()
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case test.wiped && (got.Status.Phase != ops.WipeRequestWiping || len(got.Status.Wipes) != 1 || s.wipes() != 1):
+				t.Fatalf("request = %+v, want its first wipe", got.Status)
+			case !test.wiped && (got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != WipeRequestAlreadyWiped || !strings.Contains(got.Status.Message, "wipe-old") || s.wipes() != 0):
+				t.Fatalf("request = %+v, want it ended by the proof", got.Status)
+			}
+		})
+	}
+}
+
+// provenBy records a wipe of that name as custody's current proof.
+func (s *storedWipe) provenBy(name string) {
+	s.t.Helper()
+	serial := cleaning.StorageOf(s.device).Drives[0].SerialNumber
+	raw, err := json.Marshal(ops.WipeEvidence{Drives: []ops.DriveWipeEvidence{{Name: "disk-0", SerialNumber: serial}}})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.custody.Spec.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceWipe", Name: name}, Fence: s.custody.Spec.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.Now(), Evidence: &runtime.RawExtension{Raw: raw}}
 }
 
 // TestAProvenWipeOutlivesAFailedRead cannot read the capacity after the wipe
