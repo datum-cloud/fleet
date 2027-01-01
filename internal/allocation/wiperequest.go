@@ -59,10 +59,15 @@ const (
 	WipeRequestWaitingForBMC = "WaitingForBMC"
 	// WipeRequestBMCNotReady: that wait reached wipeBMCWait.
 	WipeRequestBMCNotReady = "BMCNotReady"
+	// WipeRequestWaitingForEarlierRun: an operation admitted for an earlier
+	// record of the server may still run there, so the next wipe waits until
+	// custody stops holding the server for it.
+	WipeRequestWaitingForEarlierRun = "WaitingForEarlierRun"
 )
 
 // wipeBMCWait is how long a request waits for the server's BMC before its
-// next wipe, from its acceptance or the end of its last wipe. It covers both
+// next wipe, from its acceptance, the end of its last wipe or the time an
+// earlier record's operation stopped holding the server. It covers both
 // automatic resets, the hour between them and discovery's hourly read, unless
 // Fleet holds the resets back for an erase that may still run on the BMC.
 // wipeBMCRecheck is how often a waiting request looks again. Custody and the
@@ -156,7 +161,9 @@ func waitWipeRequest(format string, args ...any) wipeRequestDecision {
 // workload or adoption protects,
 // and a capacity that names a cleaning policy and a boot interface.
 func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWipeRequest) wipeRequestDecision {
-	spec := request.Spec
+	// The acceptance is as old as these reads, so a BMC reset that ends after
+	// them counts as later than it.
+	spec, read := request.Spec, a.now()
 	if class := a.Custody.Config.Principals.Classify(spec.Creator); class != custody.CreatorStaff {
 		return refuseWipeRequest(custody.ReasonCreatorNotPermitted, "only staff ask for a free server's wipe; the creator is the %s", class)
 	}
@@ -271,7 +278,7 @@ func (a *Allocator) decideWipeRequest(ctx context.Context, request *ops.DeviceWi
 	if err != nil {
 		return waitWipeRequest("the request's spec could not be digested: %v", err)
 	}
-	return wipeRequestDecision{acceptance: &ops.WipeRequestAcceptance{At: metav1.NewTime(a.now()), InputDigest: digest, Fence: state.Spec.Fence, Pin: pin}}
+	return wipeRequestDecision{acceptance: &ops.WipeRequestAcceptance{At: metav1.NewTime(read), InputDigest: digest, Fence: state.Spec.Fence, Pin: pin}}
 }
 
 // pendWipeRequest records why a request waits, when that changed.
@@ -540,6 +547,12 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 			return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestServerChanged, changed)
 		}
 	}
+	// Custody would refuse the wipe, which never queues.
+	if earlier, err := a.Custody.EarlierRun(ctx, device); err != nil {
+		return WipeRequestResult{}, fmt.Errorf("read whether an operation still runs for an earlier record of the server: %w", err)
+	} else if earlier != nil {
+		return a.waitForEarlierRun(ctx, request, device, state, earlier)
+	}
 	if waiting := waitsForBMC(request, device, resets, &state.Spec); waiting != "" {
 		return a.waitForBMC(ctx, request, device, state, waiting)
 	}
@@ -575,8 +588,11 @@ func (a *Allocator) startRequestWipe(ctx context.Context, request *ops.DeviceWip
 	}
 	reference := ops.RequestWipe{Name: custody.WipeName(request.Name, step), Step: step, Fence: state.Spec.Fence}
 	request.Status.Wipes = append(request.Status.Wipes, reference)
-	if request.Status.Reason == WipeRequestWaitingForBMC {
+	switch request.Status.Reason {
+	case WipeRequestWaitingForBMC:
 		request.Status.Reason, request.Status.Message = "", fmt.Sprintf("The server's BMC answers again; wipe %s follows.", reference.Name)
+	case WipeRequestWaitingForEarlierRun:
+		request.Status.Reason, request.Status.Message = "", fmt.Sprintf("No earlier operation holds the server any more; wipe %s follows.", reference.Name)
 	}
 	if err := a.Releaser.Status().Update(ctx, request); err != nil {
 		return WipeRequestResult{}, err
@@ -614,7 +630,7 @@ func waitsForBMC(request *ops.DeviceWipeRequest, device *inventory.Device, reset
 			after = "wipe " + own.Name
 		}
 	}
-	if bmc := spec.LastBMCResult; bmc != nil && bmc.FinishedAt.After(request.Status.Acceptance.At.Time) && bmc.FinishedAt.After(since) {
+	if bmc := spec.LastBMCResult; bmc != nil && !bmc.FinishedAt.Time.Before(request.Status.Acceptance.At.Time) && bmc.FinishedAt.After(since) {
 		since, after = bmc.FinishedAt.Time, bmc.Kind+" "+bmc.Name
 	}
 	if after == "" {
@@ -636,21 +652,57 @@ func failedAtErase(result *ops.OperationResult) bool {
 	return cause == ops.CauseEraseFailed || cause == ops.CauseEraseNotProven
 }
 
+// concludeClaimed ends a waiting request whose server was claimed since, and
+// reports whether it did.
+func (a *Allocator) concludeClaimed(ctx context.Context, request *ops.DeviceWipeRequest, device *inventory.Device, state *ops.DeviceCustody) (bool, error) {
+	if holder := state.Spec.Holder.Type; holder == ops.HolderAllocation || holder == ops.HolderRelease {
+		return true, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNotFree, fmt.Sprintf("the holder is %s since; only a free server is wiped this way", holder))
+	}
+	record, err := custody.InUseElsewhere(ctx, a.Provider, device)
+	if err != nil || record == "" {
+		return false, err
+	}
+	return true, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNotFree, record+" shows the server may be in a customer's use")
+}
+
+// waitAgain records the reason a request waits, when that changed, and has it
+// look again within wipeBMCRecheck, or sooner when left is less.
+func (a *Allocator) waitAgain(ctx context.Context, request *ops.DeviceWipeRequest, reason, message string, left time.Duration) (WipeRequestResult, error) {
+	result, message := WipeRequestResult{RequeueAfter: min(wipeBMCRecheck, left)}, custody.BoundMessage(message)
+	if status := &request.Status; status.Reason != reason || status.Message != message {
+		status.Reason, status.Message = reason, message
+		return result, a.Releaser.Status().Update(ctx, request)
+	}
+	return result, nil
+}
+
+// waitForEarlierRun waits while an operation may still run under an earlier
+// record of the server. The wait uses no wipe. Its only limit is the time
+// custody holds the server for that operation, its deadline and the clock skew,
+// so the request then goes on. It ends the request when the server is claimed.
+func (a *Allocator) waitForEarlierRun(ctx context.Context, request *ops.DeviceWipeRequest, device *inventory.Device, state *ops.DeviceCustody, earlier *custody.EarlierRun) (WipeRequestResult, error) {
+	if ended, err := a.concludeClaimed(ctx, request, device, state); ended || err != nil {
+		return WipeRequestResult{}, err
+	}
+	return a.waitAgain(ctx, request, WipeRequestWaitingForEarlierRun, fmt.Sprintf("Waiting to make the next wipe: %s.", earlier), max(earlier.Until.Sub(a.now()), time.Second))
+}
+
 // waitForBMC records what the request waits for and looks again later. The
 // wait uses no wipe. It ends the request when the server is claimed, or at
 // the limit.
 func (a *Allocator) waitForBMC(ctx context.Context, request *ops.DeviceWipeRequest, device *inventory.Device, state *ops.DeviceCustody, waiting string) (WipeRequestResult, error) {
-	if holder := state.Spec.Holder.Type; holder == ops.HolderAllocation || holder == ops.HolderRelease {
-		return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNotFree, fmt.Sprintf("the holder is %s since; only a free server is wiped this way", holder))
-	}
-	if record, err := custody.InUseElsewhere(ctx, a.Provider, device); err != nil {
+	if ended, err := a.concludeClaimed(ctx, request, device, state); ended || err != nil {
 		return WipeRequestResult{}, err
-	} else if record != "" {
-		return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestNotFree, record+" shows the server may be in a customer's use")
 	}
 	since := request.Status.Acceptance.At.Time
 	if own := custody.OwnResult(request.Status.Wipes, &state.Spec); own != nil {
 		since = own.FinishedAt.Time
+	}
+	// The BMC could not be used while an earlier record's operation held it.
+	if held, err := a.Custody.EarlierRunHeld(ctx, device); err != nil {
+		return WipeRequestResult{}, fmt.Errorf("read until when an earlier record's operation held the server: %w", err)
+	} else if held.After(since) {
+		since = held
 	}
 	// Fleet holds its own resets back for such a wipe, and staff must too.
 	hold := ""
@@ -667,13 +719,7 @@ func (a *Allocator) waitForBMC(ctx context.Context, request *ops.DeviceWipeReque
 		return WipeRequestResult{}, a.concludeWipeRequest(ctx, request, ops.WipeRequestFailed, WipeRequestBMCNotReady,
 			fmt.Sprintf("The server's BMC was not ready for a wipe within %s: %s.%s Correct what discovery reports, and create a new request once discovery reads the server.", wipeBMCWait, waiting, hold))
 	}
-	result := WipeRequestResult{RequeueAfter: min(wipeBMCRecheck, left)}
-	message := custody.BoundMessage(fmt.Sprintf("Waiting until %s at the latest to make the next wipe: %s.%s", until.UTC().Format(time.RFC3339), waiting, hold))
-	if status := &request.Status; status.Reason != WipeRequestWaitingForBMC || status.Message != message {
-		status.Reason, status.Message = WipeRequestWaitingForBMC, message
-		return result, a.Releaser.Status().Update(ctx, request)
-	}
-	return result, nil
+	return a.waitAgain(ctx, request, WipeRequestWaitingForBMC, fmt.Sprintf("Waiting until %s at the latest to make the next wipe: %s.%s", until.UTC().Format(time.RFC3339), waiting, hold), left)
 }
 
 // concludeLostDevice ends a request whose Device is gone, being deleted or

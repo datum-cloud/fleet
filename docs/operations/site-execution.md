@@ -1340,8 +1340,14 @@ BMC: a BMC reset is pending or runs, or discovery has not read the server since.
 The message says which, and until when it waits, four hours at most. The
 request goes on by itself once discovery reads the server. If the message names
 a wipe that may still be working on the server, do not reset the BMC before the
-time it gives. It
-refuses, and sends nothing, when:
+time it gives.
+
+`WaitingForEarlierRun` means that an operation admitted for an earlier record of
+the server may still run there. The message names it and gives the time it is
+waited for, its deadline and a margin. That can be longer than four hours, and
+the request goes on by itself then.
+
+It refuses, and sends nothing, when:
 
 | Reason | Why |
 | --- | --- |

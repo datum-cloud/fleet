@@ -121,6 +121,19 @@ func (c *Coordinator) EarlierRuns(ctx context.Context) (*EarlierRuns, error) {
 // ends. An operation that was never admitted, or that its site ended, does not
 // count.
 func (r *EarlierRuns) For(device *inventory.Device, now time.Time) *EarlierRun {
+	return r.longest(device, func(until time.Time) bool { return now.Before(until) })
+}
+
+// HeldUntil is when the last operation that For no longer returns stopped
+// holding the server, as far as a record still shows, or the zero time.
+func (r *EarlierRuns) HeldUntil(device *inventory.Device, now time.Time) time.Time {
+	if past := r.longest(device, func(until time.Time) bool { return !now.Before(until) }); past != nil {
+		return past.Until
+	}
+	return time.Time{}
+}
+
+func (r *EarlierRuns) longest(device *inventory.Device, counts func(until time.Time) bool) *EarlierRun {
 	uuid, key := identityKey(device.Spec.Identity.SystemUUID), ""
 	if discovery := device.Status.Discovery; discovery != nil && discovery.TLS != nil {
 		key = discovery.TLS.PublicKeySHA256
@@ -128,7 +141,7 @@ func (r *EarlierRuns) For(device *inventory.Device, now time.Time) *EarlierRun {
 	var found *EarlierRun
 	for index := range r.runs {
 		run := &r.runs[index]
-		if !now.Before(run.Until) || found != nil && !run.Until.After(found.Until) {
+		if !counts(run.Until) || found != nil && !run.Until.After(found.Until) {
 			continue
 		}
 		sameBMC := key != "" && run.snapshot.BMCPublicKeySHA256 == key
@@ -201,4 +214,18 @@ func (c *Coordinator) earlierRun(ctx context.Context, device *inventory.Device) 
 		return nil, err
 	}
 	return runs.For(device, c.now()), nil
+}
+
+// EarlierRun is the operation that admission waits for now, or nil.
+func (c *Coordinator) EarlierRun(ctx context.Context, device *inventory.Device) (*EarlierRun, error) {
+	return c.earlierRun(ctx, device)
+}
+
+// EarlierRunHeld is HeldUntil now, from a read that may be a minute old.
+func (c *Coordinator) EarlierRunHeld(ctx context.Context, device *inventory.Device) (time.Time, error) {
+	runs, err := c.CachedEarlierRuns(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return runs.HeldUntil(device, c.now()), nil
 }

@@ -120,12 +120,17 @@ func (s *storedWipe) build() {
 		},
 	}).Build()
 	principals := custody.Principals{custody.CreatorMetalProvider: {{Username: providerUser}}, custody.CreatorReleaseController: {{Username: releaseUser}}}
+	registry, err := custody.DefaultRegistry()
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	s.allocator = &Allocator{Provider: s.api, Releaser: s.api, ReleaseCreator: ops.Creator{Username: releaseUser, UID: uid(802)}, Namespace: namespace, BootInterface: "primary",
 		Sites:   wipingSite{methods: custody.NetworkBootOnly},
-		Custody: &custody.Coordinator{Client: s.api, Config: custody.Config{Namespace: namespace, Principals: principals}}}
+		Custody: &custody.Coordinator{Client: s.api, Registry: registry, Config: custody.Config{Namespace: namespace, Principals: principals}}}
 	if s.configure != nil {
 		s.configure(s.allocator)
 	}
+	s.allocator.Custody.Now = s.allocator.Now
 }
 
 // pass runs one pass over the request and returns it as stored.
@@ -934,6 +939,116 @@ func TestAWipeRequestMadeDuringABMCResetWaits(t *testing.T) {
 	s.rebuild()
 	if got, err := s.pass(); err != nil || len(got.Status.Wipes) != 1 || s.wipes() != 1 {
 		t.Fatalf("request = %+v, %v, want its first wipe", got.Status, err)
+	}
+}
+
+// runsEarlier stores an installation that was admitted for an earlier record of
+// the server, whose Device is gone, and that ends at the deadline.
+func (s *storedWipe) runsEarlier(name string, deadline time.Time) {
+	until := metav1.NewTime(deadline)
+	earlier := &ops.DeviceInstallation{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: uid(900)}},
+		Status: ops.OperationStatus{Phase: ops.PhaseDispatched, Fence: 1, Admission: &ops.OperationAdmission{Fence: 1}, Deadline: &until, Snapshot: &ops.DeviceSnapshot{SystemUUID: s.device.Spec.Identity.SystemUUID}}}
+	earlier.Spec.DeviceRef.Name = "server-example-old"
+	s.others = append(s.others, earlier)
+}
+
+// TestAWipeRequestWaitsForAnEarlierRecordsOperation has an operation that may
+// still run under an earlier record of the server, for longer than the request
+// waits for a BMC. Before its first wipe and its second, the request waits until
+// custody lets the server go, says for what and until when, and uses no wipe.
+func TestAWipeRequestWaitsForAnEarlierRecordsOperation(t *testing.T) {
+	for name, made := range map[string]int{"before the first wipe": 0, "before the second wipe": 1} {
+		t.Run(name, func(t *testing.T) {
+			var s *storedWipe
+			var now *time.Time
+			if made == 0 {
+				at := time.Now().Truncate(time.Second)
+				s, now = newStoredWipe(t), &at
+				s.configure = func(a *Allocator) { a.Now = func() time.Time { return at } }
+				s.accepted()
+			} else {
+				s, now = failedWipe(t)
+			}
+			start := *now
+			s.runsEarlier("install-old", start.Add(10*time.Hour))
+			s.readAt(start.Add(time.Second))
+			s.rebuild()
+			until := start.Add(10 * time.Hour).Add(s.allocator.Custody.SkewMargin())
+			var first *ops.DeviceWipeRequest
+			for _, at := range []time.Time{start, start.Add(wipeBMCWait + time.Minute), until.Add(-time.Second)} {
+				*now = at
+				got, err := s.pass()
+				if err != nil || got.Status.Phase != ops.WipeRequestWiping || got.Status.Reason != WipeRequestWaitingForEarlierRun || len(got.Status.Wipes) != made || s.wipes() != made ||
+					!strings.Contains(got.Status.Message, "DeviceInstallation install-old was admitted for an earlier record of this server") || !strings.Contains(got.Status.Message, until.UTC().Format(time.RFC3339)) {
+					t.Fatalf("%s after the start: request = %+v, %v, want it to wait", at.Sub(start), got.Status, err)
+				}
+				if first == nil {
+					first = got
+				} else if got.ResourceVersion != first.ResourceVersion {
+					t.Fatal("a pass that changed nothing wrote the request")
+				}
+				if result, err := s.allocator.WipeFreeServer(context.Background(), client.ObjectKeyFromObject(s.request)); err != nil || result.RequeueAfter <= 0 || result.RequeueAfter > min(wipeBMCRecheck, until.Sub(at)) {
+					t.Fatalf("pass = %+v, %v, want another look by then", result, err)
+				}
+			}
+			*now = until
+			if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestWiping || got.Status.Reason != "" || len(got.Status.Wipes) != made+1 || s.wipes() != made+1 {
+				t.Fatalf("request = %+v, %v, want its next wipe", got.Status, err)
+			}
+		})
+	}
+}
+
+// TestAWaitForAnEarlierRecordsOperationEnds ends that wait for a server that is
+// claimed. A BMC that is not ready once it is over gets its own four hours.
+func TestAWaitForAnEarlierRecordsOperationEnds(t *testing.T) {
+	t.Run("claimed", func(t *testing.T) {
+		s, now := failedWipe(t)
+		s.runsEarlier("install-old", now.Add(10*time.Hour))
+		s.custody.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "machine-a"}}
+		s.rebuild()
+		if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != WipeRequestNotFree || s.wipes() != 1 {
+			t.Fatalf("request = %+v, %v, want it ended", got.Status, err)
+		}
+	})
+	t.Run("then the BMC", func(t *testing.T) {
+		s, now := failedWipe(t)
+		deadline := now.Add(10 * time.Hour)
+		s.runsEarlier("install-old", deadline)
+		s.discovered(metav1.ConditionFalse, custody.ReasonBMCSystemUnanswered)
+		s.rebuild()
+		until := deadline.Add(s.allocator.Custody.SkewMargin())
+		for _, step := range []struct {
+			at     time.Time
+			reason string
+		}{{deadline, WipeRequestWaitingForEarlierRun}, {until, WipeRequestWaitingForBMC}, {until.Add(wipeBMCWait - time.Second), WipeRequestWaitingForBMC}, {until.Add(wipeBMCWait), WipeRequestBMCNotReady}} {
+			*now = step.at
+			if got, err := s.pass(); err != nil || got.Status.Reason != step.reason || s.wipes() != 1 {
+				t.Fatalf("request = %+v, %v, want %s", got.Status, err, step.reason)
+			}
+		}
+	})
+}
+
+// TestAResetThatEndsDuringTheAcceptanceIsReadAfter ends a BMC reset between the
+// acceptance's read of custody and its record. The first wipe then waits for a
+// discovery read after that reset.
+func TestAResetThatEndsDuringTheAcceptanceIsReadAfter(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	s := newStoredWipe(t)
+	s.readAt(now.Add(-time.Minute))
+	ends := now.Add(10 * time.Second)
+	s.configure = func(a *Allocator) {
+		// The clock moves while the acceptance makes its reads.
+		calls := 0
+		a.Now = func() time.Time { calls++; return now.Add(time.Duration(calls) * 5 * time.Second) }
+	}
+	s.accepted()
+	c := &s.custody.Spec
+	c.LastBMCResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(ends)}
+	s.rebuild()
+	if got, err := s.pass(); err != nil || got.Status.Reason != WipeRequestWaitingForBMC || s.wipes() != 0 {
+		t.Fatalf("request = %+v, %v, want it to wait for a read after the reset", got.Status, err)
 	}
 }
 
