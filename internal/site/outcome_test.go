@@ -3,10 +3,13 @@ package site
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
+	"go.datum.net/fleet/internal/redfish"
 )
 
 // outcomeKind runs one journaled step, reads or commands power as it is
@@ -80,6 +83,38 @@ func TestTheSiteNamesWhatItObservedOnTheResult(t *testing.T) {
 		got := run(t, &outcomeKind{err: &Cause{Message: "something the kind cannot place"}}, "op-unnamed")
 		if got.Cause != "" {
 			t.Fatalf("result = %+v", got)
+		}
+	})
+	t.Run("a BMC that does not answer for its System is named", func(t *testing.T) {
+		for name, err := range map[string]error{"wrapped": &Cause{Message: "the power state could not be read"}, "raw": nil} {
+			f := newFixture(t, testUUID)
+			var unread error
+			kind := &outcomeKind{after: func(ctx context.Context, work *Work) error {
+				handler := f.bmc.server.Config.Handler
+				f.bmc.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.Contains(r.URL.Path, "/Systems/") {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					handler.ServeHTTP(w, r)
+				})
+				unread = observePower(ctx, work)
+				if cause, ok := err.(*Cause); ok {
+					cause.Err = unread
+					return cause
+				}
+				return unread
+			}}
+			f.runner.Kinds["DeviceInstallation"] = kind
+			result, runErr := f.runner.Run(context.Background(), f.assignment(1, "op-unread-"+name))
+			if runErr != nil || unread == nil || result.Cause != ops.CauseServerUnreachable {
+				t.Fatalf("%s: %+v, read %v, %v", name, result, unread, runErr)
+			}
+		}
+	})
+	t.Run("a cause the kind named wins over an unanswered read", func(t *testing.T) {
+		if got := observedCause(&Cause{Message: "unknown", Outcome: ops.CauseUnknown, Err: redfish.ErrNoReply}); got != ops.CauseUnknown {
+			t.Fatalf("cause %s", got)
 		}
 	})
 	t.Run("a worker that stops on an unplaced error is interrupted", func(t *testing.T) {

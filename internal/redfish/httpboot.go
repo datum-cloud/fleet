@@ -114,7 +114,7 @@ func readBoot(api *gofish.APIClient, sys System) (BootSettings, error) {
 	}
 	schemas.DeferredCleanupHTTPResponse(resp)
 	if err != nil {
-		return BootSettings{}, classify(err)
+		return BootSettings{}, systemRead(classify(err))
 	}
 	if doc.ID != sys.ID || !strings.EqualFold(doc.UUID, sys.UUID) {
 		return BootSettings{}, fmt.Errorf("%w: retained System path changed identity", ErrIdentity)

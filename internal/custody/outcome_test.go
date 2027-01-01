@@ -207,6 +207,12 @@ func TestOutcomeRules(t *testing.T) {
 		{"wipe before erase", outcomeEnd{family: OutcomeWipe, admitted: true, networkBoot: true, phase: ops.PhaseFailed, reason: ReasonStepFailed, site: &SiteResult{},
 			evidence: evidence(t, ops.WipeEvidence{Installer: installer("failed", osinstall.CodeWipeDiskAbsent), Window: &ops.BootWindowEvidence{Opened: true}})},
 			want{ops.ResultFailed, ops.CauseDriveNotErasable, ops.SideServer, ops.DiskUnchanged, ops.ProofInstallerBeforeWrite, ops.RetryAfterFix, ops.NextFixServer}},
+		{"wipe of a server that stopped answering, nothing booted", outcomeEnd{family: OutcomeWipe, admitted: true, networkBoot: true, phase: ops.PhaseFailed, reason: ReasonStepFailed,
+			site: &SiteResult{Cause: ops.CauseServerUnreachable}, evidence: evidence(t, ops.DiskWipeEvidence{Window: &ops.BootWindowEvidence{Opened: true, Closed: true}})},
+			want{ops.ResultFailed, ops.CauseServerUnreachable, ops.SideServer, ops.DiskUnchanged, ops.ProofInstallerConfigNeverTaken, ops.RetrySafe, ops.NextResetBMC}},
+		{"wipe of a server that stopped answering, no proof", outcomeEnd{family: OutcomeWipe, admitted: true, networkBoot: true, phase: ops.PhaseFailed, reason: ReasonStepFailed,
+			site: &SiteResult{Cause: ops.CauseServerUnreachable}},
+			want{ops.ResultFailed, ops.CauseServerUnreachable, ops.SideServer, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetrySafe, ops.NextResetBMC}},
 		{"wipe after erase", outcomeEnd{family: OutcomeWipe, admitted: true, networkBoot: true, phase: ops.PhaseFailed, reason: ReasonStepFailed, site: &SiteResult{},
 			evidence: evidence(t, ops.WipeEvidence{Installer: installer("failed", osinstall.CodeEraseFailed), Window: &ops.BootWindowEvidence{Opened: true}})},
 			want{ops.ResultFailed, ops.CauseEraseFailed, ops.SideServer, ops.DiskMayHaveChanged, ops.ProofNone, ops.RetrySafe, ops.NextWipe}},
@@ -335,5 +341,16 @@ func TestAnEndedStatusWithAnOutcomeIsFinal(t *testing.T) {
 	}
 	if finalStatus(&ops.OperationStatus{Phase: ops.PhaseFailed}, ops.PhaseFailed) || finalStatus(&ops.OperationStatus{Phase: ops.PhaseAdmitted}, ops.PhaseFailed) {
 		t.Fatal("a status the result completes was final")
+	}
+}
+
+// A failed wipe's evidence with only its boot window is taken, so the outcome
+// can say the disks are unchanged.
+func TestAFailedDiskWipesWindowIsEvidence(t *testing.T) {
+	wipe := &ops.DeviceDiskWipe{}
+	wipe.Spec.Creator = ops.Creator{Username: "alice@example.com"}
+	raw := evidence(t, ops.DiskWipeEvidence{Requester: wipe.Spec.Creator, Window: &ops.BootWindowEvidence{Opened: true, Closed: true}})
+	if _, err := DeviceDiskWipeKind().Evidence(wipe, raw); err != nil {
+		t.Fatal(err)
 	}
 }

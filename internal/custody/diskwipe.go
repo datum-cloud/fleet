@@ -40,6 +40,12 @@ const (
 	WipeBootEntryAccepted    = "accepted"
 	SnapshotWipeDropped      = "wipeEvidenceDropped"
 	WipeDroppedAccepted      = "accepted"
+	// SnapshotWipeWindow is the snapshot field a manager that reads a failed
+	// disk wipe's boot window sets to WipeWindowAccepted. A site worker leaves
+	// the window out without it, because a manager from before it refuses the
+	// whole evidence for a field it does not know.
+	SnapshotWipeWindow = "wipeEvidenceWindow"
+	WipeWindowAccepted = "accepted"
 )
 
 const (
@@ -259,6 +265,7 @@ func diskWipeSnapshot(admission *Admission) map[string]string {
 	wipe := admission.Operation.(*ops.DeviceDiskWipe)
 	extra[SnapshotWipeRequester], extra[SnapshotWipeRequesterUID] = wipe.Spec.Creator.Username, wipe.Spec.Creator.UID
 	extra[SnapshotWipeBootRoot], extra[SnapshotWipeBootEntry], extra[SnapshotWipeDropped] = WipeBootRootAccepted, WipeBootEntryAccepted, WipeDroppedAccepted
+	extra[SnapshotWipeWindow] = WipeWindowAccepted
 	for key, value := range extra {
 		if value == "" {
 			delete(extra, key)

@@ -556,3 +556,31 @@ func TestBootOverrideCarriesTheSystemsBootMode(t *testing.T) {
 		})
 	}
 }
+
+// A BMC did not answer for its System when a read of the System gets a 5xx,
+// or any request gets none. A 5xx to another request is an answer.
+func TestUnansweredIsOnlyASilentBMCOrSystem(t *testing.T) {
+	sys := System{ID: "A", UUID: uuidA, Path: "/redfish/v1/Systems/A"}
+	for code, want := range map[int]bool{http.StatusInternalServerError: true, http.StatusServiceUnavailable: true, http.StatusNotImplemented: false, http.StatusUnauthorized: false, http.StatusNotFound: false} {
+		b := newStub()
+		b.status["GET "+sys.Path] = code
+		client := stubClient(t, b, time.Second)
+		_, observed := client.Observe(context.Background(), sys)
+		_, settings := client.BootSettings(context.Background(), sys)
+		_, hardware := client.Hardware(context.Background(), sys)
+		for name, err := range map[string]error{"Observe": observed, "BootSettings": settings, "Hardware": hardware} {
+			var status Status
+			if err == nil || Unanswered(err) != want || !errors.As(err, &status) || status.Code != code {
+				t.Errorf("%s, HTTP %d: %v", name, code, err)
+			}
+		}
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{"another request's 5xx": {Status{http.StatusInternalServerError}, false}, "no reply": {errTimedOut{}, true}, "another key": {ErrPinMismatch, false}, "nothing": {nil, false}} {
+		if Unanswered(tc.err) != tc.want {
+			t.Errorf("%s: %v", name, tc.err)
+		}
+	}
+}

@@ -403,8 +403,10 @@ func (k HTTPSInstall) Recover(ctx context.Context, work *site.Work, refused *cus
 // The server is read only so the message can say what staff will find, and
 // nothing is sent.
 func began(ctx context.Context, work *site.Work, noun string) error {
+	// What the earlier process did is unknown, also when the reason the server
+	// cannot be read is known, so the cause is named and not left to err.
 	unknown := func(why string, err error) error {
-		return &site.Cause{Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint shows this site no window of this operation, and " + why +
+		return &site.Cause{Outcome: ops.CauseUnknown, Message: "an earlier site process began this " + noun + " and its journal was lost. The boot endpoint shows this site no window of this operation, and " + why +
 			". This worker sent nothing; the " + noun + "'s outcome is unknown", Err: err}
 	}
 	connection := conn(work)
@@ -1047,6 +1049,30 @@ func (k HTTPSInstall) withProofs(ctx context.Context, work *site.Work, plan inst
 	return &site.FailedWith{Err: cause, Evidence: proofs}
 }
 
+// unchangedProof is the window evidence that a failed wipe's installer never
+// ran: the run's journal shows that no window was ever asked for, or the boot
+// endpoint shows the run's own window closed with the installer's
+// configuration never handed out. It is nil without that proof. The caller
+// passes opened for a window that the journal does not show but that may
+// exist.
+func (k HTTPSInstall) unchangedProof(ctx context.Context, work *site.Work, key string, opened bool) *ops.BootWindowEvidence {
+	_, requested, err := journalEntry(work, k.as().window)
+	switch {
+	case err != nil:
+		return nil
+	case !requested && !opened:
+		return &ops.BootWindowEvidence{}
+	}
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), proofReadWithin)
+	defer cancel()
+	status, found, err := k.endpoint().Window(read, key)
+	if err != nil || !found || !ownWindow(work, status) || !status.Closed || status.ConfigTaken == nil || status.ConfigHandedOut() ||
+		status.Installer.State != "" || status.Erase != nil && status.Erase.State != "" {
+		return nil
+	}
+	return &ops.BootWindowEvidence{Opened: true, Closed: true}
+}
+
 // proofReadWithin bounds the read of the boot endpoint that a failure's
 // proofs rest on.
 const proofReadWithin = 10 * time.Second
@@ -1343,7 +1369,7 @@ func (k HTTPSInstall) prepare(ctx context.Context, work *site.Work, plan install
 	}
 	enrolled, err := k.rootEnrolled(ctx, work)
 	if err != nil {
-		return installRecord{}, refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read")
+		return installRecord{}, certificatesUnread(err, "")
 	}
 	waiting, err := rootRemovalWaits(work, k.RootSHA256, settings.PowerState, k.now)
 	switch {
@@ -1483,7 +1509,7 @@ func (k HTTPSInstall) enrollRoot(ctx context.Context, work *site.Work, rootUnsen
 	} else if !begun {
 		enrolled, err := k.rootEnrolled(ctx, work)
 		if err != nil {
-			return refuse(ReasonUnsupportedTarget, "the firmware boot certificates could not be read; the boot root enrollment was not sent")
+			return certificatesUnread(err, "; the boot root enrollment was not sent")
 		}
 		if enrolled {
 			return work.Store().PutRecord(work.Device, work.Fence, flow.enrollRecord, work.Key(), enrollOutcome{Found: true})
