@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -206,8 +208,8 @@ func TestAWipeRequestIsAcceptedOnlyForAServerItShowsFree(t *testing.T) {
 		}, WipeRequestNotFree, "being deleted"},
 		"a holder": {func(s *storedWipe) { s.custody.Spec.Holder = ops.Holder{Type: ops.HolderService} }, WipeRequestNotFree, "the holder is Service"},
 		"an operation that runs": {func(s *storedWipe) {
-			s.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: 4}
-		}, custody.ReasonOperationInProgress, "reset-a"},
+			s.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceDiskWipe", Name: "diskwipe-a"}, Fence: 4}
+		}, custody.ReasonOperationInProgress, "diskwipe-a"},
 		"an active allocation":              {func(s *storedWipe) { s.others = append(s.others, occupant(fleetv1.AllocationActive)) }, WipeRequestNotFree, "alloc-a still names the server"},
 		"a pending allocation":              {func(s *storedWipe) { s.others = append(s.others, occupant("")) }, WipeRequestNotFree, "alloc-a shows"},
 		"allocations that cannot be read":   {func(s *storedWipe) { s.unread = "list MachineAllocationList" }, wait, "the allocations that name the Device"},
@@ -344,27 +346,50 @@ func TestNothingElseRanSinceTheRequestLooked(t *testing.T) {
 	late := own(5)
 	late.Reason = custody.ReasonDeadlineExceeded
 	made := []ops.RequestWipe{{Name: "wipe-a-wipe-1", Step: 1, Fence: 4}}
+	refused := append(slices.Clone(made), ops.RequestWipe{Name: "wipe-a-wipe-2", Step: 2, Fence: 5})
+	reset := func(name string, fence int64, phase ops.Phase, reason string) ops.DeviceBMCReset {
+		return ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: ops.OperationStatus{Phase: phase, Reason: reason, Admission: &ops.OperationAdmission{Fence: fence}}}
+	}
+	late6 := result("DeviceBMCReset", "reset-a", 6)
+	late6.Reason = custody.ReasonDeadlineExceeded
 	for name, test := range map[string]struct {
 		wipes []ops.RequestWipe
 		spec  ops.DeviceCustodySpec
 		ran   bool
+		// resets are the Device's stored BMC resets.
+		resets []ops.DeviceBMCReset
 	}{
-		"nothing since the acceptance":         {nil, ops.DeviceCustodySpec{Fence: 4}, false},
-		"an operation since the acceptance":    {nil, ops.DeviceCustodySpec{Fence: 5}, true},
-		"the wipe was not admitted":            {made, ops.DeviceCustodySpec{Fence: 4}, false},
-		"the wipe ended":                       {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5)}, false},
-		"the wipe passed its deadline":         {made, ops.DeviceCustodySpec{Fence: 6, LastResult: late}, false},
-		"no result":                            {made, ops.DeviceCustodySpec{Fence: 5}, true},
-		"the result of another wipe":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceWipe", "wipe-b-wipe-1", 5)}, true},
-		"the result of another kind":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceInstallation", "wipe-a-wipe-1", 5)}, true},
-		"a result from before the wipe":        {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(4)}, true},
-		"operations after the wipe":            {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5)}, true},
-		"a BMC operation after the wipe":       {made, ops.DeviceCustodySpec{Fence: 6, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 6)}, true},
-		"a BMC operation from before the wipe": {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 3)}, false},
+		"nothing since the acceptance":         {nil, ops.DeviceCustodySpec{Fence: 4}, false, nil},
+		"an operation since the acceptance":    {nil, ops.DeviceCustodySpec{Fence: 5}, true, nil},
+		"the wipe was not admitted":            {made, ops.DeviceCustodySpec{Fence: 4}, false, nil},
+		"the wipe ended":                       {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5)}, false, nil},
+		"the wipe passed its deadline":         {made, ops.DeviceCustodySpec{Fence: 6, LastResult: late}, false, nil},
+		"no result":                            {made, ops.DeviceCustodySpec{Fence: 5}, true, nil},
+		"the result of another wipe":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceWipe", "wipe-b-wipe-1", 5)}, true, nil},
+		"the result of another kind":           {made, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceInstallation", "wipe-a-wipe-1", 5)}, true, nil},
+		"a result from before the wipe":        {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(4)}, true, nil},
+		"operations after the wipe":            {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5)}, true, nil},
+		"a BMC operation after the wipe":       {made, ops.DeviceCustodySpec{Fence: 6, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 6)}, false, nil},
+		"a BMC operation from before the wipe": {made, ops.DeviceCustodySpec{Fence: 5, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 3)}, false, nil},
+		"a BMC reset since the acceptance":     {nil, ops.DeviceCustodySpec{Fence: 5, LastBMCResult: result("DeviceBMCReset", "reset-a", 5)}, false, nil},
+		"a BMC reset that passed its deadline": {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5), LastBMCResult: late6}, false, nil},
+		"a deadline of the wipe, then a reset": {made, ops.DeviceCustodySpec{Fence: 7, LastResult: late, LastBMCResult: result("DeviceBMCReset", "reset-a", 7)}, false, nil},
+		"a BMC reset after a refused wipe":     {refused, ops.DeviceCustodySpec{Fence: 6, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-a", 6)}, false, nil},
+		"another kind in the BMC's record":     {made, ops.DeviceCustodySpec{Fence: 6, LastResult: own(5), LastBMCResult: result("DeviceOther", "other-a", 6)}, true, nil},
+		"a rise before a BMC reset":            {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-b", 7)}, true, nil},
+		"an operation and a BMC reset":         {made, ops.DeviceCustodySpec{Fence: 7, LastResult: result("DeviceDiskWipe", "diskwipe-a", 6), LastBMCResult: result("DeviceBMCReset", "reset-a", 7)}, true, nil},
+		"two BMC resets": {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-b", 7)}, false,
+			[]ops.DeviceBMCReset{reset("reset-a", 6, ops.PhaseSucceeded, ""), reset("reset-b", 7, ops.PhaseSucceeded, "")}},
+		"two BMC resets, one past its deadline": {made, ops.DeviceCustodySpec{Fence: 8, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-b", 8)}, false,
+			[]ops.DeviceBMCReset{reset("reset-a", 6, ops.PhaseFailed, custody.ReasonDeadlineExceeded)}},
+		"a BMC reset that has not ended": {made, ops.DeviceCustodySpec{Fence: 7, LastResult: own(5), LastBMCResult: result("DeviceBMCReset", "reset-b", 7)}, true,
+			[]ops.DeviceBMCReset{reset("reset-a", 6, ops.PhaseDispatched, "")}},
+		"a disk wipe at a fence a BMC reset also recorded": {nil, ops.DeviceCustodySpec{Fence: 5, LastResult: result("DeviceDiskWipe", "diskwipe-a", 5)}, true,
+			[]ops.DeviceBMCReset{reset("reset-a", 5, ops.PhaseFailed, "")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			request := &ops.DeviceWipeRequest{Status: ops.DeviceWipeRequestStatus{Acceptance: &ops.WipeRequestAcceptance{Fence: 4}, Wipes: test.wipes}}
-			if got := custody.RanSince(request, request.Status.Wipes, &test.spec); (got != "") != test.ran {
+			if got := custody.RanSince(request, request.Status.Wipes, test.resets, &test.spec); (got != "") != test.ran {
 				t.Fatalf("RanSince = %q, want a change %v", got, test.ran)
 			}
 		})
@@ -461,6 +486,7 @@ func TestAWipeRequestEndsOnlyAsItsWipeShows(t *testing.T) {
 			}
 			s.succeed(wipe)
 			test.change(s, wipe)
+			s.readAt(time.Now().Add(time.Minute))
 			s.others = append(s.others, wipe)
 			s.rebuild()
 			got, err := s.pass()
@@ -529,7 +555,8 @@ func TestAWipeRequestMakesNoMoreWipesThanItsBound(t *testing.T) {
 	}{
 		"its last wipe failed": {func() error { _, err := s.pass(); return err }, "the last of 3"},
 		"a direct call": {func() error {
-			return s.allocator.startRequestWipe(context.Background(), s.request, ops.MaxRequestWipes+1)
+			_, err := s.allocator.startRequestWipe(context.Background(), s.request, ops.MaxRequestWipes+1)
+			return err
 		}, "made its last wipe"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -646,11 +673,11 @@ func TestAWipeRequestStopsForAnotherOperation(t *testing.T) {
 		"the fence rose and nothing says so": {func(c *spec) { c.Fence++ }, 1, true},
 		"an installation runs":               {running("DeviceInstallation"), 1, true},
 		"a disk wipe runs":                   {running("DeviceDiskWipe"), 1, true},
-		"a BMC reset runs":                   {running("DeviceBMCReset"), 1, true},
+		"a BMC reset runs":                   {running("DeviceBMCReset"), 1, false},
 		"another release wipe runs":          {running("DeviceWipe"), 1, true},
 		"an installation ended":              {ended("DeviceInstallation"), 1, true},
 		"a disk wipe ended":                  {ended("DeviceDiskWipe"), 1, true},
-		"a BMC reset ended":                  {ended("DeviceBMCReset"), 1, true},
+		"a BMC reset ended":                  {ended("DeviceBMCReset"), 2, false},
 		"custody still names the wipe": {func(c *spec) {
 			c.ActiveOperation, c.LastResult = &ops.ActiveOperation{OperationReference: c.LastResult.OperationReference, Fence: c.Fence, Phase: ops.PhaseAdmitted}, nil
 		}, 1, false},
@@ -661,12 +688,180 @@ func TestAWipeRequestStopsForAnotherOperation(t *testing.T) {
 			wipe.Status.Phase, wipe.Status.Evidence = ops.PhaseFailed, nil
 			s.custody.Spec.LastResult.Phase, s.custody.Spec.LastResult.Evidence = ops.PhaseFailed, nil
 			test.change(&s.custody.Spec)
+			s.readAt(time.Now().Add(time.Minute))
 			s.rebuild()
 			got, err := s.pass()
 			if err != nil || len(got.Status.Wipes) != test.wipes || s.wipes() != test.wipes || got.Status.Phase.Ended() != test.ended || (test.ended && got.Status.Reason != WipeRequestServerChanged) {
 				t.Fatalf("request = %+v, %v, want %d wipes, ended %v", got.Status, err, test.wipes, test.ended)
 			}
 		})
+	}
+}
+
+// readAt records that discovery read the server.
+func (s *storedWipe) readAt(at time.Time) {
+	s.device.Status.Discovery.Inventory.ObservedAt = metav1.NewTime(at)
+	s.discovered(metav1.ConditionTrue, "InventoryRead")
+}
+
+func (s *storedWipe) discovered(status metav1.ConditionStatus, reason string) {
+	apimeta.SetStatusCondition(&s.device.Status.Conditions, metav1.Condition{Type: inventory.ConditionDiscovered, Status: status, Reason: reason, ObservedGeneration: s.device.Generation})
+}
+
+// bmcReset stores a BMC reset of the server, admitted at fence, or not yet
+// admitted when fence is 0.
+func (s *storedWipe) bmcReset(name string, fence int64, phase ops.Phase) *ops.DeviceBMCReset {
+	reset := &ops.DeviceBMCReset{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{ops.LabelDeviceUID: string(s.device.UID)}}, Status: ops.OperationStatus{Phase: phase}}
+	reset.Spec.DeviceRef.Name = s.device.Name
+	if fence != 0 {
+		reset.Status.Admission = &ops.OperationAdmission{Fence: fence}
+	}
+	s.others = append(s.others, reset)
+	return reset
+}
+
+// failedWipe is a request whose first wipe failed at now, with a clock the
+// test moves.
+func failedWipe(t *testing.T) (*storedWipe, *time.Time) {
+	now := time.Now().Truncate(time.Second)
+	s := newStoredWipe(t)
+	s.configure = func(a *Allocator) { a.Now = func() time.Time { return now } }
+	wipe := s.ranWipe()
+	finished := metav1.NewTime(now)
+	wipe.Status.Phase, wipe.Status.Evidence, wipe.Status.FinishedAt = ops.PhaseFailed, nil, &finished
+	s.custody.Spec.LastResult.Phase, s.custody.Spec.LastResult.Evidence, s.custody.Spec.LastResult.FinishedAt = ops.PhaseFailed, nil, finished
+	return s, &now
+}
+
+// TestAWipeRequestWaitsForTheBMC fails the request's first wipe and leaves
+// the BMC not ready for another. The request waits, says for what, and uses
+// no wipe. Once the server is read again it makes the next one.
+func TestAWipeRequestWaitsForTheBMC(t *testing.T) {
+	admit := func(s *storedWipe) {
+		c := &s.custody.Spec
+		c.Fence++
+		c.Holder = ops.Holder{Type: ops.HolderService}
+		c.ActiveOperation = &ops.ActiveOperation{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: c.Fence, Phase: ops.PhaseDispatched}
+	}
+	for name, test := range map[string]struct {
+		arrange func(*storedWipe, time.Time)
+		says    string
+	}{
+		"a reset is pending": {func(s *storedWipe, now time.Time) {
+			s.readAt(now.Add(time.Second))
+			s.bmcReset("reset-a", 0, ops.PhasePending)
+		}, "DeviceBMCReset reset-a has not ended"},
+		"a reset runs": {func(s *storedWipe, now time.Time) {
+			s.readAt(now.Add(time.Second))
+			admit(s)
+		}, "DeviceBMCReset reset-a is running"},
+		"discovery reports a fault": {func(s *storedWipe, now time.Time) {
+			s.readAt(now.Add(time.Second))
+			s.discovered(metav1.ConditionFalse, custody.ReasonBMCSystemUnanswered)
+		}, custody.ReasonBMCSystemUnanswered},
+		"no read since the wipe": {func(s *storedWipe, now time.Time) { s.readAt(now.Add(-time.Minute)) }, "since wipe wipe-a-wipe-1 ended"},
+		"no read since the reset": {func(s *storedWipe, now time.Time) {
+			s.readAt(now.Add(time.Minute))
+			c := &s.custody.Spec
+			c.Fence++
+			c.LastBMCResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}, Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(now.Add(2 * time.Minute))}
+		}, "since DeviceBMCReset reset-a ended"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, now := failedWipe(t)
+			test.arrange(s, *now)
+			s.rebuild()
+			got, err := s.pass()
+			if err != nil || got.Status.Phase != ops.WipeRequestWiping || got.Status.Reason != WipeRequestWaitingForBMC || !strings.Contains(got.Status.Message, test.says) || len(got.Status.Wipes) != 1 || s.wipes() != 1 {
+				t.Fatalf("request = %+v, %v, want it to wait for %q", got.Status, err, test.says)
+			}
+			if result, err := s.allocator.WipeFreeServer(context.Background(), client.ObjectKeyFromObject(s.request)); err != nil || result.Done || result.RequeueAfter <= 0 || result.RequeueAfter > wipeBMCRecheck {
+				t.Fatalf("second pass = %+v, %v, want another look within %s", result, err, wipeBMCRecheck)
+			}
+			if again, _ := s.pass(); again.ResourceVersion != got.ResourceVersion {
+				t.Fatal("a pass that changed nothing wrote the request")
+			}
+
+			// The reset ends and discovery reads the server.
+			s.request = got
+			c := &s.custody.Spec
+			if c.ActiveOperation != nil {
+				c.LastBMCResult = &ops.OperationResult{OperationReference: c.ActiveOperation.OperationReference, Fence: c.Fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.NewTime(*now)}
+				c.ActiveOperation, c.Holder = nil, ops.Holder{Type: ops.HolderNone}
+			}
+			for _, object := range s.others {
+				if reset, ok := object.(*ops.DeviceBMCReset); ok {
+					reset.Status.Phase = ops.PhaseCancelled
+				}
+			}
+			s.readAt(now.Add(time.Hour))
+			s.rebuild()
+			if got, err := s.pass(); err != nil || got.Status.Phase != ops.WipeRequestWiping || got.Status.Reason != "" || len(got.Status.Wipes) != 2 || s.wipes() != 2 {
+				t.Fatalf("request = %+v, %v, want its second wipe", got.Status, err)
+			}
+		})
+	}
+}
+
+// TestAWaitingWipeRequestEnds ends the wait for the BMC: at its limit, for an
+// allocation that took the server, and for another operation that ran.
+func TestAWaitingWipeRequestEnds(t *testing.T) {
+	for name, test := range map[string]struct {
+		change func(*storedWipe, *time.Time)
+		reason string
+	}{
+		"just before the limit": {func(_ *storedWipe, now *time.Time) { *now = now.Add(wipeBMCWait - time.Second) }, ""},
+		"at the limit":          {func(_ *storedWipe, now *time.Time) { *now = now.Add(wipeBMCWait) }, WipeRequestBMCNotReady},
+		"an allocation holds the server": {func(s *storedWipe, _ *time.Time) {
+			s.custody.Spec.Holder = ops.Holder{Type: ops.HolderAllocation, AllocationRef: &ops.LocalReference{Name: "machine-a"}}
+		}, WipeRequestNotFree},
+		"an allocation names the server": {func(s *storedWipe, _ *time.Time) {
+			claim := &fleetv1.MachineAllocation{ObjectMeta: metav1.ObjectMeta{Name: "machine-a", Namespace: namespace}}
+			claim.Spec.DeviceRef.Name = s.device.Name
+			claim.Labels = map[string]string{fleetv1.LabelDeviceUID: string(s.device.UID)}
+			s.others = append(s.others, claim)
+		}, WipeRequestNotFree},
+		"a disk wipe ran": {func(s *storedWipe, now *time.Time) {
+			c := &s.custody.Spec
+			c.Fence++
+			c.LastResult = &ops.OperationResult{OperationReference: ops.OperationReference{Kind: "DeviceDiskWipe", Name: "diskwipe-a"}, Fence: c.Fence, Phase: ops.PhaseFailed, FinishedAt: metav1.NewTime(*now)}
+		}, WipeRequestServerChanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, now := failedWipe(t)
+			s.discovered(metav1.ConditionFalse, custody.ReasonBMCSystemUnanswered)
+			test.change(s, now)
+			s.rebuild()
+			got, err := s.pass()
+			if err != nil || got.Status.Phase.Ended() != (test.reason != "") || test.reason != "" && got.Status.Reason != test.reason || s.wipes() != 1 {
+				t.Fatalf("request = %+v, %v, want it ended with %q", got.Status, err, test.reason)
+			}
+		})
+	}
+}
+
+// TestAWipeRequestMadeDuringABMCResetWaits accepts a request while a reset
+// holds the free server, and makes its first wipe once the reset ended.
+func TestAWipeRequestMadeDuringABMCResetWaits(t *testing.T) {
+	s := newStoredWipe(t)
+	s.readAt(time.Now())
+	c := &s.custody.Spec
+	reset := ops.OperationReference{Kind: "DeviceBMCReset", Name: "reset-a"}
+	c.Holder = ops.Holder{Type: ops.HolderService}
+	c.ActiveOperation = &ops.ActiveOperation{OperationReference: reset, Fence: c.Fence, Phase: ops.PhaseDispatched}
+	s.accepted()
+	got, err := s.pass()
+	if err != nil || got.Status.Reason != WipeRequestWaitingForBMC || len(got.Status.Wipes) != 0 {
+		t.Fatalf("request = %+v, %v, want it to wait", got.Status, err)
+	}
+	s.request = got
+	c.ActiveOperation, c.Holder = nil, ops.Holder{Type: ops.HolderNone}
+	c.LastBMCResult = &ops.OperationResult{OperationReference: reset, Fence: c.Fence, Phase: ops.PhaseFailed, Reason: custody.ReasonDeadlineExceeded, FinishedAt: metav1.NewTime(time.Now().Add(time.Second))}
+	c.Fence++
+	s.readAt(time.Now().Add(time.Minute))
+	s.rebuild()
+	if got, err := s.pass(); err != nil || len(got.Status.Wipes) != 1 || s.wipes() != 1 {
+		t.Fatalf("request = %+v, %v, want its first wipe", got.Status, err)
 	}
 }
 

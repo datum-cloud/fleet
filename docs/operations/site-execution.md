@@ -1334,7 +1334,11 @@ Then watch it:
 kubectl get devicewiperequest node7-wipe-request-1 -o custom-columns='PHASE:.status.phase,REASON:.status.reason,MESSAGE:.status.message,WIPES:.status.wipes[*].name'
 ```
 
-It goes `Pending`, `Wiping` and ends `Succeeded`, `Failed` or `Cancelled`. It
+It goes `Pending`, `Wiping` and ends `Succeeded`, `Failed` or `Cancelled`.
+While it is `Wiping` with `WaitingForBMC`, its next wipe waits for the server's
+BMC: a BMC reset is pending or runs, or discovery has not read the server since.
+The message says which, and until when it waits, four hours at most. You need
+not do anything: the request goes on once discovery reads the server. It
 refuses, and sends nothing, when:
 
 | Reason | Why |
@@ -1343,7 +1347,7 @@ refuses, and sends nothing, when:
 | `AdoptedDevice` | The capacity adopts a server that may run a workload |
 | `ExternalWorkload` | The Device records a running workload that Fleet did not install. [Clear the mark](physical-inventory.md#servers-that-already-run-a-workload) once the server has left it |
 | `AlreadyWiped` | The server's current result already proves it clean |
-| `OperationInProgress` | An operation runs on the server |
+| `OperationInProgress` | An operation other than a BMC reset runs on the server |
 | `DeviceNotActive`, `SystemUUIDMismatch`, `DeviceIdentityMismatch` | The Device is retiring or being deleted, also when that began after the request was accepted and before its wipe was admitted; or the request names another server, or its Device was deleted, even if a finalizer still holds it, or recorded again before the wipe was admitted, or deleted after Fleet lost its custody record of a running wipe. The disks of that server are then not shown to be clean, and its site may still be working on it until the wipe's `status.deadline`: wait for that before you use the server again. Create a new request for the Device as it is recorded now |
 | `CreatorNotPermitted` | The creator is a Fleet identity. Only staff ask for it |
 | `NothingCanWipe`, `NoCleaningPolicy` | The server is bound allocation-only, has no boot interface, has no cleaning policy, or more than one capacity names it |
@@ -1351,7 +1355,8 @@ refuses, and sends nothing, when:
 | `BootAddressClaims` | The manager gives out boot addresses from claims, which only a release's wipe has |
 | `NameTaken`, `NameTooLong` | A wipe with the request's wipe name exists, or the name is too long for its wipes' names. Use another name |
 | `WipeRequestInProgress` | Another request for the same Device has not ended. A request for an earlier Device of that name does not count |
-| `ServerChanged` | An operation ran, or the capacity's policy, boot interface or drives changed, since the request looked |
+| `BMCNotReady` | The server's BMC did not answer discovery within four hours. Reset it, and create a new request once discovery reads the server |
+| `ServerChanged` | An operation other than a BMC reset ran, or the capacity's policy, boot interface or drives changed, since the request looked |
 | `WipeUnproven` | A wipe succeeded and does not prove the server clean, for example its evidence names no drive by serial, its Device was deleted since, or the records that show it could not be read for five minutes |
 | `HolderMismatch`, `WipeRequestMismatch` | An allocation took the server, or the fence moved, before the coordinator admitted the wipe |
 | `UnsupportedKind` | The site's build does not run this wipe. Roll out the site first |
