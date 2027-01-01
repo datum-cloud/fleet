@@ -363,10 +363,10 @@ type Resumer interface {
 // endpoint, which outlives the site process and keeps the Device's other
 // operations out while it is open.
 //
-// CloseLeftWindow closes the window an earlier site process may have opened
-// for this assignment, and no other. It has no connection and sends the
-// server nothing. It returns what staff should read of the window, also when
-// it could not be shown closed.
+// CloseLeftWindow closes the window an earlier run, in this site process or
+// another, may have opened for this assignment, and no other. It has no
+// connection and sends the server nothing. It returns what staff should read
+// of the window, also when it could not be shown closed.
 type WindowCloser interface {
 	CloseLeftWindow(ctx context.Context, work *Work) string
 }
@@ -834,12 +834,9 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 			if past {
 				reason = ReasonDeadline
 			}
-			note := ""
-			if closer, ok := kind.(WindowCloser); ok {
-				note = closer.CloseLeftWindow(ctx, work)
-				if ctx.Err() != nil {
-					return custody.SiteResult{}, context.Cause(ctx)
-				}
+			note := closeLeftWindow(ctx, kind, work)
+			if ctx.Err() != nil {
+				return custody.SiteResult{}, context.Cause(ctx)
 			}
 			return fail(reason, joinNotes("the operation's begun record may have been lost, so an earlier site process may have run it; this process sent the server nothing and the outcome is unknown", note), err)
 		case err != nil:
@@ -853,6 +850,8 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		}
 		lost, unbegun = began, !began
 	}
+	// A step of this run sets work.sent too.
+	earlier := work.sent || lost
 	// A kind that must not run twice is recovered, not run, when an earlier
 	// process began it, and when a run stopped here starts after the
 	// deadline. Any other kind runs again from its first step.
@@ -941,11 +940,21 @@ func (r *Runner) run(ctx context.Context, assignment Assignment) (custody.SiteRe
 		return fail(reason, message, err)
 	}
 	if refusal != nil {
+		note := ""
+		if earlier {
+			// This failure ends the operation, so nothing later closes the
+			// window the earlier run opened.
+			note = closeLeftWindow(ctx, kind, work)
+			if parent.Err() != nil {
+				return custody.SiteResult{}, context.Cause(parent)
+			}
+		}
+		message := joinNotes(refusal.Message, note)
 		if work.sent && unanswered(refusal) {
 			// What the earlier run sent is not known to have ended.
-			return fail(refusal.Reason, refusal.Message, &Cause{Message: refusal.Message, Err: refusal.Cause, Outcome: ops.CauseUnknown})
+			return fail(refusal.Reason, message, &Cause{Message: refusal.Message, Err: refusal.Cause, Outcome: ops.CauseUnknown})
 		}
-		return fail(refusal.Reason, refusal.Message, refusal.Cause)
+		return fail(refusal.Reason, message, refusal.Cause)
 	}
 	var evidence any
 	if resumer != nil {
@@ -1186,6 +1195,16 @@ func (r *Runner) prepare(ctx context.Context, work *Work, first bool) *custody.R
 	}
 	work.Connection = connection
 	return kind.Check(ctx, work)
+}
+
+// closeLeftWindow is CloseLeftWindow for a kind that serves its run from a
+// window, and "" for any other.
+func closeLeftWindow(ctx context.Context, kind Kind, work *Work) string {
+	closer, ok := kind.(WindowCloser)
+	if !ok {
+		return ""
+	}
+	return closer.CloseLeftWindow(ctx, work)
 }
 
 func joinNotes(notes ...string) string {
