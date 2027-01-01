@@ -363,13 +363,14 @@ func TestTheLatestPossibleEndOfABMCEraseIsNamed(t *testing.T) {
 	unbounded := wipe("c", now)
 	unbounded.Status.Phase, unbounded.Status.FinishedAt = ops.PhaseDispatched, nil
 	state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: device.Name, Namespace: "default"}}
-	early, late := wipe("a", now.Add(-time.Hour)), wipe("b", now.Add(-time.Minute))
+	// The reader lists by name, so the latest comes first.
+	late, early := wipe("a", now.Add(-time.Minute)), wipe("b", now.Add(-time.Hour))
 	for name, c := range map[string]struct {
 		wipes []client.Object
 		want  string
 		until time.Time
 	}{
-		"two wipes":                 {[]client.Object{early, late}, "b", now.Add(allowed - time.Minute)},
+		"two wipes":                 {[]client.Object{early, late}, "a", now.Add(allowed - time.Minute)},
 		"one that no record bounds": {[]client.Object{early, unbounded}, "c", time.Time{}},
 	} {
 		t.Run(name, func(t *testing.T) {
