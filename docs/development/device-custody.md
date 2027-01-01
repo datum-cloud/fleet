@@ -1619,7 +1619,46 @@ operation. Admission refuses:
 
   The rule needs the operation's own status and the same Device. It does not
   apply when the status was lost too, or when the Device was recorded again with
-  another UID.
+  another UID. The next rule covers that server.
+
+  <a id="recorded-again"></a>
+  **A server recorded again waits for its earlier operation.** Custody names one
+  Device, so custody of a new Device does not show an operation that was admitted
+  for an earlier record of its server. Until that operation's own deadline, plus
+  the clock skew, no allocation claims the new Device and custody admits nothing
+  for it except a BMC reset, which runs nothing on the host. An operation that has
+  not ended counts when its admission recorded:
+
+  - the same BMC key as the Device, also while its own Device is still recorded,
+    so a server recorded a second time is not claimed while the first record's
+    operation runs; or
+  - the same system UUID, once its own Device is deleted or `Retired`. Two
+    recorded Devices that share only a UUID are two servers.
+
+  An operation that the coordinator refused after its custody was lost keeps the
+  `CustodyLost` condition and counts the same way. It also holds its own Device
+  when that was never recorded again, because its site may still run it.
+
+  Every kind counts but the BMC reset. An operation that was never admitted, or
+  whose end custody took from its site, holds nothing. A placeholder system UUID
+  identifies no server, so then only the BMC key counts. The site does not matter,
+  so the rule holds for a server that moved.
+
+  An operation that queues waits `Pending`, and one that does not queue, such as
+  one that staff order, is refused. Both have the reason `OperationInProgress`,
+  and the message names the earlier operation and gives the time. The capacity is
+  not `Available` meanwhile, with the same reason and message, so the allocator
+  does not pick the server.
+
+  The lookup lists custody, each operation kind and the Devices. One lookup is kept
+  for a minute and serves every wait, the projector and the allocator's search, so
+  passes that come each second cost one lookup a minute, however many servers are
+  free or held. Nothing is admitted or claimed on a kept lookup: admission that
+  finds no operation to wait for looks again first, and each claim looks again.
+  Capacity can therefore read `Available` for up to a minute after such an
+  operation begins to count, and a claim made then is refused. When the lookup
+  fails, `Available` is `Unknown` with `EarlierWorkUnknown` for capacity that
+  nothing else withholds, and other capacity keeps its own reason.
 
   An operation in any other phase was handed to no site, because the status says
   `Admitted` before the first delivery. It is decided again and may be sent, also
@@ -1637,7 +1676,7 @@ operation. Admission refuses:
   | --- | --- |
   | `CreatorNotPermitted` | Rule 2 |
   | `HolderMismatch` | Rule 2 or 3 |
-  | `OperationInProgress` | Rule 4 |
+  | `OperationInProgress` | Rule 4, also for an operation admitted for an earlier record of the server |
   | `DeviceIdentityMismatch` | Rule 5: discovery reports `IdentityMatched` false at the Device's current generation, or the Device records no BMC endpoint or system UUID |
   | `DiscoveryNotCurrent` | Rule 5, waiting: discovery has not matched identity at the current generation, its last complete read is too old (the message then quotes the reason and message of the read that failed), or it has not recorded the BMC key at the current endpoint |
   | `SharedPublicKey` | Rule 6 |
@@ -2477,11 +2516,15 @@ inputs, and nothing else writes them.
   commissionings once, not once per capacity, and so does each projector
   pass. A capacity whose reads or evaluation fail is skipped; the error is
   returned only when nothing is offered.
-- **Never Available by mistake.** Three reasons cover a free server that
+- **Never Available by mistake.** These reasons cover a free server that
   nobody can be given. The allocator refuses each too.
   - `StillAllocated`: custody has no holder, but an `Active` or `Releasing`
     allocation names the server. It also shows for a moment at the end of each
     release.
+  - `OperationInProgress`: an operation admitted for an earlier record of the
+    server [may still run](#recorded-again). The message names it and gives the
+    time. The projector may not read operations, so the coordinator reads them
+    for it.
   - `WipeRequired`: an allocation held the server before, and its latest
     operation is not a wipe that proves each drive by serial number. It applies
     only where the manager serves physical customers, and only to capacity with

@@ -214,7 +214,7 @@ func Coordinate(ctx context.Context, c Config, o CoordinatorOptions, onError fun
 	if err != nil {
 		return err
 	}
-	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: capacity.Policies(projectorAPI, DeviceNamespace)}
+	projector := &capacity.Projector{Reader: projectorAPI, Writer: projectorAPI, Namespace: DeviceNamespace, Cleaning: capacity.Policies(projectorAPI, DeviceNamespace), EarlierRuns: coord.CachedEarlierRuns}
 	// The capacity projector's identity also writes the server summaries, as
 	// in fleet-manager. The lab serves a fixed set of projects, so it names
 	// no customer set.
@@ -285,7 +285,7 @@ func runner(ctx context.Context, c Config, coord *custody.Coordinator, hub *coor
 		Provider: r.Provider.API, ProviderCreator: providerCreator,
 		Releaser: releaser, ReleaseCreator: releaseCreator,
 		Custody: coord, Namespace: DeviceNamespace,
-		Capacity:      &capacity.Projector{Reader: r.Provider.API, Namespace: DeviceNamespace, Cleaning: capacity.Policies(r.Provider.API, DeviceNamespace)},
+		Capacity:      &capacity.Projector{Reader: r.Provider.API, Namespace: DeviceNamespace, Cleaning: capacity.Policies(r.Provider.API, DeviceNamespace), EarlierRuns: coord.CachedEarlierRuns},
 		BootInterface: "primary", TargetDisks: []string{"disk-0"},
 		Sites: sites,
 	}
