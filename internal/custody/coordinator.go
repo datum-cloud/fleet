@@ -1175,7 +1175,11 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 	if d.phase.Ended() {
 		finished := metav1.NewTime(c.now())
 		want.FinishedAt = &finished
-		want.Outcome = unadmittedOutcome(c.Registry.Kind(c.gvkOf(operation).Kind), operation, d.phase, d.reason, current.AdmittedAt != nil)
+		if kind := c.Registry.Kind(c.gvkOf(operation).Kind); current.AdmittedAt != nil {
+			want.Outcome = lostOutcome(kind, operation, d.phase, d.reason, c.now())
+		} else {
+			want.Outcome = unadmittedOutcome(kind, operation, d.phase, d.reason, false)
+		}
 		// An operation whose custody was lost while it ran is a candidate
 		// again, and it may have run. admittedAt shows that: it is copied from
 		// custody, and nothing is delivered before that. Admission alone does
@@ -1184,6 +1188,9 @@ func (c *Coordinator) mark(ctx context.Context, operation ops.Operation, d decis
 		// run.
 		if current.AdmittedAt != nil {
 			want.Admission, want.AdmittedAt = current.Admission, current.AdmittedAt
+			// What it was given may be the only record left of the run.
+			want.Conditions = custodyLost(operation, d.reason, finished)
+			want.Fence, want.Deadline, want.InputDigest, want.Snapshot = current.Fence, current.Deadline, current.InputDigest, current.Snapshot
 			// It may have run, so it keeps the steps it took, and nobody saw
 			// the last one end.
 			want.Steps, want.OmittedSteps = CloseSteps(current.Steps, ops.StepUnknown, finished), current.OmittedSteps

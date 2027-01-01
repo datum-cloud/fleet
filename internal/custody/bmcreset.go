@@ -135,6 +135,11 @@ func checkAutomaticBMCReset(ctx context.Context, admission *Admission) *Refusal 
 // may run for as long after that as the policy allows the slowest drive that
 // has no proof. A record that does not say how long gets the longest time a
 // wipe may allow its drives.
+//
+// The site of a wipe whose custody was lost may send an erase after the wipe
+// ended here, until the wipe's own deadline. So may the site of one that has not
+// ended, which nothing may ever end once its Device is gone. The time then
+// counts from that deadline, so it always passes.
 func BMCEraseMayRun(ctx context.Context, reader client.Reader, device *inventory.Device, state *ops.DeviceCustody, now time.Time) (string, error) {
 	var list ops.DeviceWipeList
 	if err := reader.List(ctx, &list, client.InNamespace(state.Namespace)); err != nil {
@@ -166,11 +171,11 @@ func BMCEraseMayRun(ctx context.Context, reader client.Reader, device *inventory
 		}
 	}
 	for _, wipe := range unproven {
-		finished := wipe.Status.FinishedAt
-		if finished == nil {
-			return wipe.Name, nil
+		lastSent := wipe.Status.FinishedAt
+		if deadline := wipe.Status.Deadline; lastSent == nil || CustodyWasLost(wipe.Status) && deadline != nil && deadline.After(lastSent.Time) {
+			lastSent = deadline
 		}
-		if finished.After(idle) && now.Before(finished.Add(slowest(unerased(wipe)))) {
+		if lastSent == nil || lastSent.After(idle) && now.Before(lastSent.Add(slowest(unerased(wipe)))) {
 			return wipe.Name, nil
 		}
 	}

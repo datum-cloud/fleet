@@ -905,6 +905,57 @@ func TestAnAdmittedWipeKeepsItsRequestUntilItEnds(t *testing.T) {
 	}
 }
 
+// TestAWipeRequestEndsOnceItsWipesCustodyAndDeviceAreGone loses custody of a
+// request's wipe while it runs, and then deletes the Device. Nothing else ends
+// the wipe, so the request ends it, and ends Failed without another wipe.
+func TestAWipeRequestEndsOnceItsWipesCustodyAndDeviceAreGone(t *testing.T) {
+	e, device := usedServer(t)
+	e.unwipe(device.Name)
+	e.site.mu.Lock()
+	e.site.holdDeliver = true
+	e.site.mu.Unlock()
+	request := newWipeRequest("wipe-custody-lost", device)
+	e.create(request)
+	name := e.wipeFree(request.Name, 2).Status.Wipes[0].Name
+	wipe := &ops.DeviceWipe{}
+	e.until("the wipe is admitted", func() bool {
+		if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, wipe); err != nil {
+			t.Fatal(err)
+		}
+		return wipe.Status.Phase == ops.PhaseAdmitted
+	})
+	state := e.custody(device.Name)
+	state.Finalizers = nil
+	if err := e.admin.Update(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.admin.Delete(e.ctx, state); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.wipeFree(request.Name, 1); got.Status.Phase != ops.WipeRequestWiping {
+		t.Fatalf("the request ended while the coordinator can still decide its wipe: %+v", got.Status)
+	}
+	if err := e.admin.Delete(e.ctx, e.device(device.Name)); err != nil {
+		t.Fatal(err)
+	}
+	got := e.wipeFree(request.Name, 2)
+	if got.Status.Phase != ops.WipeRequestFailed || got.Status.Reason != custody.ReasonDeviceIdentityMismatch || len(got.Status.Wipes) != 1 || got.Status.Wipes[0].Phase != ops.PhaseFailed {
+		t.Fatalf("request = %+v, want Failed %s after one wipe", got.Status, custody.ReasonDeviceIdentityMismatch)
+	}
+	if err := e.admin.Get(e.ctx, client.ObjectKey{Namespace: namespace, Name: name}, wipe); err != nil {
+		t.Fatal(err)
+	}
+	if wipe.Status.Deadline != nil && !strings.Contains(got.Status.Message, "until "+wipe.Status.Deadline.UTC().Format(time.RFC3339)+": wait") {
+		t.Fatalf("message = %q, want it to say how long to wait", got.Status.Message)
+	}
+	if wipe.Status.Fence == 0 || wipe.Status.Deadline == nil || wipe.Status.InputDigest == "" || wipe.Status.Snapshot == nil {
+		t.Fatalf("wipe = %+v, want what its admission recorded", wipe.Status)
+	}
+	if !custody.MayHaveRun(wipe.Status) || !strings.Contains(wipe.Status.Message, "nothing shows whether the disks were erased") {
+		t.Fatalf("wipe = %+v, want it to say that it may have run", wipe.Status)
+	}
+}
+
 // TestAWipeRequestWhoseDeviceIsGoneAfterItsWipeEnds deletes the Device after
 // the wipe succeeded and before the request read its proof.
 func TestAWipeRequestWhoseDeviceIsGoneAfterItsWipeEnds(t *testing.T) {

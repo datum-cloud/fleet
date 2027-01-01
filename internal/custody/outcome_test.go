@@ -281,6 +281,32 @@ func TestNextMessages(t *testing.T) {
 	}
 }
 
+// TestALostOperationSaysToWait gives the next step of an operation refused after
+// its custody was lost: to wait until its deadline, and then the next words, if
+// there are any. The cause is never given as a step.
+func TestALostOperationSaysToWait(t *testing.T) {
+	now := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+	deadline := metav1.NewTime(now.Add(2 * time.Hour))
+	status := ops.OperationStatus{Phase: ops.PhaseAdmitted, AdmittedAt: &metav1.Time{Time: now}, Deadline: &deadline}
+	const wait = "Wait until 2000-01-02T02:00:00Z"
+	for _, c := range []struct {
+		family    OutcomeFamily
+		operation ops.Operation
+		want      string
+	}{
+		{OutcomeBMCReset, &ops.DeviceBMCReset{Status: status}, wait},
+		{OutcomeBurnIn, &ops.DeviceCommissioning{Status: status}, wait},
+		{OutcomeWipe, &ops.DeviceWipe{Status: status}, wait + ", then wipe the server"},
+	} {
+		t.Run(string(c.family), func(t *testing.T) {
+			outcome := lostOutcome(&Kind{Outcome: c.family}, c.operation, ops.PhaseFailed, ReasonDeviceIdentityMismatch, now)
+			if outcome.NextMessage != c.want || outcome.Retry.Safety == ops.RetrySafe {
+				t.Errorf("next = %q with retry %+v, want %q and no safe retry", outcome.NextMessage, outcome.Retry, c.want)
+			}
+		})
+	}
+}
+
 func TestAFinalPowerTheSchemaRefusesIsDropped(t *testing.T) {
 	at := metav1.NewTime(time.Unix(1700000000, 0))
 	for name, power := range map[string]*ops.PowerObservation{

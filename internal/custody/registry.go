@@ -26,6 +26,8 @@ import (
 	inventory "go.datum.net/fleet/internal/api/inventory/v1alpha1"
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/sealed"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -264,9 +266,13 @@ const ReasonBMCRedfishStuck = "BMCRedfishStuck"
 
 // Unproven reports an operation that ended Failed after it was admitted
 // without proof that nothing ran: a failed or unobserved step, a passed
-// deadline, or a result custody could not accept. Its effects, such as a
-// published boot reservation, may still be in place.
+// deadline, or a result custody could not accept. One whose custody was lost
+// after it was admitted counts too, whatever reason ended it. Its effects, such
+// as a published boot reservation, may still be in place.
 func Unproven(status ops.OperationStatus) bool {
+	if CustodyWasLost(status) {
+		return true
+	}
 	if status.Phase != ops.PhaseFailed || (status.Admission == nil && status.AdmittedAt == nil) {
 		return false
 	}
@@ -275,6 +281,25 @@ func Unproven(status ops.OperationStatus) bool {
 		return true
 	}
 	return false
+}
+
+// CustodyWasLost reports an operation that the coordinator refused after its
+// custody was lost. It was admitted before that, so its site may have run it, and
+// may go on until the operation's deadline. One that custody holds the server
+// for instead ends DeadlineExceeded at that deadline, and is not reported.
+//
+// Only the coordinator's own condition shows this. The coordinator gives the
+// same reasons to an operation it never admitted, and a site to one it refused
+// before it sent anything. A site's failure can read Interrupted too.
+func CustodyWasLost(status ops.OperationStatus) bool {
+	return status.Phase.Ended() && (status.Admission != nil || status.AdmittedAt != nil) && meta.IsStatusConditionTrue(status.Conditions, ops.ConditionCustodyLost)
+}
+
+// custodyLost is the conditions of an operation the coordinator ends at now
+// because its custody was lost after it was admitted.
+func custodyLost(operation ops.Operation, reason string, now metav1.Time) []metav1.Condition {
+	return []metav1.Condition{{Type: ops.ConditionCustodyLost, Status: metav1.ConditionTrue, ObservedGeneration: operation.GetGeneration(), LastTransitionTime: now,
+		Reason: reason, Message: "Fleet lost its custody record after the operation was admitted, so its site may have run it."}}
 }
 
 // sharedReasons are the reasons every kind may raise.

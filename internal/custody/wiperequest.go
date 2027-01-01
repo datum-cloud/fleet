@@ -155,12 +155,16 @@ func NotActive(device *inventory.Device) string {
 	return ""
 }
 
-// RefuseLostWipe ends a free server's wipe that was not admitted and whose
-// Device is gone, being deleted or recorded again, with
-// DeviceIdentityMismatch. The coordinator decides no operation of a Device
-// that is gone, so nothing else ends such a wipe.
+const lostRunningWipe = "Fleet lost its custody record of the wipe and the Device was deleted while the wipe may have run, so nothing shows whether the disks were erased; the site may still be working on the server until the wipe's deadline, so wait for that before using the server again"
+
+// RefuseLostWipe ends a free server's wipe that nothing else can end, with
+// DeviceIdentityMismatch: one that was not admitted and whose Device is gone,
+// being deleted or recorded again, and one that may be running and whose
+// custody and Device are both gone. The coordinator decides no operation of a
+// Device that is gone.
 //
-// Once the refusal is written, the wipe never runs, also when an admission is
+// Once the refusal of a wipe that was not admitted is written, the wipe never
+// runs, also when an admission is
 // in flight. An admission records itself in the wipe's status before custody
 // names the wipe, and both writes to the status carry its resourceVersion, so
 // one of them loses. An admission that loses admits nothing. A refusal that
@@ -171,17 +175,23 @@ func NotActive(device *inventory.Device) string {
 // admitOne reads the Device again before custody names the wipe, so an
 // admission recorded for a Device that is already lost goes no further.
 //
-// A wipe that custody names is left to end by its result or its deadline.
+// A wipe that custody names is left to end by its result or its deadline. One
+// that was admitted, and whose custody and Device are both gone, has neither.
+// It ends Failed and keeps what its admission recorded, because it may have run
+// and its site may still be working until that deadline.
 func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
 	wipe := &ops.DeviceWipe{}
 	if err := c.Client.Get(ctx, client.ObjectKey{Namespace: c.config().Namespace, Name: name}, wipe); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if phase := wipe.Status.Phase; phase != "" && phase != ops.PhasePending {
+	running := wipe.Status.Phase.Running()
+	if phase := wipe.Status.Phase; phase != "" && phase != ops.PhasePending && !running {
 		return nil
 	}
 	device, err := c.device(ctx, wipe.Spec.DeviceRef.Name)
-	if err != nil || (device != nil && device.DeletionTimestamp.IsZero() && string(device.UID) == wipe.Labels[ops.LabelDeviceUID]) {
+	// While a Device has the name, the coordinator decides a running wipe
+	// whose custody was lost.
+	if err != nil || (running && device != nil) || (device != nil && device.DeletionTimestamp.IsZero() && string(device.UID) == wipe.Labels[ops.LabelDeviceUID]) {
 		return err
 	}
 	// Custody may name the wipe before the wipe's status says so.
@@ -192,9 +202,23 @@ func (c *Coordinator) RefuseLostWipe(ctx context.Context, name string) error {
 	if active := custody.Spec.ActiveOperation; active != nil && active.Kind == "DeviceWipe" && active.Name == wipe.Name {
 		return nil
 	}
+	// Custody may also have recorded the wipe's end, which the coordinator
+	// still copies to the wipe.
+	if last := custody.Spec.LastResult; running && last != nil && last.Kind == "DeviceWipe" && last.Name == wipe.Name && admittedAt(wipe, last.Fence) {
+		return nil
+	}
 	// Not writeStatus: it reports a conflict as done, and nothing else would
 	// refuse the wipe then.
 	finished := metav1.NewTime(c.now())
+	if running {
+		// The rest of the status may be the only record left of the run.
+		status := &wipe.Status
+		status.Phase, status.Reason, status.Message, status.FinishedAt = ops.PhaseFailed, ReasonDeviceIdentityMismatch, lostRunningWipe, &finished
+		status.Steps = CloseSteps(status.Steps, ops.StepUnknown, finished)
+		status.Progress, status.Waiting, status.Conditions = nil, nil, custodyLost(wipe, ReasonDeviceIdentityMismatch, finished)
+		status.Outcome = lostOutcome(c.Registry.Kind("DeviceWipe"), wipe, ops.PhaseFailed, ReasonDeviceIdentityMismatch, c.now())
+		return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))
+	}
 	wipe.Status = ops.OperationStatus{Phase: ops.PhaseFailed, Reason: ReasonDeviceIdentityMismatch, Message: "the Device was deleted before the wipe was admitted", FinishedAt: &finished,
 		Outcome: unadmittedOutcome(c.Registry.Kind("DeviceWipe"), wipe, ops.PhaseFailed, ReasonDeviceIdentityMismatch, false)}
 	return client.IgnoreNotFound(c.Client.Status().Update(ctx, wipe))

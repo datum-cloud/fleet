@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -409,7 +410,6 @@ func TestALostWipeIsRefusedOnlyWhileNothingRunsIt(t *testing.T) {
 	}{
 		"not decided": {func(*requestedWipe) {}, true},
 		"waiting":     {func(r *requestedWipe) { r.wipe.Status.Phase = ops.PhasePending }, true},
-		"dispatched":  {func(r *requestedWipe) { r.wipe.Status.Phase = ops.PhaseDispatched }, false},
 		"custody names it": {func(r *requestedWipe) {
 			r.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: reference("DeviceWipe", r.wipe)}
 		}, false},
@@ -430,6 +430,147 @@ func TestALostWipeIsRefusedOnlyWhileNothingRunsIt(t *testing.T) {
 			_, status := r.read(t, coord.Client)
 			if refused := status.Phase == ops.PhaseFailed && status.Reason == ReasonDeviceIdentityMismatch; refused != test.refused || (!refused && status.Phase != before) {
 				t.Fatalf("wipe = %+v, want refused %v", status, test.refused)
+			}
+		})
+	}
+}
+
+// TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone loses custody of a wipe
+// that runs. Nothing ends it once its Device is deleted too, so it ends Failed
+// and says that it may have run. In any other state custody or the coordinator
+// still ends it.
+func TestARunningWipeEndsOnlyOnceCustodyAndDeviceAreGone(t *testing.T) {
+	const fence = 5
+	ended := func(r *requestedWipe, fence int64) {
+		r.custody.Spec.LastResult = &ops.OperationResult{OperationReference: reference("DeviceWipe", r.wipe), Fence: fence, Phase: ops.PhaseSucceeded, FinishedAt: metav1.Now()}
+	}
+	for name, test := range map[string]struct {
+		change func(*requestedWipe)
+		stays  bool
+		kept   bool
+	}{
+		"both gone":                         {change: func(*requestedWipe) {}},
+		"custody that knows no wipe":        {change: func(*requestedWipe) {}, kept: true},
+		"custody ended an earlier namesake": {change: func(r *requestedWipe) { ended(r, fence-1) }, kept: true},
+		"custody recorded its end":          {change: func(r *requestedWipe) { ended(r, fence) }, kept: true, stays: true},
+		"custody runs it": {change: func(r *requestedWipe) {
+			r.custody.Spec.ActiveOperation = &ops.ActiveOperation{OperationReference: reference("DeviceWipe", r.wipe), Fence: fence}
+		}, kept: true, stays: true},
+		"the Device is there": {change: func(r *requestedWipe) { r.gone = false }, stays: true},
+	} {
+		for _, phase := range []ops.Phase{ops.PhaseAdmitted, ops.PhaseDispatched} {
+			t.Run(name+", "+string(phase), func(t *testing.T) {
+				r := newRequestedWipe(t)
+				at := metav1.NewTime(time.Now().UTC().Truncate(time.Second))
+				until := metav1.NewTime(at.Add(time.Hour))
+				r.wipe.Status = ops.OperationStatus{Phase: phase, Fence: fence, Admission: &ops.OperationAdmission{Fence: fence}, AdmittedAt: &at, Deadline: &until, InputDigest: "example-digest", Snapshot: &ops.DeviceSnapshot{SystemUUID: "00000000-0000-4000-8000-0000000000a7"},
+					Waiting: &ops.OperationWaiting{Reason: ops.WaitingForSite, Since: at}}
+				before := r.wipe.Status
+				r.gone = true
+				test.change(r)
+				api := r.client(t)
+				if !test.kept {
+					if err := api.Delete(context.Background(), r.custody); err != nil {
+						t.Fatal(err)
+					}
+				}
+				registry, err := DefaultRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				coord := &Coordinator{Client: api, Registry: registry}
+				if err := coord.RefuseLostWipe(context.Background(), r.wipe.Name); err != nil {
+					t.Fatal(err)
+				}
+				wipe := &ops.DeviceWipe{}
+				if err := api.Get(context.Background(), client.ObjectKeyFromObject(r.wipe), wipe); err != nil {
+					t.Fatal(err)
+				}
+				status := wipe.Status
+				if test.stays {
+					if status.Phase != phase {
+						t.Fatalf("wipe = %+v, want it left %s", status, phase)
+					}
+					return
+				}
+				if status.Phase != ops.PhaseFailed || status.Reason != ReasonDeviceIdentityMismatch || !MayHaveRun(status) {
+					t.Fatalf("wipe = %+v, want Failed, and a record that it may have run", status)
+				}
+				if status.Fence != before.Fence || status.InputDigest != before.InputDigest || status.Snapshot == nil || !reflect.DeepEqual(*status.Snapshot, *before.Snapshot) || !status.Deadline.Equal(before.Deadline) || !status.AdmittedAt.Equal(before.AdmittedAt) || status.Waiting != nil {
+					t.Fatalf("wipe = %+v, want what the admission recorded: %+v", status, before)
+				}
+				if !strings.Contains(status.Message, "until the wipe's deadline") {
+					t.Fatalf("message = %q, want it to say that the site may still be working", status.Message)
+				}
+				if status.Outcome == nil || status.Outcome.Result == ops.ResultSucceeded || status.Outcome.DiskEffect != ops.DiskMayHaveChanged {
+					t.Fatalf("outcome = %+v, want the disk effect unknown", status.Outcome)
+				}
+			})
+		}
+	}
+}
+
+// TestALostWipeHoldsBackAutomaticResetsOfItsServer ends a wipe that has the BMC
+// erase a drive, and records its server again as another Device with the same
+// system UUID. A wipe that was admitted may still run there, so no automatic
+// reset goes to the BMC until the drive's time after the wipe's deadline. One
+// that was not admitted never ran and holds nothing back.
+func TestALostWipeHoldsBackAutomaticResetsOfItsServer(t *testing.T) {
+	now := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
+	for name, admitted := range map[string]bool{"the wipe was admitted": true, "the wipe was not admitted": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newRequestedWipe(t)
+			drive := hiddenDrive("disk-0", "EXAMPLE-DRIVE-7")
+			drive.CapacityBytes, drive.TimePerTiB = 4<<40, &metav1.Duration{Duration: time.Hour}
+			r.wipe.Spec.Drives = []ops.PlannedDrive{drive}
+			snapshot := &ops.DeviceSnapshot{SystemUUID: r.device.Spec.Identity.SystemUUID}
+			deadline := metav1.NewTime(now.Add(2 * time.Hour))
+			if admitted {
+				at := metav1.NewTime(now.Add(-time.Hour))
+				r.wipe.Status = ops.OperationStatus{Phase: ops.PhaseAdmitted, Fence: 5, Admission: &ops.OperationAdmission{Fence: 5}, AdmittedAt: &at, Deadline: &deadline, Snapshot: snapshot}
+			}
+			r.gone = true
+			api := r.client(t)
+			if err := api.Delete(context.Background(), r.custody); err != nil {
+				t.Fatal(err)
+			}
+			registry, err := DefaultRegistry()
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := freeDevice("node7-again", r.device.Spec.Identity.SystemUUID, "EXAMPLE-SERIAL-7", "EXAMPLE-DRIVE-7")
+			again.SetUID("uid-node7-again")
+			state := &ops.DeviceCustody{ObjectMeta: metav1.ObjectMeta{Name: again.Name, Namespace: "default"}}
+			holds := func(at time.Time) bool {
+				t.Helper()
+				wipe, err := BMCEraseMayRun(context.Background(), api, again, state, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wipe != ""
+			}
+			if holds(now) != admitted {
+				t.Fatalf("before the wipe ended, resets held back = %v, want %v", !admitted, admitted)
+			}
+			coord := &Coordinator{Client: api, Registry: registry, Now: func() time.Time { return now }}
+			if err := coord.RefuseLostWipe(context.Background(), r.wipe.Name); err != nil {
+				t.Fatal(err)
+			}
+			wipe := &ops.DeviceWipe{}
+			if err := api.Get(context.Background(), client.ObjectKeyFromObject(r.wipe), wipe); err != nil {
+				t.Fatal(err)
+			}
+			if status := wipe.Status; status.Phase != ops.PhaseFailed || status.Reason != ReasonDeviceIdentityMismatch || CustodyWasLost(status) != admitted || Unproven(status) != admitted {
+				t.Fatalf("wipe = %+v, want Failed %s and counted as run %v", status, ReasonDeviceIdentityMismatch, admitted)
+			}
+			for at, want := range map[time.Time]bool{now: admitted, deadline.Add(4*time.Hour - time.Second): admitted, deadline.Add(4 * time.Hour): false} {
+				if holds(at) != want {
+					t.Errorf("%s after the wipe ended, resets held back = %v, want %v", at.Sub(now), !want, want)
+				}
+			}
+			outcome := wipe.Status.Outcome
+			if waits := strings.Contains(outcome.NextMessage, "Wait until 2000-01-02T02:00:00Z, then wipe the server") && outcome.Retry.Safety != ops.RetrySafe && strings.Contains(outcome.Retry.Reason, "2000-01-02T02:00:00Z"); waits != admitted {
+				t.Errorf("outcome = %+v with retry %+v, want it to say to wait %v", outcome, outcome.Retry, admitted)
 			}
 		})
 	}

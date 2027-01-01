@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	ops "go.datum.net/fleet/internal/api/operations/v1alpha1"
 	"go.datum.net/fleet/internal/httpsboot"
@@ -599,6 +600,31 @@ func unadmittedOutcome(kind *Kind, operation ops.Operation, phase ops.Phase, rea
 	}
 	outcome, _ := decideOutcome(outcomeEnd{family: kind.Outcome, steps: kind.Steps, phase: phase, reason: reason, admitted: lost, lost: lost,
 		customer: operation.Envelope().Authority.AllocationRef != nil, staffRequest: operation.Envelope().Authority.ServiceRequest != nil})
+	return outcome
+}
+
+// lostOutcome is the outcome of an operation whose custody was lost after it was
+// admitted, and that the coordinator ends at now. Its site may go on until the
+// operation's own deadline, so until then nothing is safe to ask for.
+func lostOutcome(kind *Kind, operation ops.Operation, phase ops.Phase, reason string, now time.Time) *ops.Outcome {
+	outcome := unadmittedOutcome(kind, operation, phase, reason, true)
+	deadline := operation.OperationStatus().Deadline
+	if outcome == nil || outcome.Retry == nil || deadline == nil || !now.Before(deadline.Time) {
+		return outcome
+	}
+	until := deadline.UTC().Format(time.RFC3339)
+	wait := "the site may still be working on the server until " + until
+	if outcome.Retry.Safety == ops.RetrySafe {
+		outcome.Retry = &ops.OutcomeRetry{Safety: ops.RetryAfterFix, Reason: wait}
+	} else {
+		outcome.Retry = &ops.OutcomeRetry{Safety: outcome.Retry.Safety, Reason: wait + "; " + outcome.Retry.Reason}
+	}
+	then := outcome.NextMessage
+	outcome.NextMessage = "Wait until " + until
+	// Without next words the message repeats the cause, which is no step.
+	if then != "" && then != outcome.Cause.Message {
+		outcome.NextMessage += ", then " + strings.ToLower(then[:1]) + then[1:]
+	}
 	return outcome
 }
 
