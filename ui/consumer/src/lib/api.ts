@@ -29,6 +29,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from '@tanstack/react-query';
+import { useState } from 'react';
 
 export { ApiError };
 
@@ -115,9 +116,21 @@ async function listAll<T>(projectId: string, path: string, signal?: AbortSignal)
   );
 }
 
+/**
+ * The failure a page should show. React Query drops the error of a read that
+ * has no data as soon as it tries again, so a page that polls would go back to
+ * its loading state each time. This keeps the error until a read succeeds.
+ */
+export function useStandingError<T>({ data, error, isFetched }: UseQueryResult<T, ApiError>): ApiError | null {
+  const [last, setLast] = useState<ApiError | null>(null);
+  const standing = error ?? (data === undefined && isFetched ? last : null);
+  if (standing !== last) setLast(standing);
+  return standing;
+}
+
 // The list shows the same status as each Machine's page, which reads its conditions.
 export async function fetchMachines(projectId: string, signal?: AbortSignal): Promise<MachineDetail[]> {
-  if (USE_FIXTURES) return (await import('./fixtures')).fixtureMachines.list().map(toMachineDetail);
+  if (USE_FIXTURES) return (await import('./fixtures')).fixtureProjectMachines(projectId).map(toMachineDetail);
   return (await listAll<RawMachine>(projectId, MACHINES_PATH, signal)).map(toMachineDetail);
 }
 
@@ -141,8 +154,8 @@ export async function fetchCatalog(
   signal?: AbortSignal
 ): Promise<{ offerings: CatalogOffering[]; pages: number }> {
   if (USE_FIXTURES) {
-    const { FIXTURE_CLASSES, FIXTURE_PROFILES } = await import('./fixtures');
-    return { offerings: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), pages: 1 };
+    const { FIXTURE_PROFILES, fixtureProjectClasses } = await import('./fixtures');
+    return { offerings: toCatalog(fixtureProjectClasses(projectId), FIXTURE_PROFILES), pages: 1 };
   }
   const [classes, profiles] = await Promise.all([
     listAll<RawMachineClass>(projectId, `${METAL_API}/machineclasses`, signal),

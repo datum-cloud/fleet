@@ -4,6 +4,7 @@ import { ApiError } from '../lib/api';
 import { FIXTURE_MACHINES, fixtureMachines } from '../lib/fixtures';
 import { FIXTURE_CLASSES, FIXTURE_PROFILES } from '../lib/fixtures';
 import { fixtureInstallList } from '../lib/install-fixtures';
+import { BARE_METAL_DOCS_URL } from '../lib/docs';
 import { toInstall } from '../installs';
 import { FILTER_FNS, imageTip, machineRows, matchesSearch, statusOptions } from '../components/machine-table';
 import { toCatalog, toMachineDetail as toMachine } from '../types';
@@ -12,7 +13,7 @@ import { fixtureMachine } from '../../../shared/wording-fixtures';
 import { FLEET_SHARED_CSS } from '../../../shared/ui';
 import { FLEET_CSS } from '../components/fleet-styles';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { toast } from '@datum-cloud/datum-ui/toast';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,7 +48,7 @@ function mockResult(result: { data?: unknown; isLoading?: boolean; error?: unkno
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const page = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/project/demo-project/services/fleet']}>
         <Routes>
@@ -56,6 +57,7 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>
   );
+  return { ...page, client };
 }
 
 beforeEach(() => {
@@ -81,10 +83,13 @@ describe('MachineList', () => {
     expect(screen.getByTestId('fleet-plugin-loading')).toBeInTheDocument();
   });
 
-  it('shows the restricted state on a 403', () => {
+  it('says who can give access on a 403, and links to the docs', () => {
     mockResult({ error: new ApiError(403, 'forbidden') });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-restricted')).toBeInTheDocument();
+    const restricted = screen.getByTestId('fleet-plugin-restricted');
+    expect(restricted).toHaveTextContent("You don't have permission to view this project's machines. Ask an organization owner for access.");
+    expect(within(restricted).getByRole('link', { name: 'Read the bare metal docs' })).toHaveAttribute('href', BARE_METAL_DOCS_URL);
+    expect(screen.queryByTestId('fleet-plugin-machine-empty')).toBeNull();
   });
 
   it('shows a retryable error on other failures, without the API text', () => {
@@ -104,14 +109,94 @@ describe('MachineList', () => {
     expect(empty).not.toHaveTextContent(/datumctl|Bound|coming soon|Use Compute|24 cores · 128Gi/);
     // The hero has its own Deploy button, so the header doesn't repeat it.
     expect(screen.getAllByRole('button', { name: /Deploy machine/ })).toHaveLength(1);
+    expect(within(empty).getByRole('link', { name: 'Read the bare metal docs' })).toHaveAttribute('href', BARE_METAL_DOCS_URL);
   });
 
-  it('says so when no class is available to deploy from', () => {
-    vi.mocked(api.useCatalog).mockReturnValue({ data: [] } as never);
+  // The second class exists but can't be deployed from yet.
+  it.each([['no class', []], ['only a class that is not ready', FIXTURE_CLASSES.slice(1)]])(
+    'says that Datum assigns servers, and offers no deploy, with %s',
+    (_, classes) => {
+      vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(classes, FIXTURE_PROFILES) } as never);
+      mockResult({ data: [] });
+      renderPage();
+      const empty = screen.getByTestId('fleet-plugin-machine-empty');
+      expect(empty).toHaveTextContent('This project has no machines yet. Datum assigns servers to each project.');
+      const docs = within(empty).getByRole('link', { name: 'Read the bare metal docs' });
+      expect(docs).toHaveAttribute('href', BARE_METAL_DOCS_URL);
+      expect(docs).toHaveAttribute('target', '_blank');
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(screen.queryByTestId('fleet-plugin-offerings-failed')).toBeNull();
+    }
+  );
+
+  it('waits for the catalog before it calls an empty project empty', () => {
+    vi.mocked(api.useCatalog).mockReturnValue({ data: undefined, error: null } as never);
     mockResult({ data: [] });
     renderPage();
-    expect(screen.getByTestId('fleet-plugin-no-offerings')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Deploy machine/ })).toBeDisabled();
+    expect(screen.getByTestId('fleet-plugin-loading')).toBeInTheDocument();
+    expect(screen.queryByTestId('fleet-plugin-machine-empty')).toBeNull();
+  });
+
+  it('says so when the catalog could not be read, and retries it', () => {
+    const refetch = vi.fn();
+    vi.mocked(api.useCatalog).mockReturnValue({ data: undefined, error: new ApiError(500, 'secret detail'), refetch } as never);
+    mockResult({ data: [] });
+    renderPage();
+    const failed = screen.getByTestId('fleet-plugin-offerings-failed');
+    expect(failed).toHaveTextContent("Couldn't check for hardware to deploy.");
+    expect(document.body.innerHTML).not.toContain('secret detail');
+    expect(screen.queryByRole('button', { name: /Deploy/ })).toBeNull();
+    fireEvent.click(within(failed).getByRole('button', { name: 'Retry' }));
+    expect(refetch).toHaveBeenCalledOnce();
+  });
+
+  // With real queries: a failed read that is tried again has no error until it ends.
+  it.each([
+    ['machines', 500, 'fleet-plugin-error'],
+    ['machines', 403, 'fleet-plugin-restricted'],
+    ['machineclasses', 500, 'fleet-plugin-offerings-failed'],
+  ])('keeps the failure on the page while %s (%i) is read again', async (kind, status, shown) => {
+    const actual = await vi.importActual<typeof api>('../lib/api');
+    useMachinesMock.mockImplementation(actual.useMachines);
+    vi.mocked(api.useCatalog).mockImplementation(actual.useCatalog);
+    let answer: (() => void) | undefined;
+    let reads = 0;
+    const respond = (code: number) => new Response(JSON.stringify({ metadata: {}, items: [] }), { status: code });
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (!new RegExp(`/${kind}\\b`).test(url)) return Promise.resolve(respond(200));
+      reads += 1;
+      if (reads === 1) return Promise.resolve(respond(status));
+      return new Promise<Response>((resolve) => { answer = () => resolve(respond(200)); });
+    }));
+    try {
+      const { client } = renderPage();
+      await screen.findByTestId(shown);
+      void client.refetchQueries();
+      await waitFor(() => expect(answer).toBeDefined());
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(screen.getByTestId(shown)).toBeInTheDocument();
+      expect(screen.queryByTestId('fleet-plugin-loading')).toBeNull();
+      await act(async () => answer?.());
+      await waitFor(() => expect(screen.queryByTestId(shown)).toBeNull());
+      expect(screen.getByTestId('fleet-plugin-machine-empty')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the profiles when a refresh of the catalog fails', () => {
+    vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), error: new ApiError(500, 'x') } as never);
+    mockResult({ data: [] });
+    renderPage();
+    expect(screen.getAllByTestId('fleet-plugin-profile-card')).toHaveLength(2);
+  });
+
+  it('offers nothing, and no Retry, to someone who may not read the catalog', () => {
+    vi.mocked(api.useCatalog).mockReturnValue({ data: toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES), error: new ApiError(403, 'x') } as never);
+    mockResult({ data: [] });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-empty')).toHaveTextContent('Datum assigns servers');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('lists the fixture machines with their statuses', () => {

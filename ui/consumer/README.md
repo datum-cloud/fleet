@@ -24,9 +24,26 @@ list; the layout follows network-services-operator's NLB pages.
   tooltip. A class published from another project (with `spec.source`) is
   read from `status.resolvedClass` and stays unusable until Fleet resolves it;
   the project's own class is read from its spec. A project with no Machines gets
-  a hero line, the Deploy button and the profile cards instead.
+  one of the [empty states](#a-project-with-no-machines) instead.
 - Each name opens the Machine's page (`:machineName`); see
   [The Machine's page](#the-machines-page).
+
+### A project with no Machines
+
+Datum assigns servers to projects, so the page never suggests that people can get
+one by themselves.
+
+| State | The page shows |
+| --- | --- |
+| The list, or the catalog of an empty project, is still loading | A skeleton |
+| Nothing to deploy: no class, or none that is ready and has servers | "This project has no machines yet. Datum assigns servers to each project." and a docs link, with no Deploy button |
+| Hardware to deploy | The Deploy button, a small docs link and the profile cards |
+| The catalog couldn't be read | The same card as nothing to deploy, plus "Couldn't check for hardware to deploy." with Retry. A 403 is an answer, so it adds nothing |
+| The list is refused (403) | "You don't have permission to view this project's machines. Ask an organization owner for access." and a docs link |
+| The list couldn't be read | "Couldn't load machines", with Retry |
+
+The docs address is one constant, in `src/lib/docs.ts`. It is the docs home until
+the bare metal page is published.
 
 ### The Machine's page
 
@@ -383,7 +400,8 @@ drives (`drives-<count>`), `network-waiting` and `network-failing` for a second 
 `release-erased` for a proven erase, `power-stale`, `power-pending` and `power-slow` for
 the power reading, and Machines without a server (`awaiting-delivery`,
 `custody-lost`, `rejected`). An install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
-shows that state. Machines and installs made in fixture mode are kept in memory
+shows that state. These projects show the list's other states: `no-machines`, `no-offerings`,
+`offerings-fail`, `no-access` and `machines-fail`. Machines and installs made in fixture mode are kept in memory
 until the page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without
 it to use the real API.

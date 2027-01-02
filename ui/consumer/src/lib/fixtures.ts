@@ -183,6 +183,7 @@ export const FIXTURE_MACHINES: RawMachine[] = [
 // A new machine has no status, so it lists as Pending, as it would before
 // Fleet admits it.
 const machines = [...FIXTURE_MACHINES, ...installMachines(SPEC, BOUND_STATUS)];
+const SEEDED = machines.length;
 
 export const fixtureMachines = {
   // Each Machine with the OS status Fleet's projector would write now.
@@ -298,3 +299,20 @@ export const FIXTURE_PROFILES: RawMachineProfile[] = [
     },
   },
 ];
+
+// Projects for the Machines page's other states, by name. Any other project has
+// the machines and classes above.
+const EMPTY_PROJECTS = ['no-machines', 'no-offerings', 'offerings-fail'];
+
+/** The project's machines. An empty project lists only those deployed since the page loaded. */
+export function fixtureProjectMachines(projectId: string): RawMachine[] {
+  if (projectId === 'no-access') throw new ApiError(403, 'synthetic refusal');
+  if (projectId === 'machines-fail') throw new ApiError(500, 'synthetic failure');
+  const list = fixtureMachines.list();
+  return EMPTY_PROJECTS.includes(projectId) ? list.slice(SEEDED) : list;
+}
+
+export function fixtureProjectClasses(projectId: string): RawMachineClass[] {
+  if (projectId === 'offerings-fail') throw new ApiError(500, 'synthetic failure');
+  return projectId === 'no-offerings' ? [] : FIXTURE_CLASSES;
+}

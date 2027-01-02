@@ -5,6 +5,7 @@ import { Icon } from '@datum-cloud/datum-ui/icons';
 import { Skeleton } from '@datum-cloud/datum-ui/skeleton';
 import { Text } from '@datum-cloud/datum-ui/typography';
 import { LockIcon, ServerCrashIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 export function LoadingState() {
   return (
@@ -21,7 +22,7 @@ export function LoadingState() {
   );
 }
 
-export function RestrictedState({ message }: { message: string }) {
+export function RestrictedState({ message, action }: { message: string; action?: ReactNode }) {
   return (
     <Card className="max-w-md" data-testid="fleet-plugin-restricted">
       <CardContent className="flex flex-col items-start gap-3">
@@ -30,6 +31,7 @@ export function RestrictedState({ message }: { message: string }) {
           <Text as="p" weight="semibold">Access restricted</Text>
           <Text as="p" textColor="muted" className="mt-1">{message}</Text>
         </div>
+        {action}
       </CardContent>
     </Card>
   );
@@ -69,15 +71,18 @@ export function ErrorOrRestrictedState({
   error,
   errorTitle,
   restrictedMessage,
+  restrictedAction,
   onRetry,
 }: {
   error: unknown;
   errorTitle: string;
   restrictedMessage: string;
+  /** Under the message, such as a link to the docs. */
+  restrictedAction?: ReactNode;
   onRetry: () => void;
 }) {
   if (error instanceof ApiError && error.status === 403) {
-    return <RestrictedState message={restrictedMessage} />;
+    return <RestrictedState message={restrictedMessage} action={restrictedAction} />;
   }
   return <ErrorState title={errorTitle} onRetry={onRetry} />;
 }

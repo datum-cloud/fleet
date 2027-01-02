@@ -15,7 +15,7 @@
         "title": "Machines",
         "icon": "server",
         "path": "/",
-        "order": 20,
+        "order": 15,
         "section": "build",
         "serviceRef": "metal.datumapis.com"
       }
