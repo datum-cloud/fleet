@@ -52,19 +52,24 @@ export default function MachineList() {
       title="Machines"
       crumbs={[{ label: 'Machines' }]}
       actions={
+        // Only with something to deploy, so not while the catalog loads or after it failed. The
+        // button's height is kept either way, so the table doesn't move when the button appears.
         machines &&
         machines.length > 0 && (
-          <Button
-            type="primary"
-            theme="solid"
-            size="small"
-            htmlType="button"
-            className="w-full sm:w-auto"
-            disabled={options.length === 0}
-            onClick={() => startDeploy()}>
-            <Icon icon={PlusIcon} className="size-4" />
-            Deploy machine
-          </Button>
+          <div className="min-h-9">
+            {options.length > 0 && (
+              <Button
+                type="primary"
+                theme="solid"
+                size="small"
+                htmlType="button"
+                className="w-full sm:w-auto"
+                onClick={() => startDeploy()}>
+                <Icon icon={PlusIcon} className="size-4" />
+                Deploy machine
+              </Button>
+            )}
+          </div>
         )
       }>
       {isLoading && <LoadingState />}
