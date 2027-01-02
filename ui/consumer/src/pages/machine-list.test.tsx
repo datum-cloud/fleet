@@ -470,6 +470,54 @@ describe('MachineList', () => {
     expect(screen.getByRole('button', { name: 'Release example' }).querySelector('svg')).toHaveClass('lucide-trash-2');
   });
 
+  const headerDeploy = () => screen.queryByRole('button', { name: 'Deploy machine' });
+  const catalog = toCatalog(FIXTURE_CLASSES, FIXTURE_PROFILES);
+
+  it.each([
+    ['something to deploy', { data: catalog }, true],
+    ['something to deploy and a failed refresh', { data: catalog, error: new ApiError(500, 'x') }, true],
+    ['nothing to deploy', { data: [] }, false],
+    ['a catalog still loading', { data: undefined, error: null }, false],
+    ['a catalog that could not be read', { data: undefined, error: new ApiError(500, 'x') }, false],
+    ['a catalog the person may not read', { data: catalog, error: new ApiError(403, 'x') }, false],
+  ])('beside machines, with %s, shows the header Deploy button only if it can deploy', (_, read, shown) => {
+    vi.mocked(api.useCatalog).mockReturnValue(read as never);
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    renderPage();
+    expect(screen.getByTestId('fleet-plugin-machine-table')).toBeInTheDocument();
+    if (shown) expect(headerDeploy()).toBeEnabled();
+    else expect(headerDeploy()).toBeNull();
+  });
+
+  // With a real query: each try of a failed read starts without data or an error.
+  it('keeps the header Deploy button hidden while a failed catalog is read again, then shows it', async () => {
+    const actual = await vi.importActual<typeof api>('../lib/api');
+    vi.mocked(api.useCatalog).mockImplementation(actual.useCatalog);
+    mockResult({ data: FIXTURE_MACHINES.map(toMachine) });
+    const list = (items: unknown[], status = 200) => new Response(JSON.stringify({ metadata: {}, items }), { status });
+    let answer: (() => void) | undefined;
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (!url.includes('/machineclasses')) return Promise.resolve(list(FIXTURE_PROFILES));
+      reads += 1;
+      if (reads === 1) return Promise.resolve(list([], 500));
+      return new Promise<Response>((resolve) => { answer = () => resolve(list(FIXTURE_CLASSES)); });
+    }));
+    try {
+      const { client } = renderPage();
+      expect(headerDeploy()).toBeNull();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(headerDeploy()).toBeNull();
+      void client.refetchQueries();
+      await waitFor(() => expect(answer).toBeDefined());
+      expect(headerDeploy()).toBeNull();
+      await act(async () => answer?.());
+      await waitFor(() => expect(headerDeploy()).toBeEnabled());
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('says why a class can not be deployed from yet', () => {
     const [cls] = FIXTURE_CLASSES;
     const pending = { ...cls, spec: { source: { publisherRef: { apiGroup: 'resourcemanager.miloapis.com', kind: 'Project', name: 'datum-cloud' }, machineOfferingRef: { name: 'central-metal' } } }, status: {} };
@@ -480,7 +528,7 @@ describe('MachineList', () => {
     expect(card).toHaveTextContent('Setting up');
     expect(card).toHaveAttribute('aria-disabled', 'true');
     expect(card).toHaveAccessibleName("standard-metal isn't ready to deploy from yet.");
-    expect(screen.getByRole('button', { name: /Deploy machine/ })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Deploy machine' })).toBeNull();
   });
 
   it('never shows a class condition message or the provider project', () => {
@@ -519,7 +567,7 @@ describe('MachineList', () => {
     expect(card).toHaveTextContent('No servers');
     expect(card).toHaveAccessibleName('standard-metal has no servers you can deploy yet.');
     expect(screen.queryByTestId('fleet-plugin-profile-card')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Deploy machine' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Deploy machine' })).toBeNull();
   });
 
   it('lists the profiles available to deploy under the table', () => {

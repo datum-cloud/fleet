@@ -314,5 +314,5 @@ export function fixtureProjectMachines(projectId: string): RawMachine[] {
 
 export function fixtureProjectClasses(projectId: string): RawMachineClass[] {
   if (projectId === 'offerings-fail') throw new ApiError(500, 'synthetic failure');
-  return projectId === 'no-offerings' ? [] : FIXTURE_CLASSES;
+  return projectId === 'no-offerings' || projectId === 'nothing-to-deploy' ? [] : FIXTURE_CLASSES;
 }

@@ -28,6 +28,11 @@ list; the layout follows network-services-operator's NLB pages.
 - Each name opens the Machine's page (`:machineName`); see
   [The Machine's page](#the-machines-page).
 
+The header's **Deploy machine** button shows only when there is something to
+deploy. It stays hidden while the catalog is first read, and when it can't be
+read. The header keeps the button's height, so the table doesn't move when the
+button appears. A failed refresh keeps the last catalog, and the button with it.
+
 ### A project with no Machines
 
 Datum assigns servers to projects, so the page never suggests that people can get
@@ -401,7 +406,7 @@ drives (`drives-<count>`), `network-waiting` and `network-failing` for a second 
 the power reading, and Machines without a server (`awaiting-delivery`,
 `custody-lost`, `rejected`). An install requested in fixture mode finishes in about 25 seconds. The project named `no-images` has no images, so its dialog
 shows that state. These projects show the list's other states: `no-machines`, `no-offerings`,
-`offerings-fail`, `no-access` and `machines-fail`. Machines and installs made in fixture mode are kept in memory
+`offerings-fail`, `no-access` and `machines-fail`. `nothing-to-deploy` has machines and no classes. Machines and installs made in fixture mode are kept in memory
 until the page reloads. They follow Fleet's standalone fixtures and the statuses its
 standalone runner writes. The flag is baked into the build, so rebuild without
 it to use the real API.
